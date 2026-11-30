@@ -234,12 +234,18 @@ time { font-variant-numeric: tabular-nums; white-space: nowrap; }
   .nav-tools .btn { min-height: 44px; }
   .to-top { width: 48px; height: 48px; font-size: 22px; }
 }
+/* a narrow phone: "Sections" is the ☰ alone (the word stays for screen readers), so Reload fits at the row's end */
+@media (max-width: 380px) {
+  .secnav .nav-toggle .nt-t { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+}
 @media (max-width: 420px) {
   .secnav .info-t { display: none; }
   .wrap > .secnav { min-width: 0; }
   .secnav-in { gap: 6px; }
   .secnav .icon-btn { padding: 0 11px; }
-  /* the notifications state gives way first on a narrow phone (its dialog says it all) */
+}
+/* the notifications state gives way first when the phone row runs short (its dialog says it all) */
+@media (max-width: 860px) {
   #notif-btn { flex: 0 1 auto; min-width: 44px; overflow: hidden; }
   #notif-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 }
@@ -869,9 +875,27 @@ table.log { border-collapse: collapse; width: 100%; font-size: 13px; min-width: 
 .ar-sub { margin: 6px 0 0; font-size: 13px; color: var(--ink); }
 .acct-panel { position: absolute; right: 0; top: calc(100% + 8px); width: min(340px, calc(100vw - 32px)); max-height: calc(100vh - 120px); max-height: calc(100dvh - 120px); overflow: auto; display: grid; gap: 16px; padding: 16px; border-radius: 10px; border: 1px solid var(--rule); background: var(--panel); color: var(--ink); box-shadow: 0 10px 30px rgb(0 0 0 / .18); }
 .acct-panel:focus { outline: none; }
-/* Reload (header, under the profile button): an installed app (a home-screen PWA) has no browser
-   reload control. A 44px circle in the header's reserved right column, so nothing wraps. */
-.reload { position: absolute; top: 84px; right: 0; z-index: 7; }
+/* Reload: an installed app (a home-screen PWA) has no browser reload control. A 44px circle that is
+   always in reach: .reload is a zero-height sticky rail placed first in .wrap (order: -1, so it sticks
+   over the whole page, not only the header; in the DOM it follows the header, so Tab reaches it after
+   the header's controls). At the top the button sits in the header's reserved right column, under
+   the profile button; scrolled down, it stays at the top right, where the Deck keeps a column free
+   for it and the sticky section bar keeps the end of its row free (.secnav-in padding). */
+.wrap > .reload { order: -1; position: sticky; z-index: 7; top: calc(env(safe-area-inset-top, 0px) + 2px - var(--reload-y));
+  justify-self: end; width: 44px; height: 0; --reload-y: 84px; }
+/* the rail takes no room: the item after it pulls up over the grid gap */
+.wrap > .mast { margin-top: -28px; }
+.reload-in { position: absolute; top: var(--reload-y); right: 0; }
+.secnav-in { padding-right: 52px; }
+.wrap > .deck { margin-right: 52px; }
+/* phones: the section bar is first on the page, and the button sits in its row from the start */
+@media (max-width: 860px) {
+  .wrap > .reload { --reload-y: 6px; top: env(safe-area-inset-top, 0px); }
+  .wrap > .mast { margin-top: 0; }
+  .wrap > .reload ~ .secnav { margin-top: -28px; }
+  .wrap > .deck { margin-right: 0; }
+  .secnav-in { padding-right: 50px; }
+}
 .reload [hidden] { display: none !important; }
 .reload-btn { display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border-radius: 50%; border: 1px solid var(--rule); background: var(--panel); color: var(--ink); cursor: pointer; }
 .reload-btn:hover, .reload-btn[aria-expanded="true"] { border-color: var(--cord); color: var(--cord); }
@@ -879,7 +903,6 @@ table.log { border-collapse: collapse; width: 100%; font-size: 13px; min-width: 
 .reload-ask { position: absolute; right: 0; top: calc(100% + 8px); width: min(280px, calc(100vw - 32px)); display: grid; gap: 10px; padding: 12px; border-radius: 10px; border: 1px solid var(--rule); background: var(--panel); color: var(--ink); box-shadow: 0 10px 30px rgb(0 0 0 / .18); }
 .reload-ask p { margin: 0; font-size: 14px; }
 .reload-ask .btn { min-height: 44px; }
-@media (max-width: 860px) { .mast .reload { top: 56px; } }
 .acct-panel:focus-visible { outline: 2px solid var(--cord); outline-offset: 2px; }
 .acct-who { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .acct-who > div { min-width: 0; }
@@ -1342,18 +1365,6 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
         <a class="acct-out" id="acct-out" href="/cdn-cgi/access/logout" hidden data-i18n>Sign out of Cloudflare Access</a>
       </div>
     </div>
-    <div class="reload" id="reload">
-      <button class="reload-btn" id="reload-btn" type="button" aria-label="Reload" title="Reload" data-i18n-attr="aria-label title" aria-expanded="false" aria-controls="reload-ask">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 4v5h-5"/></svg>
-      </button>
-      <div class="reload-ask" id="reload-ask" role="alertdialog" aria-labelledby="reload-ask-t" hidden>
-        <p id="reload-ask-t" data-i18n>Unsent text or picks on this page will be lost. Reload anyway?</p>
-        <div class="confirm-row">
-          <button class="btn primary" id="reload-yes" type="button" data-i18n>Reload</button>
-          <button class="btn" id="reload-no" type="button" data-i18n>Cancel</button>
-        </div>
-      </div>
-    </div>
     <div class="brand">
       <div class="brand-row">
         <h1>Agent Switchboard</h1>
@@ -1391,6 +1402,20 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       </a>
     </div>
   </header>
+  <div class="reload" id="reload">
+    <div class="reload-in">
+      <button class="reload-btn" id="reload-btn" type="button" aria-label="Reload" title="Reload" data-i18n-attr="aria-label title" aria-expanded="false" aria-controls="reload-ask">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 4v5h-5"/></svg>
+      </button>
+      <div class="reload-ask" id="reload-ask" role="alertdialog" aria-labelledby="reload-ask-t" hidden>
+        <p id="reload-ask-t" data-i18n>Unsent text or picks on this page will be lost. Reload anyway?</p>
+        <div class="confirm-row">
+          <button class="btn primary" id="reload-yes" type="button" data-i18n>Reload</button>
+          <button class="btn" id="reload-no" type="button" data-i18n>Cancel</button>
+        </div>
+      </div>
+    </div>
+  </div>
 
   <section class="deck" id="deck" aria-labelledby="h-deck" data-deck-theme="dark">
     <script>
@@ -1413,7 +1438,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
 
   <nav class="secnav" id="secnav" aria-label="Sections" data-i18n-attr="aria-label">
     <div class="secnav-in">
-      <button class="icon-btn nav-toggle" id="nav-toggle" type="button" aria-expanded="false" aria-controls="nav-sheet"><span class="burger" aria-hidden="true">☰</span><span data-i18n>Sections</span> <span class="badge hot" id="nav-toggle-n" title="Needs you" data-i18n-attr="title" hidden>0</span> ▾</button>
+      <button class="icon-btn nav-toggle" id="nav-toggle" type="button" aria-expanded="false" aria-controls="nav-sheet"><span class="burger" aria-hidden="true">☰</span><span class="nt-t" data-i18n>Sections</span> <span class="badge hot" id="nav-toggle-n" title="Needs you" data-i18n-attr="title" hidden>0</span> ▾</button>
       <div class="nav-sheet" id="nav-sheet">
       <ul id="nav-list">
         <li><a href="#decisions" data-spy="decisions"><span data-i18n>Decisions</span> <span class="badge" id="nav-dec">0</span></a></li>
@@ -1732,6 +1757,9 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   // newest the Artifact page reads from the db for its recent list and History.
   const MSG_WINDOW = 20, MSG_DB_LIMIT = 100;
   const LOAD_TIMEOUT_MS = 10000;
+  // Local board: coming back to the page catches up (see resync()): a fetch at most once per
+  // RESYNC_GAP_MS, or after RESYNC_STALE_MS away (hidden, frozen, asleep) a fresh update stream.
+  const RESYNC_GAP_MS = 2000, RESYNC_STALE_MS = 30000, RESYNC_TICK_MS = 5000;
 
   let navReady = false;  // the section nav and the folding below are wired (renderHeader may run first)
   const S = {
@@ -7258,6 +7286,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       if (!beatAt) beat();
     }
     function failed(detail) {
+      if (S.demo) return;   // a load that fails after "Preview with demo data" leaves the demo alone
       clearTimeout(loadTimer); S.slow = false;
       if (S.mode === 'live') S.feedError = tr('Lost the connection to the board server. Reload the page to reconnect.');
       else { S.mode = 'offline'; S.offlineDetail = detail || null; }
@@ -7273,20 +7302,75 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     }
     const post = (url, body) => call(url, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Board': '1' }, body: JSON.stringify(body) });
     const load = () => call('/api/state').then(apply);
+    // The update stream. Only the newest one counts: a replaced stream is closed, and a late frame
+    // or error from it is ignored. EventSource reconnects by itself; the next state frame clears the
+    // banner. A new stream's first frame is the full state (board-serve sends it on connect).
+    // seq counts new streams and frames: a fetched snapshot older than either is dropped.
+    let es = null, esAt = 0, seq = 0, poll = null;
+    function connect() {
+      if (es) es.close();
+      const src = es = new EventSource('/api/events');
+      esAt = Date.now(); seq++;
+      src.addEventListener('state', (e) => { if (src !== es) return; seq++; try { apply(JSON.parse(e.data)); } catch (err) { /* skip a malformed frame */ } });
+      src.onerror = () => {
+        if (src !== es) return;
+        if (src.readyState === EventSource.CLOSED) failed('the update stream closed');
+        else if (S.mode === 'live' && !S.feedError) { S.feedError = tr('Reconnecting to the board server…'); renderBanners(); }
+      };
+    }
+    // Coming back to the page. A tab the browser froze, or a laptop that slept, can leave the stream
+    // open but silent (board-serve's keepalives are comments, which the page never sees), so the view
+    // would go stale with no banner. Coming back opens a fresh stream (its first frame is the full
+    // state) when the old one is not open or the page was away long enough for it to have stalled;
+    // otherwise it fetches /api/state. Focus and visibility often fire together: one fetch at a
+    // time, at most one per RESYNC_GAP_MS after a fetch that worked (a failed one may retry at once).
+    let resyncing = false, resyncAt = 0, awayAt = 0, tickAt = Date.now();
+    function refetch() {
+      if (resyncing) return;
+      resyncing = true;
+      const at = seq;
+      call('/api/state').then((st) => { resyncAt = Date.now(); if (seq === at) apply(st); }, () => { resyncAt = 0; /* the stream's own error shows a lost connection */ })
+        .finally(() => { resyncing = false; });
+    }
+    function resync(fresh) {
+      if (S.demo || document.visibilityState === 'hidden') return;
+      const now = Date.now();
+      // timers stop while a page is frozen or the machine sleeps: a late tick is time away too
+      const away = Math.max(awayAt ? now - awayAt : 0, now - tickAt);
+      awayAt = 0; tickAt = now;
+      if (es) {
+        const closed = es.readyState === EventSource.CLOSED;
+        if (!closed && now - esAt < RESYNC_GAP_MS) return;   // a stream opened just now brings the full state
+        if (closed || fresh || away >= RESYNC_STALE_MS || es.readyState !== EventSource.OPEN) { connect(); return; }
+      }
+      if (now - resyncAt >= RESYNC_GAP_MS) refetch();
+    }
+    function resumeWatch() {
+      const left = () => { if (!awayAt) awayAt = Date.now(); };
+      document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') resync(); else left(); });
+      document.addEventListener('freeze', left);
+      addEventListener('pagehide', left);
+      addEventListener('offline', left);
+      addEventListener('pageshow', (e) => { if (e.persisted) resync(true); });
+      addEventListener('online', () => resync(true));
+      addEventListener('focus', () => resync());
+      setInterval(() => {
+        if (document.visibilityState === 'hidden') return;
+        if (Date.now() - tickAt >= RESYNC_STALE_MS) resync(); else tickAt = Date.now();
+      }, RESYNC_TICK_MS);
+    }
     return {
       mode: 'local',
       subscribe() {
         loadTimer = setTimeout(() => { S.slow = true; renderBanners(); }, LOAD_TIMEOUT_MS);
-        load().catch((e) => failed(e && e.message));
-        if (typeof EventSource !== 'function') { setInterval(() => load().catch(() => {}), 5000); return; }
-        const es = new EventSource('/api/events');
-        es.addEventListener('state', (e) => { try { apply(JSON.parse(e.data)); } catch (err) { /* skip a malformed frame */ } });
-        // EventSource reconnects by itself; the next state frame clears the banner.
-        es.onerror = () => {
-          if (es.readyState === EventSource.CLOSED) failed('the update stream closed');
-          else if (S.mode === 'live' && !S.feedError) { S.feedError = tr('Reconnecting to the board server…'); renderBanners(); }
-        };
+        resyncAt = Date.now();   // the first load counts as one: a focus at open does not fetch again
+        load().catch((e) => { resyncAt = 0; failed(e && e.message); });
+        resumeWatch();
+        if (typeof EventSource !== 'function') { poll = setInterval(() => load().catch(() => {}), 5000); return; }
+        connect();
       },
+      // "Preview with demo data" after a failed start: the server's updates stop for good.
+      stop() { if (es) es.close(); es = null; clearInterval(poll); poll = null; },
       // A form of several questions sends only its option numbers: board-serve composes the answer.
       answer(d, answer, option, options, answers) {
         return post('/api/decisions/' + encodeURIComponent(d.id) + '/answer', answers ? { answers } : options ? { options } : option ? { answer, option } : { answer });
@@ -7607,6 +7691,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   /* ---------------------------------------------------------------- demo */
   function enterDemo() {
     const now = Date.now(), min = 60000;
+    if (adapter && typeof adapter.stop === 'function') adapter.stop();   // from local mode: no stream behind the demo
     S.demo = true; S.mode = 'demo'; S.me = 'u_demo_you';
     demoRmInit(); rmSchedule(); S.userReady = true; S.writable = true; S.feedError = null; S.slow = false;
     S.account = { email: 'you@example.com', org: 'Example Org' };

@@ -1424,7 +1424,9 @@ bin/board-serve              # local: http://127.0.0.1:39410
 Or let `fleet-up` start it in tmux session `switchboard`, window `serve` (`serve.enabled: true`).
 
 - **Live without tokens.** `board-serve` reads `$BOARD_HOME` and pushes every change to open pages
-  over Server-Sent Events.
+  over Server-Sent Events. A tab you come back to (switched to, woken from sleep, back online)
+  catches up: it fetches the state again, or after a long time away opens a fresh stream (whose
+  first frame is the full state), so a stalled stream never leaves an answered decision on screen.
 - **Permission prompts need no operator.** Allow / Deny runs `board answer` (the approver check),
   then `board press CODE allow|deny --expect TOOL_USE_ID`. The card turns `relayed`, or `stale` if
   the prompt has gone. A request whose summary was cut short can only be allowed in the session.

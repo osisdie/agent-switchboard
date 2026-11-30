@@ -1,10 +1,16 @@
 #!/usr/bin/env python3
 """tests/test_page_reload.py — optional headless check of the header's reload button
 (artifact/board.html): an installed app (a home-screen PWA) has no reload control of its own.
-  - present at 360px (phone) and 1440px (desktop), light and dark: a 44px circle under the
-    profile button, on top (not covered), inside the viewport, overlapping no other header item,
-    adding no width, no horizontal scroll (at 1280px without the web fonts the header itself
-    overflows a little, button or not, so the desktop check runs at 1440px);
+  - present at 320, 360, 430 and 480px (phone; 430/480 also in zh-TW; the Sections badge shown) and
+    1440px (desktop), light and dark: a 44px circle, on top
+    (not covered), inside the viewport, overlapping no other header or section-bar item, adding no
+    width, no horizontal scroll (at 1280px without the web fonts the header itself overflows a
+    little, button or not, so the desktop check runs at 1440px). At the top of the page it sits
+    under the profile button on a desktop and in the section bar's row on a phone;
+  - always in reach: scrolled far down it stays in the sticky section bar's row, at its right end,
+    and its question opens in view there; on a desktop, scrolled through the Deck, it stays at the
+    top right and covers none of the Deck's controls;
+  - Tab reaches it after the header's controls and before the Deck (not first on the page);
   - labelled through tr(): "Reload" / "重新載入";
   - a click reloads the page; with unsent text (the message box) it asks first, in the page
     (no window.confirm): Cancel keeps the page and the text, Reload reloads.
@@ -52,17 +58,41 @@ GEOM_JS = """() => {
   const box = (el) => { const x = el.getBoundingClientRect(); return { l: x.left, t: x.top, r: x.right, b: x.bottom }; };
   const hit = (a, c) => a.l < c.r && c.l < a.r && a.t < c.b && c.t < a.b;
   const me = box(b);
-  const others = [...document.querySelectorAll('.mast .brand-row > *, .mast .brand > p, .mast .meters > *, #acct-btn')]
+  // the header's items only where the header is (scrolled away, the page slides under the sticky bars)
+  // the Deck's controls slide under the top right as you scroll: it must not cover them anywhere
+  const sel = '.secnav-in > button, .secnav-in > .nav-row, #rm-banner > *, .deck-head > button, #deck-grid button, #deck-grid a, #deck-grid [tabindex], .dsec'
+    + (scrollY > 0 ? '' : ', .mast .brand-row > *, .mast .brand > p, .mast .meters > *, #acct-btn');
+  const others = [...document.querySelectorAll(sel)]
     .filter((el) => el.offsetParent !== null && el.getBoundingClientRect().width > 0);
   const holder = document.getElementById('reload'); holder.style.display = 'none';
   const swWithout = document.documentElement.scrollWidth; holder.style.display = '';
   const acct = document.getElementById('acct-btn').getBoundingClientRect();
-  return { w: r.width, h: r.height, swWithout, sameColumn: Math.abs(r.right - acct.right) < 1, inView: r.left >= 0 && r.right <= window.innerWidth && r.top >= 0,
+  const row = document.querySelector('.secnav-in').getBoundingClientRect();
+  // nothing in the header or the section bar reaches past the viewport's right edge
+  const past = [...document.querySelectorAll('.mast *, .secnav-in > *, #reload *')].filter((el) => el.offsetParent !== null
+    && el.getBoundingClientRect().right > innerWidth + 0.5).map((el) => el.id || el.className);
+  return { w: r.width, h: r.height, swWithout, sameColumn: Math.abs(r.right - acct.right) < 2, underAcct: r.top >= acct.bottom,
+    inRow: r.top >= row.top - 0.5 && r.bottom <= row.bottom + 0.5 && Math.abs(r.right - row.right) < 2,
+    inView: r.left >= 0 && r.right <= window.innerWidth && r.top >= 0 && r.bottom <= window.innerHeight,
     onTop: !!at && (at === b || b.contains(at)), label: b.getAttribute('aria-label'), title: b.getAttribute('title'),
     overlaps: others.filter((el) => hit(me, box(el))).map((el) => el.id || el.className),
-    wide: document.documentElement.scrollWidth > window.innerWidth, bg: getComputedStyle(b).backgroundColor,
-    fg: getComputedStyle(b).color, rect: [r.left, r.top, r.right, r.bottom], sw: document.documentElement.scrollWidth };
+    past, wide: document.documentElement.scrollWidth > innerWidth, bg: getComputedStyle(b).backgroundColor,
+    fg: getComputedStyle(b).color, rect: [r.left, r.top, r.right, r.bottom], row: [row.left, row.top, row.right, row.bottom], sw: document.documentElement.scrollWidth };
 }"""
+FAR_JS = """(y) => { document.documentElement.style.scrollBehavior = 'auto'; scrollTo(0, y); return scrollY; }"""
+# the section bar's "needs you" badge at its widest likely count
+BADGE_JS = """() => { const n = document.getElementById('nav-toggle-n'); n.hidden = false; n.textContent = '88'; return true; }"""
+# Tab order (the page has no positive tabindex, so it is the DOM order of what can take focus):
+# where Reload falls between the header, the Deck and the section bar
+TAB_JS = """() => {
+  const sel = 'a[href], button, input, select, textarea, [tabindex]';
+  const all = [...document.querySelectorAll(sel)].filter((el) => el.tabIndex >= 0 && el.offsetParent !== null && !el.disabled);
+  const where = (el) => el.id === 'reload-btn' ? 'reload' : el.closest('.mast') ? 'header' : el.closest('#deck') ? 'deck' : el.closest('#secnav') ? 'secnav' : 'other';
+  const seq = []; for (const el of all) { const w = where(el); if (seq[seq.length - 1] !== w) seq.push(w); }
+  return { seq: seq.slice(0, 4), positive: [...document.querySelectorAll('[tabindex]')].filter((el) => el.tabIndex > 0).length };
+}"""
+# well inside the sections (the section bar stuck at the top), and the very bottom
+DEEP_JS = """() => document.getElementById('decisions').getBoundingClientRect().top + scrollY + 400"""
 
 
 def main():
@@ -90,17 +120,61 @@ def main():
             return pg
 
         print("layout:")
-        for width in (360, 1440):
-            for scheme in ("light", "dark"):
-                pg = new_page(width, scheme)
+        for width, scheme, lang in [(w, sc, None) for w in (320, 360, 430, 480, 1440) for sc in ("light", "dark")] + [(430, "light", "zh-TW"), (480, "light", "zh-TW")]:
+            if True:  # one page per layout
+                pg = new_page(width, scheme, lang)
+                pg.evaluate(BADGE_JS)
                 g = pg.evaluate(GEOM_JS)
-                name = "%dpx %s" % (width, scheme)
-                check(name + ": a 44px button under the profile button, on top", g and g["w"] >= 44 and g["h"] >= 44
-                      and g["sameColumn"] and g["onTop"], g)
+                name = "%dpx %s%s" % (width, scheme, " " + lang if lang else "")
+                place = (g["sameColumn"] and g["underAcct"]) if width > 860 else g["inRow"]
+                check(name + ": a 44px button " + ("under the profile button" if width > 860 else "in the section bar's row")
+                      + ", on top", g and g["w"] >= 44 and g["h"] >= 44 and place and g["onTop"], g)
+                # 320px: some decision cards of the demo data are wider than the screen, with or without
+                # this button; there the check is that the header and section bar stay inside it
+                wide_ok = (lambda g: not g["past"]) if width < 360 else (lambda g: not g["past"] and not g["wide"])
                 check(name + ": overlaps no header item, adds no width", g and not g["overlaps"] and g["sw"] == g["swWithout"], g)
-                check(name + ": in view, no horizontal scroll", g["inView"] and not g["wide"], g)
+                check(name + ": in view, no horizontal scroll", g["inView"] and wide_ok(g), g)
                 check(name + ": icon visible on its background", g and g["fg"] != g["bg"], g)
+                if width > 860:
+                    # between the header and the section bar (the Deck): it stays at the top right and
+                    # covers none of the Deck's controls as they slide under it
+                    end = pg.evaluate("() => document.getElementById('secnav').getBoundingClientRect().top + scrollY")
+                    bad = []
+                    for y in range(60, int(end) + 1, 30):
+                        at = pg.evaluate(FAR_JS, y)
+                        pg.wait_for_timeout(40)
+                        g = pg.evaluate(GEOM_JS)
+                        if not (g["onTop"] and g["inView"] and g["sameColumn"] and not g["overlaps"]):
+                            bad.append((at, g["overlaps"], g["rect"], g["onTop"]))
+                    check("%s scrolled through the Deck: at the top right, on top, covering no control" % name, not bad, bad[:3])
+                # scrolled far down: still there, at the right end of the sticky section bar's row
+                for y in (pg.evaluate(DEEP_JS), 100000):
+                    at = pg.evaluate(FAR_JS, y)
+                    pg.wait_for_timeout(150)
+                    g = pg.evaluate(GEOM_JS)
+                    sub = "%s scrolled to %d" % (name, at)
+                    check(sub + ": in the section bar's row, on top, in view", g and at > 0 and g["inRow"] and g["onTop"] and g["inView"], g)
+                    check(sub + ": overlaps nothing, adds no width, no horizontal scroll", g and not g["overlaps"]
+                          and g["sw"] == g["swWithout"] and wide_ok(g), g)
+                pg.evaluate("() => { document.getElementById('msg-input').value = 'x'; }")   # unsent text: Reload asks first
+                pg.click("#reload-btn")
+                pg.wait_for_timeout(200)
+                ask = pg.evaluate("""() => { const r = document.getElementById('reload-ask').getBoundingClientRect();
+                  return { shown: !document.getElementById('reload-ask').hidden, focus: document.activeElement && document.activeElement.id,
+                    inView: r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight }; }""")
+                check(name + " scrolled: its question opens in view", ask == {"shown": True, "focus": "reload-no", "inView": True}, ask)
+                pg.keyboard.press("Escape")
+                check(name + " scrolled: Escape closes it, focus back on the button", pg.evaluate(
+                    "() => document.getElementById('reload-ask').hidden && document.activeElement.id === 'reload-btn'"))
                 pg.context.close()
+
+        print("tab order:")
+        for width in (360, 1440):
+            pg = new_page(width)
+            t = pg.evaluate(TAB_JS)
+            check("%dpx: the header's controls, then Reload, then the Deck, then the section bar" % width,
+                  t == {"seq": ["header", "reload", "deck", "secnav"], "positive": 0}, t)
+            pg.context.close()
 
         print("labels:")
         pg = new_page(360)
