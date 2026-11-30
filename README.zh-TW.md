@@ -1270,6 +1270,8 @@ bin/board-serve              # local: http://127.0.0.1:39410
 或者讓 `fleet-up` 在 tmux session `switchboard` 的 `serve` 視窗裡啟動它（`serve.enabled: true`）。
 
 - **即時且不耗 token。**`board-serve` 讀取 `$BOARD_HOME`，並透過 Server-Sent Events 把每個變更推送到開著的頁面。
+  回到分頁時（切回來、從睡眠喚醒、重新連上網路），頁面會重新讀取一次狀態；離開很久的話還會重開一條串流，
+  所以串流悄悄停住時，已經回答的決策也不會一直留在畫面上。
 - **權限提示不需要 operator**。Allow／Deny 會先執行 `board answer`（核准者檢查），再執行
   `board press CODE allow|deny --expect TOOL_USE_ID`。卡片會變成 `relayed`；如果提示已經不在，則變成
   `stale`。摘要被截斷的請求只能在 session 裡允許。
