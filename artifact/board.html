@@ -7286,6 +7286,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       if (!beatAt) beat();
     }
     function failed(detail) {
+      if (S.demo) return;   // a load that fails after "Preview with demo data" leaves the demo alone
       clearTimeout(loadTimer); S.slow = false;
       if (S.mode === 'live') S.feedError = tr('Lost the connection to the board server. Reload the page to reconnect.');
       else { S.mode = 'offline'; S.offlineDetail = detail || null; }

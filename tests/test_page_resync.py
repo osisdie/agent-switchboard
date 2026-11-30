@@ -318,6 +318,7 @@ def main():
             pg.evaluate(SKEW_JS, 60000)
             pg.wait_for_timeout(5600)   # a tick too
             check("  resume events then neither fetch nor open a stream", fetches() == before and es() == esb, (fetches() - before, es()))
+            check("  still the demo", pg.evaluate("() => !document.getElementById('demo-tag').hidden"))
         pg.context.close()
         srv["down"] = False
 
