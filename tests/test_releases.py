@@ -9,6 +9,9 @@ touched.
 
   python3 tests/test_releases.py [-v]
 """
+import contextlib
+import fcntl
+import io
 import json
 import os
 import shutil
@@ -203,12 +206,72 @@ class LogTests(Base):
         self.assertEqual(cur["repos"][1]["envs"], {"prod": {"id": cur["repos"][1]["envs"]["prod"]["id"], "at": T0 + 1,
                                                             "tag": "v1", "note": "infra ticket open", "by": "API"}})
         s = rl.summary(HOME)
-        self.assertEqual((s["total"], s["repos"], s["pending"], s["latest_at"]), (2, 1, 1, T0 + 1))
+        self.assertEqual((s["total"], s["repos"], s["pending"], s["latest_at"], s["allowlist"]),
+                         (2, 2, 1, T0 + 1, ["app", "api"]), "repos: the rows shown (the allowlist)")
         self.assertNotIn("infra", json.dumps(s), "the summary carries no note")
         # an environment removed from the config leaves the view (its records stay)
         write_fleet("releases:\n  environments: [dev]\n")
         self.assertEqual(rl.current(HOME)["repos"][0]["envs"], {})
         self.assertEqual(rl.summary(HOME)["pending"], 0)
+
+    def test_allowlist_added_after_other_repos(self):
+        write_fleet()   # no allowlist yet
+        rl.record_release(HOME, "old", "v1", "API", now=T0)
+        rl.record_env(HOME, "old", "prod", "v1", "API", note="hidden pending", now=T0 + 1)
+        rl.record_release(HOME, "api", "v3", "API", now=T0 + 2)
+        self.assertEqual([r["repo"] for r in rl.current(HOME)["repos"]], ["api", "old"])
+        s0 = rl.summary(HOME)
+        write_fleet(RELEASES + "  repos: [app, api]\n")
+        cur = rl.current(HOME)
+        self.assertEqual([r["repo"] for r in cur["repos"]], ["app", "api"], "only allowlisted rows, in order")
+        self.assertIsNone(cur["repos"][0]["latest"])
+        s1 = rl.summary(HOME)
+        self.assertEqual((s1["repos"], s1["pending"], s1["allowlist"]), (2, 0, ["app", "api"]), "the hidden row's pending is not counted")
+        self.assertNotEqual(s0, s1, "a change to the allowlist alone changes the summary (the page fetches again)")
+        self.assertEqual({r["repo"] for r in rows()}, {"old", "api"}, "the hidden repo's records stay on disk")
+        with self.assertRaisesRegex(rl.Bad, "releases.repos"):
+            rl.record_release(HOME, "old", "v2", "API", now=T0 + 3)
+        # retention: a hidden repo is no longer pinned, so it ages out; an allowlisted one stays
+        rl.record_release(HOME, "app", "v1", "API", now=T0 + 200 * DAY)
+        left = {r["repo"] for r in rows()}
+        self.assertNotIn("old", left)
+        self.assertEqual(rl.current(HOME, None)["repos"][1]["latest"]["tag"], "v3", "api's newest record is kept")
+
+    def test_allowlist_skips_the_repo_cap(self):
+        write_fleet()
+        for i in range(rl.MAX_REPOS):
+            rl.record_release(HOME, "r%d" % i, "v1", "API", now=T0 + i)
+        with self.assertRaises(rl.Bad):
+            rl.record_release(HOME, "app", "v1", "API", now=T0 + 500)
+        write_fleet(RELEASES + "  repos: [app, r0]\n")
+        rec, dup = rl.record_release(HOME, "app", "v1", "API", now=T0 + 600)
+        self.assertEqual((rec["repo"], dup), ("app", False), "an allowlisted repo never meets the cap")
+        self.assertEqual([r["repo"] for r in rl.current(HOME)["repos"]], ["app", "r0"])
+
+    def test_busy(self):
+        os.makedirs(os.path.join(HOME, "releases"), exist_ok=True)
+        fd = os.open(os.path.join(HOME, rl.LOCK), os.O_WRONLY | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            with self.assertRaises(rl.Busy) as cm, rl._locked(HOME, timeout_s=0.2):  # noqa: SLF001
+                pass
+            self.assertIsInstance(cm.exception, rl.Bad)
+        finally:
+            os.close(fd)
+        # exit 1 only for Busy; any other refusal is 2, even one whose text says "busy"
+        orig = rl.record_release
+        try:
+            def busy(*a, **k):
+                raise rl.Busy("the release log is busy; try again")
+            rl.record_release = busy
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(rl.main(["releases.py", "api", "v1", "--from", "API"]), 1)
+        finally:
+            rl.record_release = orig
+        write_fleet(RELEASES + "  repos: [app]\n")
+        rc, _, err = board("release", "busybox", "v1", "--from", "API")
+        self.assertEqual(rc, 2, err)
+        self.assertIn("busybox", err)
 
     def test_history_and_query(self):
         for i in range(5):
@@ -221,6 +284,7 @@ class LogTests(Base):
         self.assertEqual(rl.query({}), (False, None, 50))
         self.assertEqual(rl.query({"history": ["1"], "limit": ["3"]}), (True, None, 3))
         for bad in ({"history": ["2"]}, {"limit": ["3"]}, {"history": ["1"], "limit": ["0"]}, {"history": ["1"], "before": ["x"]},
+                    {"history": ["1"], "before": ["1.k-1-abcdef"]}, {"history": ["1"], "before": ["1.r-1-ABCDEF"]},
                     {"x": ["1"]}, {"history": ["1", "1"]}):
             with self.assertRaises(ValueError, msg=bad):
                 rl.query(bad)

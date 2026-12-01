@@ -702,7 +702,7 @@ only records what sessions report: nothing in it tags, deploys or approves.
   API [--note "infra ticket open"]` when a tag reaches an environment (no `--note`: nothing
   pending). The worker protocol asks for both.
 - **Environments come from `fleet.yaml`**, in column order: `releases: {environments: [dev,
-  staging, prod], production: prod}`. Optional `repos: [app, api]` limits which repos may report.
+  staging, prod], production: prod}`. Optional `repos: [app, api]` limits which repos may report and which rows are shown.
   Without environments the panel says so and `board release env` is refused.
 - **"behind"** only means the environment's tag differs from the repo's latest release; tags are
   never ordered as versions.

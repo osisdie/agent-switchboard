@@ -1060,8 +1060,7 @@ table.rel-table { border-collapse: collapse; width: 100%; font-size: 13px; backg
 .rel-table tbody tr:last-child td { border-bottom: 0; }
 .rel-table .rel-repo { font-family: var(--f-mono); font-weight: 600; overflow-wrap: normal; word-break: keep-all; }
 .rel-table tbody td:first-child { overflow-wrap: normal; }
-.rel-tag { white-space: nowrap; }
-.rel-tag { font-family: var(--f-mono); font-weight: 600; }
+.rel-tag { font-family: var(--f-mono); font-weight: 600; white-space: nowrap; }
 .rel-sub { display: block; color: var(--muted); font-size: 12px; }
 .rel-sub > * + * { margin-left: 8px; }
 .rel-sub .mono { font-family: var(--f-mono); }
@@ -4942,7 +4941,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     const rm = n('release_manager_ids'), ap = n('approver_ids');
     $('#rel-gate-who').textContent = rm == null && ap == null ? ''
       : rm ? tr(rm === 1 ? 'Answered by the release manager (1 configured).' : 'Answered by release managers ({n} configured).', { n: rm })
-      : ap ? tr('No release managers configured: approvers answer production gates ({n}).', { n: ap })
+      : ap ? tr(ap === 1 ? 'No release managers configured: the approver answers production gates (1).' : 'No release managers configured: approvers answer production gates ({n}).', { n: ap })
       : tr('Nobody may answer: no approvers or release managers are configured, so production gates fail closed.');
     const list = $('#rel-gate-list'); list.textContent = '';
     for (const d of open) {
@@ -4980,7 +4979,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     const badge = $('#nav-rel'); badge.textContent = String(waiting); badge.hidden = !waiting;
     const usable = relUsable();
     if (usable && !S.demo) {
-      const sum = S.relSum || {}, sig = JSON.stringify([sum.latest_at || null, sum.total || 0, sum.environments || null, sum.production || null]);
+      const sum = S.relSum || {}, sig = JSON.stringify([sum.latest_at || null, sum.total || 0, sum.environments || null, sum.production || null, sum.allowlist || null]);
       if (sig !== RL.seen && !RL.loading) { RL.seen = sig; relFetch(); }
     }
     const note = $('#rel-note');
@@ -7604,6 +7603,8 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       S.away = st.owner_away && typeof st.owner_away === 'object' ? st.owner_away : null;
       S.doneSum = st.done_tickets && typeof st.done_tickets === 'object' ? st.done_tickets : null;
       S.relSum = st.releases && typeof st.releases === 'object' ? st.releases : null;
+      // a failed fetch is retried on the next state, not in its error handler (that would loop)
+      if (RL.err) RL.seen = null;
       S.avail = st.availability && typeof st.availability === 'object' ? st.availability : null;
       S.localModel = st.local_model && typeof st.local_model === 'object' ? st.local_model : null;
       S.askerRoute = st.asker_route && typeof st.asker_route === 'object' ? st.asker_route : null;
@@ -8280,6 +8281,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       "Pending: {what}": "待處理：{what}",
       "Answered by the release manager (1 configured).": "由 release manager 回答（已設定 1 位）。",
       "Answered by release managers ({n} configured).": "由 release manager 回答（已設定 {n} 位）。",
+      "No release managers configured: the approver answers production gates (1).": "沒有設定 release manager：Production 關卡由那位 approver 回答（1 位）。",
       "No release managers configured: approvers answer production gates ({n}).": "沒有設定 release manager：Production 關卡由 approver 回答（{n} 位）。",
       "Nobody may answer: no approvers or release managers are configured, so production gates fail closed.": "沒有人能回答：沒有設定 approver 或 release manager，Production 關卡一律不放行。",
       "answered by someone not allowed; still waiting": "回答者沒有權限，仍在等待",

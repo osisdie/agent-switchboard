@@ -61,6 +61,10 @@ class Bad(ValueError):
     pass
 
 
+class Busy(Bad):
+    """The log's lock was not free in time (exit 1; every other Bad is exit 2)."""
+
+
 def now_ms():
     return done_tickets.now_ms()
 
@@ -123,7 +127,7 @@ def _locked(home, timeout_s=10.0):
                 break
             except BlockingIOError:
                 if time.monotonic() >= end:
-                    raise Bad("the release log is busy; try again") from None
+                    raise Busy("the release log is busy; try again") from None
                 time.sleep(0.05)
         yield
     finally:
@@ -198,10 +202,11 @@ def _dup(rows, rec, now):
     return None
 
 
-def trim(rows, now):
+def trim(rows, now, allow=()):
     """Retention: records younger than KEEP_MS, at most KEEP_LINES - 1 (room for the next one),
-    the oldest dropped first; the newest record of every slot is always kept."""
-    pinned = {r["id"] for r in _newest(rows).values()}
+    the oldest dropped first; the newest record of every slot is always kept, but with a repo
+    allowlist (allow) only for allowlisted repos: the others are hidden and age out."""
+    pinned = {r["id"] for r in _newest(rows).values() if not allow or r["repo"] in allow}
     keep = [r for r in rows if r["id"] in pinned or now - _int(r.get("at")) < KEEP_MS]
     extra = len(keep) - (KEEP_LINES - 1)
     if extra > 0:
@@ -230,17 +235,18 @@ def _rewrite(home, rows):
         raise
 
 
-def _append(home, rec):
+def _append(home, rec, conf):
     now = rec["at"]
     with _locked(home):
         rows = load(home)
         dup = _dup(rows, rec, now)
         if dup:
             return dup, True
+        # The cap guards a log without an allowlist; an allowlisted repo (check_repo) never meets it.
         repos = {r["repo"] for r in rows}
-        if rec["repo"] not in repos and len(repos) >= MAX_REPOS:
+        if not conf["repos"] and rec["repo"] not in repos and len(repos) >= MAX_REPOS:
             raise Bad("the release log already holds %d repos; list them in fleet.yaml releases.repos" % MAX_REPOS)
-        keep = trim(rows, now)
+        keep = trim(rows, now, conf["repos"])
         if len(keep) != len(rows):
             _rewrite(home, keep + [rec])
         else:
@@ -274,7 +280,7 @@ def record_release(home, repo, tag, by, commit=None, note=None, url=None, migrat
     rec = {"id": _new_id(now), "at": now, "kind": "release", "repo": repo, "tag": tag,
            "commit": commit.lower() if commit else None, "note": done_tickets.clean(note) or None,
            "url": done_tickets.clean_url(url), "migrations": migrations, "by": by}
-    return _append(home, rec)
+    return _append(home, rec, conf)
 
 
 def record_env(home, repo, env, tag, by, note=None, now=None, cfg=None):
@@ -291,7 +297,7 @@ def record_env(home, repo, env, tag, by, note=None, now=None, cfg=None):
     now = now_ms() if now is None else int(now)
     rec = {"id": _new_id(now), "at": now, "kind": "env", "repo": repo, "env": env, "tag": tag,
            "note": done_tickets.clean(note) or None, "by": by}
-    return _append(home, rec)
+    return _append(home, rec, conf)
 
 
 def _audit(home, rec):
@@ -319,12 +325,12 @@ def view(r):
 
 
 def current(home, cfg=None):
-    """The panel: one row per repo (fleet.yaml releases.repos first, in order, then the others by
-    name), its latest release and, for each configured environment, what runs there."""
+    """The panel: one row per repo, its latest release and, for each configured environment, what
+    runs there. With fleet.yaml releases.repos: exactly those, in order (other repos' records stay
+    on disk, hidden, like environments that are not configured); without it every repo, by name."""
     conf = config(cfg)
     newest = _newest(cached(home))
-    seen = {k[1] for k in newest}
-    names = [n for n in conf["repos"]] + sorted(seen - set(conf["repos"]))
+    names = list(conf["repos"]) or sorted({k[1] for k in newest})
     out = []
     for repo in names:
         rel = newest.get(("release", repo))
@@ -360,8 +366,8 @@ def query(qs):
         raise ValueError("before and limit go with history=1")
     before = None
     if "before" in qs:
-        m = re.fullmatch(r"([0-9]{1,16})\.(r-[0-9]{1,16}-[0-9a-f]{6})", qs["before"][0])
-        if not m:
+        m = re.fullmatch(r"([0-9]{1,16})\.(.+)", qs["before"][0])
+        if not m or not ID_RE.fullmatch(m.group(2)):
             raise ValueError("before is <at>.<id> from the previous page's next")
         before = (int(m.group(1)), m.group(2))
     limit = PAGE_LIMIT
@@ -375,14 +381,18 @@ def query(qs):
 
 def summary(home, cfg=None):
     """For the page state (no notes, tags or links): the newest record's time, how many there
-    are, the configured environments and how many repo+environment pairs have something pending."""
+    are, the configuration (environments, production, the repo allowlist: a change to any of them
+    makes the page fetch again), how many repos are shown and how many of their repo+environment
+    pairs have something pending."""
     conf = config(cfg)
     rows = cached(home)
     newest = _newest(rows)
-    pending = sum(1 for k, r in newest.items() if k[0] == "env" and k[2] in conf["environments"] and r.get("note"))
+    shown = set(conf["repos"]) or {k[1] for k in newest}
+    pending = sum(1 for k, r in newest.items()
+                  if k[0] == "env" and k[1] in shown and k[2] in conf["environments"] and r.get("note"))
     return {"latest_at": _int(rows[-1].get("at")) if rows else None, "total": len(rows),
-            "repos": len({k[1] for k in newest}), "environments": conf["environments"],
-            "production": conf["production"], "pending": pending}
+            "repos": len(shown), "environments": conf["environments"], "production": conf["production"],
+            "allowlist": conf["repos"], "pending": pending}
 
 
 # ------------------------------------------------------------------ CLI
@@ -513,7 +523,7 @@ def _report(args):
                                       note=op.get("--note"), url=op.get("--url"), migrations=op.get("--migrations"))
     except Bad as exc:
         sys.stderr.write("board release: %s\n" % fleet.safe_text(exc))
-        return 1 if "busy" in str(exc) else 2
+        return 1 if isinstance(exc, Busy) else 2
     what = rec["repo"] + (" @ " + rec["env"] if rec["kind"] == "env" else "") + " " + rec["tag"]
     if dup:
         print("%s already recorded (%s); nothing written" % (fleet.safe_text(what), _when(rec.get("at"))))

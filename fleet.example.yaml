@@ -329,7 +329,7 @@ sessions:
 # Requests: https only (http only for 127.0.0.1/localhost), never to another host than base_url,
 # redirects not followed, 10 s timeout, 1 MiB answers.
 # Releases panel (lib/releases.py; `board release`): the environments, in column order, and the
-# one the production gate sits beside. `repos` (optional) limits which repos may report; empty:
+# one the production gate sits beside. `repos` (optional) limits which repos may report and are shown; empty:
 # any well-formed name. Without environments, `board release env` is refused and the page says so.
 # releases:
 #   environments: [dev, staging, prod]

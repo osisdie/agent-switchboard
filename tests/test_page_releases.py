@@ -176,7 +176,7 @@ def main():
                 if init:
                     pg.add_init_script(init)
                 pg.on("pageerror", lambda e: errors.append(str(e)))
-                pg.on("console", lambda m: errors.append(m.text) if m.type == "error" and "status of 4" not in m.text else None)
+                pg.on("console", lambda m: errors.append(m.text) if m.type == "error" and "status of 4" not in m.text and "status of 500" not in m.text else None)
                 return pg
 
             print("demo (desktop width):")
@@ -266,6 +266,31 @@ def main():
             check("viewer: behind + pending", v["chips"] == ["behind"] and v["pending"] == ["Pending: infra ticket open"], v)
             check("viewer: no control in the panel", v["controls"] == 0, v["controls"])
             check("viewer: no overflow", not v["overflow"] and not v["rowOverflow"], v)
+
+            print("local board-serve: the allowlist alone, and a failed fetch")
+            with open(os.path.join(cfg, "fleet.yaml"), "w", encoding="utf-8") as fh:
+                fh.write(FLEET % port + "releases:\n  environments: [dev, prod]\n  production: prod\n  repos: [web, api]\n")
+            v = wait_for(page, lambda v: v["repos"] == ["web", "api"])
+            check("viewer: a change to releases.repos alone reaches the page", v["repos"] == ["web", "api"], v["repos"])
+            # one failed fetch: the error shows, and the next state (an unrelated change) retries
+            fails = []
+
+            def fail_once(route):
+                if not fails:
+                    fails.append(1)
+                    route.fulfill(status=500, content_type="application/json", body='{"error": "boom"}')
+                else:
+                    route.continue_()
+            page.route("**/api/releases*", fail_once)
+            r = board(env, "release", "web", "v1", "--from", "WEB")
+            v = wait_for(page, lambda v: bool(v["note"]) and "Could not load releases" in v["note"])
+            check("viewer: a failed fetch shows its error", v["note"] and "Could not load releases" in v["note"], v["note"])
+            r = board(env, "ticket", "done", "WEB-1", "--title", "Unrelated", "--from", "WEB")
+            check("cli: unrelated state change", r.returncode == 0, r.stderr)
+            v = wait_for(page, lambda v: v["note"] is None and v["cells"] and "v1" in v["cells"][0][1])
+            check("viewer: recovers on the next state", v["note"] is None and "v1" in v["cells"][0][1], v)
+            check("viewer: the release did not cause the retry (still one failure)", fails == [1], fails)
+            page.unroute("**/api/releases*")
 
             browser.close()
     finally:

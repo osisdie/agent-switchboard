@@ -627,7 +627,7 @@ Claude Code 本身也能響終端機鈴聲（`/config` 的通知管道 `terminal
   [--url https://…] [--migrations 2]`；某個 tag 進到環境時 `board release env api prod v1.3.2 --from API
   [--note "infra ticket open"]`（沒有 `--note` 表示沒有待處理的事）。worker protocol 兩者都要求。
 - **環境來自 `fleet.yaml`**，依欄位順序：`releases: {environments: [dev, staging, prod], production: prod}`。
-  可選的 `repos: [app, api]` 限制哪些 repo 可以回報。沒有設定環境時，區塊會提示，`board release env` 也會被拒絕。
+  可選的 `repos: [app, api]` 限制哪些 repo 可以回報、顯示哪些列。沒有設定環境時，區塊會提示，`board release env` 也會被拒絕。
 - **「落後」** 只表示該環境的 tag 和 repo 的最新版本不同；不會把 tag 當版本號排序。
 - **Production 關卡**。表格旁邊顯示看板已知的狀態：還在等待的 production gate（各自連到「決策」裡的卡片）、
   停在這個關卡的任務、誰能回答（release manager，沒有就由核可者，兩者都沒有就沒人能回答，一律不放行），
