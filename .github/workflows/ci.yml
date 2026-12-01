@@ -122,6 +122,8 @@ jobs:
         run: python3 tests/test_tickets_take.py -v
       - name: done tickets tests (board ticket done, the board sources, away window, GET /api/done-tickets)
         run: python3 tests/test_done_tickets.py -v
+      - name: releases tests (board release, retention, GET /api/releases)
+        run: python3 tests/test_releases.py -v
       - name: askers tests
         env:
           ASKERS_REQUIRE_CRYPTO: "1"

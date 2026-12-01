@@ -691,6 +691,30 @@ return what was done while you were away. Every board reader sees it, titles inc
   https, with no user or password in them. `--from` must be a session of this board. The same
   ticket again within 24 h is ignored. Records are kept 90 days (at most 2000).
 
+**Releases.** The board's "Releases" section shows one row per repo: its latest release (tag,
+commit, date, who reported it, a one-line summary with the tickets in it, the migration count, an
+optional link) and, for each environment, which tag runs there and whether something is still
+pending there. Every board reader sees it; `board release --list` prints it in a terminal. It
+only records what sessions report: nothing in it tags, deploys or approves.
+
+- **Reporting.** `board release api v1.4.0 --from API [--commit SHA] [--note "WEB-12, WEB-14"]
+  [--url https://…] [--migrations 2]` for a release, and `board release env api prod v1.3.2 --from
+  API [--note "infra ticket open"]` when a tag reaches an environment (no `--note`: nothing
+  pending). The worker protocol asks for both.
+- **Environments come from `fleet.yaml`**, in column order: `releases: {environments: [dev,
+  staging, prod], production: prod}`. Optional `repos: [app, api]` limits which repos may report.
+  Without environments the panel says so and `board release env` is refused.
+- **"behind"** only means the environment's tag differs from the repo's latest release; tags are
+  never ordered as versions.
+- **Production gate.** Beside the table, the panel shows what the board already knows: production
+  gates still waiting (each links to its card in Decisions), tasks waiting at that gate, who may
+  answer (release managers, else approvers, else nobody: it fails closed) and the latest production
+  approvals. It is read-only; a gate is answered on its card, by a release manager.
+- Notes are cleaned like done tickets (one line, scrubbed, at most 200 characters); links must be
+  https with no user or password; `--from` must be a session of this board. The same report again
+  within 24 h is ignored. Records are kept 180 days (at most 2000), and the newest record of every
+  row is always kept.
+
 ### Session actions: Remote Control and compact
 
 Remote Control lets you open a session from claude.ai/code or the Claude app. Turn it on or off
@@ -1867,6 +1891,7 @@ scripts/setup-dev.sh   # points git at .githooks/ (core.hooksPath) and checks th
 | `lib/away.py` | Reads owner-away mode and consensus items for the snapshot and `board-serve` |
 | `lib/tickets/` | Tickets: tracker providers (`http-json`, `fake`), routing by key, cache, rate limits, the SSRF-safe HTTP client; `board ticket get\|doctor` |
 | `lib/done_tickets.py` | Done tickets: the append-only log behind `board ticket done` and the board's "Done tickets" list, and the last away period |
+| `lib/releases.py` | Releases: the append-only log behind `board release` and the board's "Releases" panel (latest release per repo, what runs in each environment) |
 | `lib/guard.py`, `lib/messages.py` | Secret guardrails: the outbound scrubber and the inbound secret-request screen; board messages and replies through them (held, release, reply) |
 | `lib/cards.py` | Card extras for board-serve (`cards.json`): teammates and their tasks, the session meter, recent tool calls, the last message and prompt (approvers only), ahead/behind, time in state |
 | `lib/pomodoro.py` | Pomodoro timer and daily tallies (`pomodoro.json`) for the board and `board pomodoro` |

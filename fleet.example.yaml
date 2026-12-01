@@ -328,6 +328,14 @@ sessions:
 # `token_file:` a 0600 file (relative to the config dir). `board ticket doctor` says set/unset only.
 # Requests: https only (http only for 127.0.0.1/localhost), never to another host than base_url,
 # redirects not followed, 10 s timeout, 1 MiB answers.
+# Releases panel (lib/releases.py; `board release`): the environments, in column order, and the
+# one the production gate sits beside. `repos` (optional) limits which repos may report; empty:
+# any well-formed name. Without environments, `board release env` is refused and the page says so.
+# releases:
+#   environments: [dev, staging, prod]
+#   production: prod
+#   repos: [app, api]
+
 # tickets:
 #   cache_ttl_seconds: 60       # a fetched ticket is served from $BOARD_HOME/tickets/cache this long
 #   not_found_ttl_seconds: 30   # a 404 is remembered this long

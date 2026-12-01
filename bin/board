@@ -155,6 +155,11 @@
 #                                              KEY or tracker:KEY); writes and take: approvers only
 #   board ticket done REF --title T --from CODE [--url URL] [--note N] | done --list [--limit N] [--json]
 #                                              a finished ticket for the board's Done tickets list
+#   board release REPO TAG --from CODE [--commit SHA] [--note N] [--url URL] [--migrations N]
+#   board release env REPO ENV TAG --from CODE [--note N] | --list [--history [--limit N]] [--json]
+#                                              what a repo released and what runs in each
+#                                              environment (lib/releases.py), for the board's
+#                                              Releases panel; records only, never deploys
 #   board mirror state                         the board state as an anonymous Artifact viewer may
 #                                              see it (no private card text, no ticket text, no
 #                                              account, no one's email): the only source for the
@@ -557,6 +562,7 @@ sub_usage() {  # sub_usage COMMAND [SUBCOMMAND]
     "advise relay") echo "usage: board advise relay --from BOARD [ID] [--json]   (the operator only; '== ID ASKER [red-line|production-gate]', then the exact [BOARD decision] line; after sending: board mark ID relayed)" ;;
     "advise decided") echo "usage: board advise decided [--json]   (committee decisions of the last 7 days)" ;;
     ticket) python3 "$REPO/lib/tickets/cli.py" --help ;;
+    release|"release "*) python3 "$REPO/lib/releases.py" --help ;;
     *) usage ;;
   esac
 }
@@ -3409,7 +3415,7 @@ case "$sub" in
     if wants_help "$@"; then sub_usage "$sub"; exit 0; fi ;;
   # proposals, notes and the owner's words are free text: only -h/--help right after the
   # subcommand (or instead of it) asks for help.
-  away|consensus|mute)
+  away|consensus|mute|release)
     case "${1:-}" in -h|--help) sub_usage "$sub"; exit 0 ;; esac
     case "${2:-}" in -h|--help) sub_usage "$sub" "$1"; exit 0 ;; esac ;;
   advise)
@@ -3471,6 +3477,7 @@ case "$sub" in
       *) exec python3 "$REPO/lib/apikeys.py" "$@" ;;
     esac ;;
   ticket) guarded python3 "$REPO/lib/tickets/cli.py" "$@" ;;
+  release) [ $# -gt 0 ] || { python3 "$REPO/lib/releases.py" --help; exit 2; }; guarded python3 "$REPO/lib/releases.py" "$@" ;;
   remind) [ $# -gt 0 ] || { python3 "$REPO/lib/reminders.py" --help; exit 2; }; exec python3 "$REPO/lib/reminders.py" "$@" ;;
   guard) [ $# -gt 0 ] || { python3 "$GUARD" --help; exit 2; }; exec python3 "$GUARD" "$@" ;;
   # JSON on stdin -> the same with other people's emails replaced by role labels (lib/pii.py), for

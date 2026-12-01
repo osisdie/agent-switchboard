@@ -1049,6 +1049,48 @@ table.log { border-collapse: collapse; width: 100%; font-size: 13px; min-width: 
 .dt-title { margin-top: 2px; overflow-wrap: anywhere; }
 .dt-meta { display: flex; flex-wrap: wrap; gap: 2px 10px; color: var(--muted); font-size: 13px; margin-top: 2px; min-width: 0; overflow-wrap: anywhere; }
 .dt-status { color: var(--muted); font-size: 13px; margin: 8px 0 0; }
+/* Releases: a table on wide screens, one stacked card per repo on a phone */
+.rel-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, 300px); gap: 14px; align-items: start; }
+.rel-main { min-width: 0; }
+.rel-wrap { overflow-x: auto; border: 1px solid var(--rule); border-radius: 6px; }
+table.rel-table { border-collapse: collapse; width: 100%; font-size: 13px; background: var(--panel); }
+.rel-table th, .rel-table td { padding: 8px 10px; border-bottom: 1px solid var(--rule); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+.rel-table thead th { font-weight: 600; background: var(--paper); white-space: nowrap; font-size: 12px; color: var(--muted); letter-spacing: .03em; }
+.rel-table thead th.prod { color: var(--ink); }
+.rel-table tbody tr:last-child td { border-bottom: 0; }
+.rel-table .rel-repo { font-family: var(--f-mono); font-weight: 600; overflow-wrap: normal; word-break: keep-all; }
+.rel-table tbody td:first-child { overflow-wrap: normal; }
+.rel-tag { white-space: nowrap; }
+.rel-tag { font-family: var(--f-mono); font-weight: 600; }
+.rel-sub { display: block; color: var(--muted); font-size: 12px; }
+.rel-sub > * + * { margin-left: 8px; }
+.rel-sub .mono { font-family: var(--f-mono); }
+.rel-chip { display: inline-block; font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 9px; margin-left: 6px; white-space: nowrap; }
+.rel-chip.same { background: var(--ok-soft); color: var(--ok); }
+.rel-chip.behind { background: var(--lamp-soft); color: var(--ink); }
+.rel-pending { display: block; margin-top: 3px; font-size: 12px; border-left: 3px solid var(--lamp); padding-left: 6px; }
+.rel-hint { color: var(--muted); font-size: 13px; margin: 8px 0 0; overflow-wrap: anywhere; }
+.rel-hint code { font-family: var(--f-mono); }
+.rel-gate { border: 1px solid var(--rule); border-radius: var(--r); padding: 10px 12px; background: var(--paper); min-width: 0; overflow-wrap: anywhere; font-size: 13px; }
+.rel-gate h3 { font-size: 15px; margin: 0 0 4px; }
+.rel-gate-ro, .rel-gate-who { color: var(--muted); margin: 0 0 6px; }
+.rel-gate-sub { font-size: 13px; margin: 10px 0 4px; }
+.rel-gate-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.rel-gate-list li { border-left: 3px solid var(--rule); padding-left: 8px; min-width: 0; }
+.rel-gate-list li.waiting { border-left-color: var(--lamp); }
+@media (max-width: 860px) { .rel-layout { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 680px) {
+  .rel-wrap { overflow: visible; border: 0; }
+  .rel-table, .rel-table tbody, .rel-table tr, .rel-table td { display: block; width: 100%; }
+  .rel-table thead { display: none; }
+  .rel-tag, .rel-table .rel-repo { white-space: normal; overflow-wrap: anywhere; word-break: normal; }
+  .rel-table tr { border: 1px solid var(--rule); border-radius: var(--r); margin-bottom: 8px; background: var(--panel); }
+  .rel-table td { display: grid; grid-template-columns: minmax(0, 7.5em) minmax(0, 1fr); gap: 8px; border-bottom: 1px solid var(--rule); }
+  .rel-table tr td:last-child { border-bottom: 0; }
+  .rel-table td::before { content: attr(data-label); color: var(--muted); font-size: 12px; }
+  .rel-table tbody tr:last-child td { border-bottom: 1px solid var(--rule); }
+  .rel-table tbody tr:last-child td:last-child { border-bottom: 0; }
+}
 .lc-row .lc-metric { flex: 1 1 160px; }
 .lc-row .lc-op { flex: 0 0 auto; }
 .lc-row .lc-num, .lc-row .lc-stage { flex: 1 1 90px; }
@@ -1462,6 +1504,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
         <li id="nav-rm-li" hidden><a href="#reminders" data-spy="reminders"><span data-i18n>Reminders</span> <span class="badge" id="nav-rm">0</span></a></li>
         <li id="nav-tk" hidden><a href="#tickets" data-spy="tickets"><span data-i18n>Tickets</span></a></li>
         <li id="nav-dt-li" hidden><a href="#done-tickets" data-spy="done-tickets"><span data-i18n>Done tickets</span> <span class="badge" id="nav-dt" title="done while the owner is away" data-i18n-attr="title" hidden>0</span></a></li>
+        <li id="nav-rel-li" hidden><a href="#releases" data-spy="releases"><span data-i18n>Releases</span> <span class="badge" id="nav-rel" title="production gates waiting" data-i18n-attr="title" hidden>0</span></a></li>
         <li><a href="#messages" data-spy="messages"><span data-i18n>Messages</span> <span class="badge" id="nav-msg">0</span></a></li>
         <li><a href="#approvals" data-spy="approvals"><span data-i18n>Approvals</span> <span class="badge" id="nav-appr">0</span></a></li>
       </ul>
@@ -1622,6 +1665,35 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     <ol class="dt-list" id="dt-list"></ol>
     <p class="dt-status" id="dt-status" role="status"></p>
     <button class="btn" id="dt-more" type="button" hidden data-i18n>Load more</button>
+  </section>
+
+  <section class="sec" id="releases" aria-labelledby="h-releases" hidden>
+    <div class="sec-head">
+      <h2 id="h-releases" data-i18n>Releases</h2>
+      <span class="hint" data-i18n>What each repo released and what runs in each environment. Read-only: nothing here deploys or approves.</span>
+    </div>
+    <p class="readonly-note" id="rel-note" hidden></p>
+    <div class="rel-layout">
+      <div class="rel-main">
+        <div class="empty" id="rel-empty" hidden></div>
+        <div class="rel-wrap" id="rel-wrap" hidden>
+          <table class="rel-table" id="rel-table">
+            <thead><tr id="rel-head"></tr></thead>
+            <tbody id="rel-body"></tbody>
+          </table>
+        </div>
+        <p class="rel-hint" id="rel-noenv" hidden></p>
+        <p class="dt-status" id="rel-status" role="status"></p>
+      </div>
+      <aside class="rel-gate" id="rel-gate" aria-labelledby="h-rel-gate">
+        <h3 id="h-rel-gate" data-i18n>Production gate</h3>
+        <p class="rel-gate-ro" data-i18n>Read-only here. A release manager answers a production gate on its card in Decisions.</p>
+        <p class="rel-gate-who" id="rel-gate-who"></p>
+        <ul class="rel-gate-list" id="rel-gate-list"></ul>
+        <h4 class="rel-gate-sub" id="rel-gate-recent-h" hidden data-i18n>Recent production approvals</h4>
+        <ul class="rel-gate-list" id="rel-gate-recent"></ul>
+      </aside>
+    </div>
   </section>
 
   <section class="sec" id="messages" aria-labelledby="h-messages">
@@ -4811,6 +4883,144 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     ];
   }
 
+  /* ------------------------------------------------------- releases */
+  // What each repo released and what runs in each environment (lib/releases.py; GET /api/releases),
+  // for every board reader: notes were scrubbed when they were recorded. The state carries only a
+  // summary (latest_at, total, the configured environments); the rows are fetched when it changes.
+  // "behind" only means the environment's tag differs from the repo's latest: versions are never
+  // ordered. Beside it, the production gate as the board already knows it (decisions, tasks,
+  // approvals in the state): read-only, links to the decision cards, never a button.
+  const RL = { data: null, loading: false, err: null, seq: 0, seen: null, demo: null };
+  const relUsable = () => S.demo || (isLocal() && !!adapter.releases);
+  function relFetch() {
+    if (S.demo || !relUsable()) return;
+    const seq = ++RL.seq;
+    RL.loading = true; RL.err = null;
+    adapter.releases('').then((j) => {
+      if (seq !== RL.seq) return;
+      RL.data = j && typeof j === 'object' ? j : null; RL.loading = false; renderReleases();
+    }, (e) => {
+      if (seq !== RL.seq) return;
+      RL.loading = false; RL.err = str(e && (e.code || e.message)) || 'error'; renderReleases();
+    });
+  }
+  const relShort = (c) => str(c).slice(0, 7);
+  function relCell(label, ...kids) { return h('td', { dataset: { label } }, h('div', null, ...kids)); }
+  function relRow(r, envs, prod) {
+    const L = r.latest && typeof r.latest === 'object' ? r.latest : null;
+    const url = L ? safeUrl(L.url) : null;
+    const cells = [
+      relCell(tr('Repo'), h('span', { class: 'rel-repo', text: str(r.repo) })),
+      relCell(tr('Latest'), L ? h('span', { class: 'rel-tag', text: str(L.tag) }) : h('span', { class: 'muted', text: tr('no release reported') }),
+        L ? h('span', { class: 'rel-sub' }, L.commit ? h('span', { class: 'mono', text: relShort(L.commit), title: str(L.commit) }) : null,
+          timeEl(L.at), L.by ? h('span', { text: str(L.by) }) : null) : null),
+      relCell(tr('Summary'), L && L.note ? h('span', { text: str(L.note) }) : (L ? h('span', { class: 'muted', text: '—' }) : null),
+        url ? h('span', { class: 'rel-sub' }, h('a', { href: url, target: '_blank', rel: 'noopener noreferrer', text: tr('Release page') })) : null),
+      relCell(tr('Migrations'), h('span', { text: L && Number.isFinite(L.migrations) ? String(L.migrations) : '—' })),
+    ];
+    for (const e of envs) {
+      const x = r.envs && typeof r.envs === 'object' && r.envs[e] && typeof r.envs[e] === 'object' ? r.envs[e] : null;
+      const label = e + (e === prod ? ' · ' + tr('production') : '');
+      if (!x) { cells.push(relCell(label, h('span', { class: 'muted', text: '—' }))); continue; }
+      const same = L && str(x.tag) === str(L.tag);
+      cells.push(relCell(label, h('span', { class: 'rel-tag', text: str(x.tag) }),
+        L ? h('span', { class: 'rel-chip ' + (same ? 'same' : 'behind'), text: tr(same ? '= latest' : 'behind') }) : null,
+        h('span', { class: 'rel-sub' }, timeEl(x.at), x.by ? h('span', { text: str(x.by) }) : null),
+        x.note ? h('span', { class: 'rel-pending', text: tr('Pending: {what}', { what: str(x.note) }) }) : null));
+    }
+    return h('tr', { dataset: { repo: str(r.repo) } }, ...cells);
+  }
+  // The production gate as the board knows it: open production decisions (gate or stage
+  // production, the page's isProdGate), tasks waiting at that gate without an open card, who may
+  // answer, and the latest production approvals. Nothing here can answer or deploy.
+  function renderRelGate() {
+    const open = S.decisions.filter((d) => isOpen(d) && isProdGate(d)).sort((a, b) => ts(a.created_at) - ts(b.created_at));
+    const openIds = new Set(open.map((d) => str(d.id)));
+    const taskOf = (id) => S.tasks.find((t) => t.id === id);
+    const op = S.operator || null;
+    const n = (k) => (op && Array.isArray(op[k]) ? op[k].length : null);
+    const rm = n('release_manager_ids'), ap = n('approver_ids');
+    $('#rel-gate-who').textContent = rm == null && ap == null ? ''
+      : rm ? tr(rm === 1 ? 'Answered by the release manager (1 configured).' : 'Answered by release managers ({n} configured).', { n: rm })
+      : ap ? tr('No release managers configured: approvers answer production gates ({n}).', { n: ap })
+      : tr('Nobody may answer: no approvers or release managers are configured, so production gates fail closed.');
+    const list = $('#rel-gate-list'); list.textContent = '';
+    for (const d of open) {
+      const t = d.task_id ? taskOf(d.task_id) : null;
+      list.append(h('li', { class: 'waiting', dataset: { decision: str(d.id) } },
+        h('div', null, h('strong', { text: str(d.from) || '—' }), ' · ', t ? h('span', { text: str(t.title) || str(t.id) }) : h('span', { class: 'mono', text: str(d.task_id) || str(d.id) })),
+        h('div', { class: 'rel-sub' }, timeEl(d.created_at), d.status === 'unauthorized' ? h('span', { text: tr('answered by someone not allowed; still waiting') }) : null,
+          h('a', { href: '#dec-' + str(d.id), text: tr('Open the card') }))));
+    }
+    for (const t of S.tasks) {
+      const g = objs(t.gates).find((x) => stageIndex(x.stage) === 5 && x.status === 'pending');
+      if (!g || (g.decision_id && openIds.has(str(g.decision_id)))) continue;
+      list.append(h('li', { class: 'waiting', dataset: { task: str(t.id) } },
+        h('div', null, h('strong', { text: str(t.owner) || '—' }), ' · ', h('span', { text: str(t.title) || str(t.id) })),
+        h('div', { class: 'rel-sub' }, h('span', { text: tr('at the production gate; no open question yet') }))));
+    }
+    if (!list.children.length) list.append(h('li', { class: 'muted', text: tr('No production gate is waiting.') }));
+    const recent = S.approvals.filter((a) => stageIndex(a.gate) === 5 || stageIndex(a.stage) === 5)
+      .sort((a, b) => ts(b.answered_at) - ts(a.answered_at)).slice(0, 5);
+    $('#rel-gate-recent-h').hidden = !recent.length;
+    const rl = $('#rel-gate-recent'); rl.textContent = '';
+    for (const a of recent) {
+      const t = a.task_id ? taskOf(a.task_id) : null;
+      rl.append(h('li', null, h('div', null, h('span', { class: 'ans', text: str(a.answer) || '—' }), ' · ',
+        h('span', { text: t ? str(t.title) || str(t.id) : str(a.task_id) || str(a.decision_id) })),
+        h('div', { class: 'rel-sub' }, timeEl(a.answered_at))));
+    }
+    return open.length;
+  }
+  function renderReleases() {
+    const show = S.mode === 'live' || S.mode === 'demo';
+    $('#releases').hidden = !show; $('#nav-rel-li').hidden = !show;
+    if (!show) return;
+    const waiting = renderRelGate();
+    const badge = $('#nav-rel'); badge.textContent = String(waiting); badge.hidden = !waiting;
+    const usable = relUsable();
+    if (usable && !S.demo) {
+      const sum = S.relSum || {}, sig = JSON.stringify([sum.latest_at || null, sum.total || 0, sum.environments || null, sum.production || null]);
+      if (sig !== RL.seen && !RL.loading) { RL.seen = sig; relFetch(); }
+    }
+    const note = $('#rel-note');
+    note.textContent = S.demo ? tr('Sample releases. Sessions report theirs with board release.')
+      : !usable ? tr('Releases live on the self-hosted board. Use board release --list in a terminal, or open the board served by board-serve.')
+      : RL.err ? tr('Could not load releases: {why}', { why: RL.err }) : '';
+    note.hidden = !note.textContent;
+    const data = S.demo ? RL.demo : RL.data;
+    const envs = data && Array.isArray(data.environments) ? data.environments.map(str).filter(Boolean) : [];
+    const prod = data ? str(data.production) : '';
+    const rows = data ? objs(data.repos) : [];
+    const head = $('#rel-head'); head.textContent = '';
+    for (const c of ['Repo', 'Latest', 'Summary', 'Migrations']) head.append(h('th', { scope: 'col', text: tr(c) }));
+    for (const e of envs) head.append(h('th', { scope: 'col', class: e === prod ? 'prod' : null, text: e + (e === prod ? ' · ' + tr('production') : '') }));
+    const body = $('#rel-body'); body.textContent = '';
+    if (usable) for (const r of rows) body.append(relRow(r, envs, prod));
+    $('#rel-wrap').hidden = !usable || !rows.length;
+    const empty = $('#rel-empty'); empty.textContent = '';
+    empty.hidden = !usable || RL.loading || !!RL.err || !data || rows.length > 0;
+    if (!empty.hidden) empty.append(h('strong', { text: tr('No releases yet.') }), tr('A session that ships a release runs board release REPO TAG --from CODE.'));
+    const noenv = $('#rel-noenv'); noenv.textContent = '';
+    noenv.hidden = !usable || !data || envs.length > 0;
+    if (!noenv.hidden) noenv.append(tr('No environments are configured, so deployment status is not shown. Add them to fleet.yaml:') + ' ',
+      h('code', { text: 'releases: { environments: [dev, staging, prod], production: prod }' }));
+    $('#rel-status').textContent = usable && RL.loading && !data ? tr('Loading…') : '';
+  }
+  function demoReleases(now) {
+    const min = 60000, hr = 60 * min;
+    RL.demo = { environments: ['dev', 'staging', 'prod'], production: 'prod', repos: [
+      { repo: 'app', latest: { id: 'r-3-demo', at: now - 3 * hr, tag: 'v2.4.0', commit: '9f1c2ab7d3e0', note: 'DEMO-7, DEMO-6: upload fix, settings redirect', url: '#demo-release-app', migrations: 1, by: 'WEB' },
+        envs: { dev: { at: now - 3 * hr, tag: 'v2.4.0', note: null, by: 'WEB' }, staging: { at: now - 2 * hr, tag: 'v2.4.0', note: null, by: 'QA' },
+          prod: { at: now - 30 * hr, tag: 'v2.3.1', note: 'release window on Thursday', by: 'OPS' } } },
+      { repo: 'api', latest: { id: 'r-2-demo', at: now - 26 * hr, tag: 'v1.8.2', commit: '4be0aa91c7', note: 'DEMO-3: split the deploy pipeline', url: null, migrations: 0, by: 'CP' },
+        envs: { dev: { at: now - 26 * hr, tag: 'v1.8.2', note: null, by: 'CP' }, staging: { at: now - 25 * hr, tag: 'v1.8.2', note: null, by: 'CP' },
+          prod: { at: now - 20 * hr, tag: 'v1.8.2', note: null, by: 'OPS' } } },
+      { repo: 'worker', latest: { id: 'r-1-demo', at: now - 50 * hr, tag: 'v0.9.0', commit: null, note: null, url: null, migrations: 3, by: 'OPS' },
+        envs: { dev: { at: now - 50 * hr, tag: 'v0.9.0', note: 'infra ticket open', by: 'OPS' } } },
+    ] };
+  }
+
   function lessonMatches(l, q) {
     if (!q) return true;
     return [l.title, l.cause, l.resolution, l.rule_kind, l.source, ruleText(l.rule), JSON.stringify(l.rule || null)].some((x) => lc(x).includes(q));
@@ -6574,7 +6784,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   }
 
   wirePops();
-  function renderAll() { renderHeader(); renderBanners(); renderNotif(); renderDecisions(); renderConsensus(); renderTasks(); renderBoard(); renderMessages(); renderApprovals(); renderResources(); renderLessons(); renderReminders(); renderTickets(); renderDone(); if (!RM.tried && rmUsable() && !S.demo && S.mode === 'live' && P.me) { RM.tried = true; rmLoad(); } if ($('#info').open) renderLedger(); openLinked(); }
+  function renderAll() { renderHeader(); renderBanners(); renderNotif(); renderDecisions(); renderConsensus(); renderTasks(); renderBoard(); renderMessages(); renderApprovals(); renderResources(); renderLessons(); renderReminders(); renderTickets(); renderDone(); renderReleases(); if (!RM.tried && rmUsable() && !S.demo && S.mode === 'live' && P.me) { RM.tried = true; rmLoad(); } if ($('#info').open) renderLedger(); openLinked(); }
 
   /* ----------------------------------------------------------- deep links */
   // Alerts link to <board>/?d=<decision id> (m= message, c= consensus); a #<id> or #dec-<id> hash
@@ -7158,9 +7368,9 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   // this browser (storage blocked: this page view only). Decisions that wait on the owner are
   // never hidden by default: "collapse all" leaves them open, and pending decisions open the
   // section again on load and whenever another one arrives.
-  const SECTIONS = ['decisions', 'consensus', 'lifecycle', 'board', 'resources', 'lessons', 'reminders', 'tickets', 'done-tickets', 'messages', 'approvals'];
+  const SECTIONS = ['decisions', 'consensus', 'lifecycle', 'board', 'resources', 'lessons', 'reminders', 'tickets', 'done-tickets', 'releases', 'messages', 'approvals'];
   const SEC_KEY = 'switchboard.secFolded';
-  const SEC_BADGE = { decisions: 'nav-dec', consensus: 'nav-cons', lifecycle: 'nav-life', board: 'nav-board', resources: 'nav-res', lessons: 'nav-ls', reminders: 'nav-rm', 'done-tickets': 'nav-dt', messages: 'nav-msg', approvals: 'nav-appr' };
+  const SEC_BADGE = { decisions: 'nav-dec', consensus: 'nav-cons', lifecycle: 'nav-life', board: 'nav-board', resources: 'nav-res', lessons: 'nav-ls', reminders: 'nav-rm', 'done-tickets': 'nav-dt', releases: 'nav-rel', messages: 'nav-msg', approvals: 'nav-appr' };
   const secFolded = (() => {
     let v = null;
     try { v = JSON.parse(localStorage.getItem(SEC_KEY) || 'null'); } catch (e) { v = null; }
@@ -7393,6 +7603,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       S.ledger = st.ledger && typeof st.ledger === 'object' ? st.ledger : null;
       S.away = st.owner_away && typeof st.owner_away === 'object' ? st.owner_away : null;
       S.doneSum = st.done_tickets && typeof st.done_tickets === 'object' ? st.done_tickets : null;
+      S.relSum = st.releases && typeof st.releases === 'object' ? st.releases : null;
       S.avail = st.availability && typeof st.availability === 'object' ? st.availability : null;
       S.localModel = st.local_model && typeof st.local_model === 'object' ? st.local_model : null;
       S.askerRoute = st.asker_route && typeof st.asker_route === 'object' ? st.asker_route : null;
@@ -7571,6 +7782,8 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       messageHistory(qs) { return call('/api/messages?' + qs, { headers: { 'X-Board': '1' } }); },
       // The done-tickets list (lib/done_tickets.py), newest first; any board reader.
       doneTickets(qs) { return call('/api/done-tickets?' + qs, { headers: { 'X-Board': '1' } }); },
+      // The Releases panel (lib/releases.py): current rows, or ?history=1; any board reader, read-only.
+      releases(qs) { return call('/api/releases' + (qs ? '?' + qs : ''), { headers: { 'X-Board': '1' } }); },
       fastPath() { return null; },
     };
   }
@@ -7831,7 +8044,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     const now = Date.now(), min = 60000;
     if (adapter && typeof adapter.stop === 'function') adapter.stop();   // from local mode: no stream behind the demo
     S.demo = true; S.mode = 'demo'; S.me = 'u_demo_you';
-    demoRmInit(); rmSchedule(); demoDone(now); S.userReady = true; S.writable = true; S.feedError = null; S.slow = false;
+    demoRmInit(); rmSchedule(); demoDone(now); demoReleases(now); S.userReady = true; S.writable = true; S.feedError = null; S.slow = false;
     S.account = { email: 'you@example.com', org: 'Example Org' };
     const frozen = params.get('offline') === '1';
     S.operator = { heartbeat_at: now - (frozen ? 47 : 2) * min, version: 'demo', owner_id: 'u_demo_you', approver_ids: ['u_demo_you', 'u_demo_lead'],
@@ -8051,6 +8264,34 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   function ZH_TW() {
     return {
       "Done tickets": "已完成的工單",
+      "Releases": "版本發布",
+      "production gates waiting": "等待中的 Production 關卡",
+      "What each repo released and what runs in each environment. Read-only: nothing here deploys or approves.": "每個 repo 發布了哪個版本、各環境跑的是哪一版。唯讀：這裡不會部署也不會核可任何東西。",
+      "Read-only here. A release manager answers a production gate on its card in Decisions.": "這裡只能看。Production 關卡由 release manager 在「決策」裡的卡片上回答。",
+      "Recent production approvals": "最近的 production 核可",
+      "Latest": "最新版本",
+      "Summary": "摘要",
+      "Migrations": "Migration 數",
+      "no release reported": "尚未回報版本",
+      "Release page": "發布頁面",
+      "production": "production",
+      "= latest": "= 最新",
+      "behind": "落後",
+      "Pending: {what}": "待處理：{what}",
+      "Answered by the release manager (1 configured).": "由 release manager 回答（已設定 1 位）。",
+      "Answered by release managers ({n} configured).": "由 release manager 回答（已設定 {n} 位）。",
+      "No release managers configured: approvers answer production gates ({n}).": "沒有設定 release manager：Production 關卡由 approver 回答（{n} 位）。",
+      "Nobody may answer: no approvers or release managers are configured, so production gates fail closed.": "沒有人能回答：沒有設定 approver 或 release manager，Production 關卡一律不放行。",
+      "answered by someone not allowed; still waiting": "回答者沒有權限，仍在等待",
+      "Open the card": "開啟卡片",
+      "at the production gate; no open question yet": "停在 Production 關卡，還沒有提問",
+      "No production gate is waiting.": "沒有等待中的 Production 關卡。",
+      "Sample releases. Sessions report theirs with board release.": "範例資料。session 用 board release 回報版本。",
+      "Releases live on the self-hosted board. Use board release --list in a terminal, or open the board served by board-serve.": "版本發布資訊在自架的看板上。請在終端機執行 board release --list，或開啟 board-serve 提供的看板。",
+      "Could not load releases: {why}": "無法載入版本發布資訊：{why}",
+      "No releases yet.": "還沒有版本發布紀錄。",
+      "A session that ships a release runs board release REPO TAG --from CODE.": "session 發布版本時執行 board release REPO TAG --from CODE。",
+      "No environments are configured, so deployment status is not shown. Add them to fleet.yaml:": "沒有設定環境，所以不顯示部署狀態。請在 fleet.yaml 加上：",
       "done while the owner is away": "主人不在期間完成的數量",
       "Tickets the sessions finished, newest first.": "各 session 完成的工單，最新的在最上面。",
       "Only while away": "只看不在期間",
