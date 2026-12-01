@@ -1,0 +1,307 @@
+#!/usr/bin/env python3
+"""tests/test_page_releases.py — optional headless check of the "Releases" section in
+artifact/board.html:
+
+  - demo, desktop width: the section and its nav entry, one table row per repo, a column per
+    environment (production marked), "= latest" / "behind" by tag equality only, the pending note,
+    the release link; the production gate box lists the waiting gate with a link to its decision
+    card and offers no button at all;
+  - demo, phone width (390 px): one stacked card per repo, labels per cell, no horizontal overflow;
+    繁體中文 + dark;
+  - the claude.ai Artifact: a note that the rows live on the self-hosted board, the gate box stays;
+  - a real bin/board-serve: a plain viewer (not an approver or release manager) sees the empty
+    state and the fleet.yaml hint when no environments are configured; `board release` from a
+    terminal shows up without a reload; configuring releases.environments adds the columns.
+
+Needs python playwright and a Chromium it can launch; without them it prints "skipped" and
+exits 0, so it never blocks anyone. CI does not run it.
+
+  python3 tests/test_page_releases.py [-v]
+
+PLAYWRIGHT_CHROMIUM_EXECUTABLE points at a specific Chromium / headless shell when the one
+playwright expects is not installed. Never touches ~/.agent-switchboard.
+"""
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+PAGE = "file://" + os.path.join(REPO, "artifact", "board.html")
+VERBOSE = "-v" in sys.argv[1:]
+
+try:
+    from playwright.sync_api import sync_playwright
+except ImportError:
+    print("skipped: python playwright is not installed")
+    sys.exit(0)
+
+passed = failed = 0
+
+
+def check(name, cond, detail=None):
+    global passed, failed
+    if cond:
+        passed += 1
+        if VERBOSE:
+            print("  ok   " + name)
+    else:
+        failed += 1
+        print("  FAIL " + name)
+        if detail is not None:
+            print("       " + str(detail)[:400])
+
+
+VIEW_JS = """() => {
+  const q = (s) => document.querySelector(s);
+  const all = (s) => [...document.querySelectorAll(s)];
+  const vis = (el) => !!el && !el.closest('[hidden]');
+  const rows = all('#rel-body tr');
+  return {
+    section: vis(q('#releases')), nav: vis(q('#nav-rel-li')),
+    badge: vis(q('#nav-rel')) ? q('#nav-rel').textContent : null,
+    heading: q('#h-releases').textContent,
+    note: vis(q('#rel-note')) ? q('#rel-note').textContent : null,
+    empty: vis(q('#rel-empty')) ? q('#rel-empty').textContent : null,
+    noenv: vis(q('#rel-noenv')) ? q('#rel-noenv').textContent : null,
+    table: vis(q('#rel-wrap')),
+    head: all('#rel-head th').map((e) => e.textContent),
+    prodHead: all('#rel-head th.prod').map((e) => e.textContent),
+    repos: rows.map((r) => r.dataset.repo),
+    cells: rows.map((r) => [...r.children].map((td) => td.textContent)),
+    labels: rows.length ? [...rows[0].children].map((td) => td.dataset.label) : [],
+    chips: all('#rel-body .rel-chip').map((e) => e.textContent),
+    pending: all('#rel-body .rel-pending').map((e) => e.textContent),
+    links: all('#rel-body a').map((e) => e.getAttribute('href')),
+    gateWho: q('#rel-gate-who').textContent,
+    gateItems: all('#rel-gate-list li').map((e) => e.textContent),
+    gateLinks: all('#rel-gate-list a').map((e) => e.getAttribute('href')),
+    recent: all('#rel-gate-recent li').map((e) => e.textContent),
+    controls: all('#releases .rel-layout button, #releases .rel-layout input, #releases .rel-layout select, #releases .rel-layout textarea').length,
+    theadShown: !!q('#rel-table thead') && getComputedStyle(q('#rel-table thead')).display !== 'none',
+    rowDisplay: rows.length ? getComputedStyle(rows[0]).display : null,
+    overflow: document.scrollingElement.scrollWidth > innerWidth + 1,
+    rowOverflow: rows.some((r) => r.scrollWidth > r.clientWidth + 1),
+    bg: rows.length ? getComputedStyle(rows[0]).backgroundColor : null,
+  };
+}"""
+
+# The claude.ai viewer stand-in (as in test_page_done_tickets.py): an empty board.
+CLAUDE_STUB = """(() => {
+  const snap = (docs) => ({ docs, metadata: { fromCache: false } });
+  const query = () => { const q = { orderBy: () => q, limit: () => q,
+    onSnapshot(cb) { setTimeout(() => cb(snap([])), 0); return () => {}; } }; return q; };
+  const doc = (path) => ({
+    onSnapshot(cb) { const d = path === 'meta/operator' ? { heartbeat_at: Date.now(), approver_ids: [], release_manager_ids: [] } : null;
+      setTimeout(() => cb({ exists: !!d, data: () => d }), 0); return () => {}; },
+    set: async () => {}, update: async () => {} });
+  const db = { collection: query, doc };
+  const me = { id: 'u_test_me', name: '', avatarUrl: '', color: '#777', email: null, isOwner: false, canEdit: true };
+  const user = { id: async () => me.id, canEdit: async () => true, isOwner: async () => false,
+    can: async () => null, me: async () => me };
+  window.claude = { use: (name) => Promise.resolve(name === 'user' ? user : name === 'db' ? db : null) };
+})();"""
+
+FLEET = ("approvers: [owner@example.com]\nrelease_managers: [rm@example.com]\nserve:\n  enabled: true\n"
+         "  port: %d\nsessions:\n  - code: API\n    cwd: /w\n  - code: WEB\n    cwd: /w\n")
+
+
+def free_port():
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+def serve(tmp):
+    """A board-serve on a fresh BOARD_HOME where `local` is neither approver nor release manager."""
+    home, cfg, sess = (os.path.join(tmp, x) for x in ("home", "config", "sessions"))
+    for d in (home, cfg, sess):
+        os.makedirs(d)
+    port = free_port()
+    with open(os.path.join(cfg, "fleet.yaml"), "w", encoding="utf-8") as fh:
+        fh.write(FLEET % port)
+    env = dict(os.environ, BOARD_HOME=home, BOARD_CONFIG_DIR=cfg, CLAUDE_SESSIONS_DIR=sess,
+               CLAUDE_JSON=os.path.join(home, "no-claude.json"), ALERT_DESKTOP="0")
+    for k in list(env):
+        if k.startswith(("SLACK_", "SMTP_", "LINE_", "AWS_", "BOARD_PUBLIC_URL", "BOARD_NOW_MS", "BOARD_MOCK")):
+            env.pop(k)
+    subprocess.run([os.path.join(REPO, "bin", "board-collect"), "--once", "--no-notify"],
+                   env=env, check=True, stdout=subprocess.DEVNULL)
+    proc = subprocess.Popen([os.path.join(REPO, "bin", "board-serve"), "--quiet"], env=env,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for _ in range(50):
+        try:
+            socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
+            break
+        except OSError:
+            time.sleep(0.1)
+    return proc, "http://127.0.0.1:%d" % port, port, cfg, env
+
+
+def board(env, *args):
+    return subprocess.run([os.path.join(REPO, "bin", "board")] + list(args), env=env, capture_output=True,
+                          text=True, timeout=60)
+
+
+def wait_for(page, cond, timeout_ms=8000):
+    end = time.time() + timeout_ms / 1000
+    v = page.evaluate(VIEW_JS)
+    while not cond(v) and time.time() < end:
+        page.wait_for_timeout(200)
+        v = page.evaluate(VIEW_JS)
+    return v
+
+
+def main():
+    tmp = tempfile.mkdtemp(prefix="switchboard-page-rel.")
+    srv = None
+    try:
+        with sync_playwright() as p:
+            exe = os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE") or None
+            try:
+                browser = p.chromium.launch(headless=True, executable_path=exe)
+            except Exception as exc:  # noqa: BLE001 - no browser installed: skip, don't fail
+                print("skipped: cannot launch Chromium (%s)" % str(exc).splitlines()[0][:160])
+                return 0
+            errors = []
+
+            def new_page(width, scheme="light", init=None):
+                ctx = browser.new_context(viewport={"width": width, "height": 900}, color_scheme=scheme)
+                pg = ctx.new_page()
+                if init:
+                    pg.add_init_script(init)
+                pg.on("pageerror", lambda e: errors.append(str(e)))
+                pg.on("console", lambda m: errors.append(m.text) if m.type == "error" and "status of 4" not in m.text and "status of 500" not in m.text else None)
+                return pg
+
+            print("demo (desktop width):")
+            page = new_page(1280)
+            page.goto(PAGE + "?demo=1")
+            page.wait_for_timeout(700)
+            v = page.evaluate(VIEW_JS)
+            check("demo: section and nav entry", v["section"] and v["nav"], v)
+            check("demo: header", v["head"] == ["Repo", "Latest", "Summary", "Migrations", "dev", "staging", "prod · production"], v["head"])
+            check("demo: production column marked", v["prodHead"] == ["prod · production"], v["prodHead"])
+            check("demo: one row per repo", v["repos"] == ["app", "api", "worker"], v["repos"])
+            check("demo: table, thead shown", v["table"] and v["theadShown"] and v["rowDisplay"] == "table-row", v)
+            check("demo: chips by tag equality", v["chips"] == ["= latest", "= latest", "behind", "= latest", "= latest", "= latest", "= latest"], v["chips"])
+            check("demo: pending notes", v["pending"] == ["Pending: release window on Thursday", "Pending: infra ticket open"], v["pending"])
+            check("demo: release link", v["links"] == ["#demo-release-app"], v["links"])
+            check("demo: migrations", [c[3] for c in v["cells"]] == ["1", "0", "3"], v["cells"])
+            check("demo: no env reported shows a dash", v["cells"][2][5:] == ["—", "—"], v["cells"][2])
+            check("demo: note", v["note"] and "board release" in v["note"], v["note"])
+            check("demo: no environments hint hidden", v["noenv"] is None, v["noenv"])
+            check("demo gate: who answers", "release managers" in v["gateWho"] or "release manager" in v["gateWho"], v["gateWho"])
+            check("demo gate: the waiting gate", len(v["gateItems"]) == 1 and "OPS" in v["gateItems"][0], v["gateItems"])
+            check("demo gate: link to its decision card", v["gateLinks"] == ["#dec-d-6-demo"], v["gateLinks"])
+            check("demo gate: card exists", page.evaluate("() => !!document.getElementById('dec-d-6-demo')"))
+            check("demo gate: recent production approvals", len(v["recent"]) >= 1 and v["recent"][0].startswith("approve"), v["recent"])
+            check("demo gate: nav badge counts waiting gates", v["badge"] == "1", v["badge"])
+            check("demo: no control in the panel (never approves or deploys)", v["controls"] == 0, v["controls"])
+            page.click("#rel-gate-list a")
+            page.wait_for_timeout(400)
+            check("demo gate: the link goes to the card", page.evaluate("() => location.hash") == "#dec-d-6-demo")
+            check("demo: no overflow", not v["overflow"], v)
+
+            print("demo (phone width):")
+            ph = new_page(390)
+            ph.goto(PAGE + "?demo=1")
+            ph.wait_for_timeout(700)
+            v = ph.evaluate(VIEW_JS)
+            check("phone: stacked cards", not v["theadShown"] and v["rowDisplay"] == "block", v)
+            check("phone: labels", v["labels"] == ["Repo", "Latest", "Summary", "Migrations", "dev", "staging", "prod · production"], v["labels"])
+            check("phone: no overflow", not v["overflow"] and not v["rowOverflow"], v)
+            light_bg = v["bg"]
+            ph.context.close()
+
+            print("demo in 繁體中文, dark:")
+            zh = new_page(390, "dark", "try { localStorage.setItem('switchboard.lang', 'zh-TW'); localStorage.setItem('switchboard.theme', 'dark'); } catch (e) {}")
+            zh.goto(PAGE + "?demo=1")
+            zh.wait_for_timeout(700)
+            vz = zh.evaluate(VIEW_JS)
+            check("zh-TW: heading", vz["heading"] == "版本發布", vz["heading"])
+            check("zh-TW: chips", "落後" in vz["chips"] and "= 最新" in vz["chips"], vz["chips"])
+            check("zh-TW: data stays", vz["repos"] == ["app", "api", "worker"] and "infra ticket open" in " ".join(vz["pending"]), vz)
+            check("dark: rows differ from light", vz["bg"] and vz["bg"] != light_bg, (vz["bg"], light_bg))
+            check("zh-TW dark: no overflow", not vz["overflow"] and not vz["rowOverflow"])
+            zh.context.close()
+
+            print("claude.ai Artifact:")
+            ap = new_page(390, init=CLAUDE_STUB)
+            ap.goto(PAGE)
+            ap.wait_for_timeout(900)
+            va = ap.evaluate(VIEW_JS)
+            check("artifact: note, no rows", va["section"] and va["note"] and "board release --list" in va["note"] and va["repos"] == [], va)
+            check("artifact: no empty text, no hint", va["empty"] is None and va["noenv"] is None, va)
+            check("artifact: the gate box stays", va["gateItems"] == ["No production gate is waiting."], va["gateItems"])
+            ap.context.close()
+
+            print("local board-serve: a plain viewer")
+            srv, base, port, cfg, env = serve(os.path.join(tmp, "a"))
+            page.goto(base + "/")
+            v = wait_for(page, lambda v: v["empty"] is not None)
+            check("viewer: section shown", v["section"] and v["nav"], v)
+            check("viewer: empty state", v["empty"] and "No releases yet." in v["empty"], v["empty"])
+            check("viewer: no environments hint", bool(v["noenv"]) and "releases: { environments:" in v["noenv"], v["noenv"])
+            check("viewer: release managers answer", "release manager" in v["gateWho"], v["gateWho"])
+            r = board(env, "release", "api", "v1.0.0", "--from", "API", "--note", "WEB-1 login fix",
+                      "--url", "https://example.com/releases/v1.0.0", "--migrations", "2")
+            check("cli: recorded", r.returncode == 0, r.stderr)
+            v = wait_for(page, lambda v: v["repos"] == ["api"])
+            check("viewer: the row arrives without a reload", v["repos"] == ["api"] and "WEB-1 login fix" in v["cells"][0][2], v)
+            check("viewer: link kept", v["links"] == ["https://example.com/releases/v1.0.0"], v["links"])
+            r = board(env, "release", "env", "api", "prod", "v1.0.0", "--from", "API")
+            check("cli: env refused without environments", r.returncode == 2 and "releases.environments" in r.stderr, r.stderr)
+            with open(os.path.join(cfg, "fleet.yaml"), "a", encoding="utf-8") as fh:
+                fh.write("releases:\n  environments: [dev, prod]\n  production: prod\n")
+            r = board(env, "release", "env", "api", "prod", "v0.9.0", "--from", "WEB", "--note", "infra ticket open")
+            check("cli: env recorded", r.returncode == 0, r.stderr)
+            v = wait_for(page, lambda v: "prod · production" in v["head"])
+            check("viewer: columns from config", v["head"][4:] == ["dev", "prod · production"] and v["noenv"] is None, v["head"])
+            check("viewer: behind + pending", v["chips"] == ["behind"] and v["pending"] == ["Pending: infra ticket open"], v)
+            check("viewer: no control in the panel", v["controls"] == 0, v["controls"])
+            check("viewer: no overflow", not v["overflow"] and not v["rowOverflow"], v)
+
+            print("local board-serve: the allowlist alone, and a failed fetch")
+            with open(os.path.join(cfg, "fleet.yaml"), "w", encoding="utf-8") as fh:
+                fh.write(FLEET % port + "releases:\n  environments: [dev, prod]\n  production: prod\n  repos: [web, api]\n")
+            v = wait_for(page, lambda v: v["repos"] == ["web", "api"])
+            check("viewer: a change to releases.repos alone reaches the page", v["repos"] == ["web", "api"], v["repos"])
+            # one failed fetch: the error shows, and the next state (an unrelated change) retries
+            fails = []
+
+            def fail_once(route):
+                if not fails:
+                    fails.append(1)
+                    route.fulfill(status=500, content_type="application/json", body='{"error": "boom"}')
+                else:
+                    route.continue_()
+            page.route("**/api/releases*", fail_once)
+            r = board(env, "release", "web", "v1", "--from", "WEB")
+            v = wait_for(page, lambda v: bool(v["note"]) and "Could not load releases" in v["note"])
+            check("viewer: a failed fetch shows its error", v["note"] and "Could not load releases" in v["note"], v["note"])
+            r = board(env, "ticket", "done", "WEB-1", "--title", "Unrelated", "--from", "WEB")
+            check("cli: unrelated state change", r.returncode == 0, r.stderr)
+            v = wait_for(page, lambda v: v["note"] is None and v["cells"] and "v1" in v["cells"][0][1])
+            check("viewer: recovers on the next state", v["note"] is None and "v1" in v["cells"][0][1], v)
+            check("viewer: the release did not cause the retry (still one failure)", fails == [1], fails)
+            page.unroute("**/api/releases*")
+
+            browser.close()
+    finally:
+        if srv:
+            srv.terminate()
+            srv.wait(10)
+        shutil.rmtree(tmp, ignore_errors=True)
+    check("no page errors", not errors, errors)
+    print("%d passed, %d failed" % (passed, failed))
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

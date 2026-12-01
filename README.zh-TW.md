@@ -619,6 +619,23 @@ Claude Code 本身也能響終端機鈴聲（`/config` 的通知管道 `terminal
   session。24 小時內同一張工單重複回報會被忽略。
   紀錄保留 90 天（最多 2000 筆）。
 
+**版本發布**。看板的「版本發布」區塊每個 repo 一列：最新版本（tag、commit、日期、誰回報的、一行摘要
+含工單、migration 數、可選的連結），以及每個環境跑的是哪個 tag、還有什麼待處理。所有能看看板的人都看得到；
+終端機用 `board release --list`。它只記錄 session 回報的內容：這裡不會打 tag、不會部署、也不會核可。
+
+- **回報**。發布版本時 `board release api v1.4.0 --from API [--commit SHA] [--note "WEB-12, WEB-14"]
+  [--url https://…] [--migrations 2]`；某個 tag 進到環境時 `board release env api prod v1.3.2 --from API
+  [--note "infra ticket open"]`（沒有 `--note` 表示沒有待處理的事）。worker protocol 兩者都要求。
+- **環境來自 `fleet.yaml`**，依欄位順序：`releases: {environments: [dev, staging, prod], production: prod}`。
+  可選的 `repos: [app, api]` 限制哪些 repo 可以回報、顯示哪些列。沒有設定環境時，區塊會提示，`board release env` 也會被拒絕。
+- **「落後」** 只表示該環境的 tag 和 repo 的最新版本不同；不會把 tag 當版本號排序。
+- **Production 關卡**。表格旁邊顯示看板已知的狀態：還在等待的 production gate（各自連到「決策」裡的卡片）、
+  停在這個關卡的任務、誰能回答（release manager，沒有就由核可者，兩者都沒有就沒人能回答，一律不放行），
+  以及最近的 production 核可。只能看；gate 由 release manager 在卡片上回答。
+- 備註的處理和已完成的工單一樣（一行、經過機密防護、最多 200 字）；連結必須是 https，不能帶帳號或密碼；
+  `--from` 必須是這個看板的 session。24 小時內同樣的回報會被忽略。紀錄保留 180 天（最多 2000 筆），
+  每一列最新的紀錄一定會保留。
+
 ### Session 動作：Remote Control 與壓縮
 
 Remote Control 讓你從 claude.ai/code 或 Claude app 打開 session。可以逐一 session 開關，也可以
@@ -1665,6 +1682,7 @@ scripts/setup-dev.sh   # points git at .githooks/ (core.hooksPath) and checks th
 | `lib/away.py` | 為 snapshot 和 `board-serve` 讀取 owner-away 模式與共識項目 |
 | `lib/tickets/` | 工單：追蹤系統 provider（`http-json`、`fake`）、依 key 路由、快取、速率限制、防 SSRF 的 HTTP 用戶端；`board ticket get\|doctor` |
 | `lib/done_tickets.py` | 已完成的工單：`board ticket done` 與看板「已完成的工單」清單背後的只增紀錄，以及上一段不在期間 |
+| `lib/releases.py` | 版本發布：`board release` 與看板「版本發布」區塊背後的只增紀錄（每個 repo 的最新版本、各環境跑的版本） |
 | `lib/guard.py`、`lib/messages.py` | 機密防護：對外的去除機密與對內的要機密篩檢；看板訊息與回覆都經過它們（攔下、放行、回覆） |
 | `lib/cards.py` | board-serve 用的卡片補充資訊（`cards.json`）：teammate 與其任務、session 用量、最近的工具呼叫、最後一則訊息與指示（僅核可者）、領先／落後、狀態持續時間 |
 | `lib/pomodoro.py` | 番茄鐘計時與每日統計（`pomodoro.json`），供看板和 `board pomodoro` 使用 |

@@ -81,6 +81,10 @@ listeners (docs/contract.md, "Local adapter API"):
                                        "confirm": "delete" and appends a tombstone; audited)
   GET  /api/done-tickets?before=&limit=&away=   the done-tickets list, newest first (lib/done_tickets.py;
                                        X-Board: 1, no cross-site Sec-Fetch-Site; any board reader)
+  GET  /api/releases[?history=1&before=&limit=]   the Releases panel: one row per repo and what runs
+                                       in each environment, or every record newest first
+                                       (lib/releases.py; X-Board: 1, no cross-site Sec-Fetch-Site;
+                                       any board reader; read-only, never deploys or approves)
   GET  /api/messages?before=&limit=&to=&q=   older message threads, a page at a time (the page's
                                        History view): X-Board: 1 and no cross-site Sec-Fetch-Site
                                        (else 403 csrf), the same viewer filter as /api/state
@@ -135,6 +139,7 @@ import advice  # noqa: E402
 import committee  # noqa: E402
 import away  # noqa: E402
 import done_tickets  # noqa: E402
+import releases  # noqa: E402
 import desk  # noqa: E402
 import fleet  # noqa: E402
 import guard  # noqa: E402
@@ -570,6 +575,7 @@ class StateBuilder:
         paths.append(self.p(lessons.FILE))      # lessons (lib/lessons.py), append-only
         paths.append(self.p(done_tickets.FILE))       # done tickets (lib/done_tickets.py), append-only
         paths.append(self.p(done_tickets.AWAY_LAST))  # the last away period
+        paths.append(self.p(releases.FILE))     # releases (lib/releases.py), append-only
         paths.append(self.p("scheduler.json"))  # rewritten only when the decision changes
         paths.append(self.p("desk", "health.json"))   # the local asker desk's endpoint (lib/desk.py)
         paths.append(os.path.join(fleet.config_dir(), "fleet.yaml"))   # sessions' `about`, approver lists
@@ -754,6 +760,8 @@ class StateBuilder:
                 "owner_away": owner_away,
                 # done tickets: counts and the away windows, never a title (GET /api/done-tickets)
                 "done_tickets": done_tickets.summary(self.home),
+                # releases: counts and the configured environments, never a note (GET /api/releases)
+                "releases": releases.summary(self.home, cfg),
                 # online / dnd / away; state_for computes it again per viewer (the clock, the dnd record)
                 "availability": availability.view(self.home, cfg),
                 # the local asker desk (lib/desk.py): up|down|disabled; state_for adds the owner's details
@@ -1323,7 +1331,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         try:
             self.check_host()
             path = urllib.parse.urlsplit(self.path).path
-            if TICKET_GET_RE.fullmatch(path) or path in ("/api/reminders", "/api/messages", "/api/done-tickets") \
+            if TICKET_GET_RE.fullmatch(path) or path in ("/api/reminders", "/api/messages", "/api/done-tickets", "/api/releases") \
                     or serve_dev.fetch_checked(path):
                 self.check_fetch()   # before identity, audit or any tracker call
             ident, via = self.identity()
@@ -1356,6 +1364,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.message_history(ident, via)
         if path == "/api/done-tickets":
             return self.done_tickets(ident, via)
+        if path == "/api/releases":
+            return self.releases_get(ident, via)
         m = TICKET_GET_RE.fullmatch(path)
         if m:
             return self.ticket_get(m.group(1), ident, via)
@@ -1395,6 +1405,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
             out = done_tickets.page(home, before, limit, win)
         out["away"] = done_tickets.away_windows(home)
         cfg = fleet.load_fleet()
+        return self.send_json(200, self.viewer_mask(guard.scrub_tree(out), ident, via, cfg))
+
+    def releases_get(self, ident, via):
+        """GET /api/releases[?history=1&before=&limit=]: the Releases panel (lib/releases.py). Any
+        identity that may read the board, like GET /api/done-tickets; notes were scrubbed when they
+        were recorded, and the same viewer filter applies. Local files only: it never tags, deploys
+        or approves anything, and never calls git, CI or a tracker."""
+        qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query, keep_blank_values=True)
+        try:
+            hist, before, limit = releases.query(qs)
+        except ValueError as exc:
+            return self.send_json(400, {"error": "bad_request", "detail": str(exc)})
+        cfg = fleet.load_fleet()
+        home = self.server.home
+        out = releases.history(home, before, limit) if hist else releases.current(home, cfg)
         return self.send_json(200, self.viewer_mask(guard.scrub_tree(out), ident, via, cfg))
 
     def pomodoro_day(self):

@@ -45,6 +45,7 @@ $BOARD_HOME/
   schedule-off              # present = the scheduler is paused (`board schedule off`)
   lessons.jsonl             # what the scheduler learned (append-only, 0600; see "Lessons"); lessons.lock
   tickets/done.jsonl        # done tickets (append-only, 0600; see "Tickets: done"); tickets/done.lock
+  releases/releases.jsonl   # releases and what runs where (append-only, 0600; see "Releases"); releases/releases.lock
   apikeys/<kid>.json        # one API key: its peppered hash and metadata, never the key (0600; see "API keys")
   apikeys.lock              # flock held by `board apikey` while it changes a key
   secrets/apikey.pepper     # 32 random bytes for the key hashes (0600, made on the first create or request)
@@ -154,6 +155,12 @@ Map hook events to states like this:
   total, away: {current: {since}|null, last: {since, until}|null}, badge_window:
   "current"|"last"|null, badge}`. No titles: the list itself is `GET /api/done-tickets`. Not on
   `/api/v1`.
+- **`releases`** (board-serve's `/api/state` and SSE; see "Releases"): `{latest_at, total, repos
+  (how many rows are shown), environments, production, allowlist_sig, pending}`; `allowlist_sig` is the first 12 hex
+  characters of the sha256 of the comma-joined `releases.repos` names (`null` without an
+  allowlist), never the names: the summary also reaches the anonymous Artifact mirror. A change to
+  the configuration alone changes the summary, so the page fetches again. No notes, tags or links: the rows are `GET /api/releases`.
+  Not on `/api/v1`.
 - **`resources`** is only the digest of `resources.json`: it changes when a level changes, never
   for raw numbers, so a Monitor on `snapshot.json` does not wake every sample. `null` when
   `resources.enabled: false`.
@@ -764,6 +771,7 @@ for non-owners too, and so is every `/api/v1/events` frame.
 | lessons (`POST /api/lessons`, `/api/lessons/<id>`) | if approver | no | no | no | no |
 | read tickets (`/api/tickets/<ref>`) | if approver or RM | yes | yes | no | no |
 | read done tickets (`GET /api/done-tickets`) | yes | yes | yes | yes | yes |
+| read releases (`GET /api/releases`) | yes | yes | yes | yes | yes |
 | the Claude account email (`state.account`) | yes | no | no | no | no |
 
 "If approver": owner-only controls run through the board CLI, which checks `approvers` too, so an
@@ -854,6 +862,7 @@ $BOARD_HOME/
 | `GET /api/events` | `text/event-stream`: `event: state` with the full state at once and after every change (1 s mtime poll; only when the state differs), `: keepalive` every 25 s |
 | `POST /api/decisions/<id>/answer` `{answer}` | `<id>` must match `^d-[0-9]+-[a-z0-9]+$`. With empty `approvers` → 403 `no_approvers` (fails closed). The identity is then checked **before anything is written**, with the rule of `board answer` (`approvers`; for a production decision, gate or stage, `release_managers`, falling back to `approvers`): not allowed → 403 `not_approver`, audited, file untouched (so it can never cancel an approver's answer that waits for the relay). `board answer` exit 8 (the gate's task was busy) → 409 `task_busy`: try again. Otherwise `board answer <id> --answer-file <tmp> --by <identity>` (argv, no shell; the answer goes by a 0600 file under `$BOARD_HOME` that is removed afterwards, so `-`, `--help` or `--answer-file` typed as an answer are recorded literally) → 200 `{status: "answered"}`. For `kind: "permission"` (`answer` = `allow`\|`deny`; `allow` with `summary_truncated` → 409 `review_in_session`), it then runs `board press <from> <answer> --expect <tool_use_id>` → 200 `{status: "relayed"}`; exit 3 → 409 `stale`; exit 4 → 403 `press_refused`; exit 7 → 409 `screen_not_ready` (the decision is pending again; the body adds `scrolled`, `attempts`, `question` and `elsewhere`). A pane question (`source: "pane"`) that is not `pressable` → 409 `answer_in_session`, untouched. A pressable form of several questions takes `{options: [i, j, ...]}` instead of `answer` (2–4 numbers, one per question, 1–8, no `answer`/`option`); a wrong count, a number out of its question's range, a boolean, free text, or `options` on any other decision → 400 `bad_options`, untouched. It runs `board answer <id> --options i,j --by <identity>`, then `board press` like below. With free text for some questions, or a multi-select question (alone or in a form), it takes `{answers: [{question_index, option} \| {question_index, text} \| {question_index, labels}, ...]}` instead (one entry per question, in order, exactly one of `option` 1–8, `text` or `labels` per entry, no `options`/`answer`/`option`; `labels` — a list of exact, distinct option labels, `[]` allowed — for and only for a multi-select question; 1–4 entries, 1 only for a lone multi-select question; else 400 `bad_answers`); text is cleaned as by `board answer --form-file` and must then be 1–200 characters, not ending in `\;` and not the "Type something" row itself (else 400 `bad_answers`; `question_index`, when given, an integer equal to the entry's position), and each text is screened by the secret guard before anything is written: a request for a secret or a secret-shaped value → 400 `held_answer`, audited; it goes to `board answer <id> --form-file <0600 tmp file> --by <identity>` (removed afterwards), then `board press`; an optional `option` (1–10, a pane question's clicked button) goes to `board answer --option` (mismatch → 400 `bad_option`, untouched; `option` on any other decision → 400); otherwise, when `board answer` set `relay: "press"`, it runs `board press <from> answer --expect <tool_use_id>` with the same results (plus exit 5 → 409 `partial`; with `box: true` in the body when a box of a multi-select question did not flip, `status_reason: "partial_box"`: a digit may be left in "Type something"), and with `relay: "operator"` it returns 200 `{status: "answered"}` for the operator to relay. A decision already `relayed`/`stale`/`timeout` → 409 `gone`; one the committee decided (`answered_by: "committee"`, or `board answer` exit 9) → 409 `committee_decided`, audited. |
 | `GET /api/done-tickets?before=&limit=&away=` | the done-tickets list (the page's "Done tickets" section, see "Tickets: done"). `X-Board: 1` and no cross-site `Sec-Fetch-Site` (else 403 `csrf`, before identity); any identity that may read the board, as for `/api/messages`. Newest first by `at`, then id; `before` is the cursor `<at>.<id>` of the last record shown, `limit` 1..100 (default 50), `away` `current` (the away period now) or `last` (the last one that ended; none → an empty list). → 200 `{items, next, away: {current, last}}`; each item `{id, at, provider, key, title, url, note, how, by, session, task_id}`, through the same viewer filter as the state (emails for owners only). A bad parameter → 400 `bad_request`. Local files only: never a tracker call |
+| `GET /api/releases[?history=1&before=&limit=]` | the Releases panel (see "Releases"). `X-Board: 1` and no cross-site `Sec-Fetch-Site` (else 403 `csrf`, before identity); any identity that may read the board. Without `history` → 200 `{environments, production, repos: [{repo, latest: {id, at, tag, commit, note, url, migrations, by}\|null, envs: {<env>: {id, at, tag, note, by}}}]}` (with a `releases.repos` allowlist exactly those repos, in its order, even without records; without one every repo by name; only configured environments: other records stay on disk, hidden). With `history=1` → 200 `{items, next}`, every record newest first; `before` is the cursor `<at>.<id>`, `limit` 1..100 (default 50). Through the same viewer filter as the state. A bad parameter (or `before`/`limit` without `history=1`) → 400 `bad_request`. Read-only: there is no write route; local files only, never git, CI or a tracker |
 | `GET /api/messages?before=&limit=&to=&q=` | the message history (the page's History view). `X-Board: 1` and no cross-site `Sec-Fetch-Site` (else 403 `csrf`, before identity); any identity that may read the board. Threads by latest activity (the latest of created_at, released_at and the replies), then id, newest first; `before` is the cursor `<last_activity_at>.<id>` of the last thread already shown (strictly older ones follow), `limit` 1..50 (default 20), `to` a session code (threads sent, relayed or routed to it, or that it replied to: the page's session filter means the same), `triage` or `all`, `q` text (at most 200 chars, case-insensitive) in the to / by / body / ticket and the replies. Each thread goes through the same viewer filter as `/api/state` before it is searched, so a search never matches text the viewer would not see. → 200 `{messages, replies, next}`; `next` is the cursor for the following page, `null` at the end. A bad parameter → 400 `bad_request`. Read-only; nothing is deleted on disk |
 | `POST /api/uploads` (raw image bytes) | one image for a message about to be sent (see "Message attachments"). Same Host / identity / CSRF checks as every POST; only `approvers` ∪ `release_managers` ∪ `askers` (else 403 `not_approver`, audited, body not read). `Content-Type` must be `image/png`, `image/jpeg`, `image/gif` or `image/webp` (else 415 `image_only`); `Content-Length` required (411), 0 → 400 `empty`, over 5 MiB → 413 `too_large` (before reading); the bytes must be one of those four formats (else 415 `not_image`; the stored type is the one the bytes show). `X-Filename`: the percent-encoded file name, display text only. Caps: 12 unsent images per uploader (429 `too_many_pending`), 64 MiB per uploader per day and 128 MiB held in all (48 MiB for an asker) (429 `quota`), 256 MiB on disk, of which askers together fill at most 192 MiB so approvers keep 64 MiB (507 `storage_full`; "askers" by `fleet.yaml` now, not when each image was uploaded). The image store's lock not free within 5 s → 503 `busy`. Stored → 201 `{id, name, size, type}`, audited (`upload`) |
 | `POST /api/uploads/<id>/delete` `{}` | the composer's ✕: deletes the caller's own upload that no message carries yet → 204, audited (`upload-delete`). Same Host / identity / CSRF checks, and like an upload only `approvers` ∪ `release_managers` ∪ `askers` (else 403 `not_approver`, audited); the lock not free within 5 s → 503 `busy`; an invalid id → 400 `bad_id`; an unknown id and someone else's alike → 404 `not_found`; one a message carries → 409 `in_use` (it ages out) |
@@ -1363,6 +1372,69 @@ $BOARD_HOME/away-last.json       # {since, until}: the last away period that end
   count, and "Only while away" filters the list (`?away=current|last`). The list is fetched when
   the state's `done_tickets.latest_at` or away windows change; nothing polls. Demo mode has sample
   rows; in Artifact mode the section says the list lives on the self-hosted board.
+
+## Releases
+
+What each repo released and what runs in each environment, for the board's "Releases" panel and
+`board release --list` (`lib/releases.py`). It only records what sessions report: nothing tags,
+deploys, approves or calls git, CI or a tracker.
+
+```
+$BOARD_HOME/releases/releases.jsonl   # one record per line, 0600, written under releases/releases.lock
+  {id: "r-<ms>-<6 hex>", at, kind: "release", repo, tag, commit|null, note|null, url|null, migrations|null, by}
+  {id, at, kind: "env", repo, env, tag, note|null, by}       # note: what is still pending there
+```
+
+- **Config** (`fleet.yaml`): `releases: {environments: [dev, staging, prod], production: prod,
+  repos: [app, api]}`. `environments` (each `[a-z][a-z0-9_-]{0,31}`, at most 12, duplicates and
+  bad names dropped) sets the column order; `production` must be one of them (else ignored) and
+  marks the column the production gate sits beside; `repos` is an optional allowlist (empty: any
+  well-formed name). With an allowlist only those repos may report and only those rows are shown;
+  records of other repos (reported before it was set) stay on disk, hidden, and age out. Names come
+  from configuration only, never from code.
+- **`board release <repo> <tag> --from <CODE> [--commit <sha>] [--note "…"] [--url <https>]
+  [--migrations N]`**: repo `[a-z][a-z0-9_.-]{0,63}` (not `env`; in `releases.repos` when it is
+  set), tag `[A-Za-z0-9][A-Za-z0-9._+-]{0,79}`, commit 7–40 hex digits (stored lowercase),
+  migrations 0..999. **`board release env <repo> <env> <tag> --from <CODE> [--note "…"]`**: env
+  one of `releases.environments` (none configured → refused). `--from` must be a session of this
+  board (`fleet.yaml` or the snapshot, as for `board ticket done`; else `unknown_session`). Bad
+  values exit 2 and write nothing; the log busy for 10 s → exit 1. **`board release --list
+  [--history [--limit N]] [--json]`**: the current rows, or every record newest first (default 20,
+  at most 100).
+- **Text and links.** The note goes through the done-tickets cleaning (`done_tickets.clean`:
+  format characters removed, one line, the secret guard, `messages.defang`, at most 200
+  characters). `--url` follows the done-tickets rule (`url_problem`): https, no user or password
+  (no `@` or `%` before the path), at most 500 bytes; a kept url goes through the secret guard.
+- **Rows.** A repo's latest release is its newest `release` record; what runs in an environment is
+  the newest `env` record for that repo and environment. "behind" on the page only means that tag
+  differs from the latest release's tag: tags are never ordered as versions.
+- **Duplicates.** A report identical to the newest record of the same row (release: tag, commit,
+  note, url, migrations; env: tag, note) within 24 h is not written (exit 0, "nothing written").
+  A changed note, a cleared note or a rollback to an earlier tag is written.
+- **Retention.** Records older than 180 days go, and at most 2000 are kept (the oldest first), but
+  the newest record of every row (each repo, each repo+environment) is always kept; with a
+  `releases.repos` allowlist only for allowlisted repos, so hidden repos age out. Without an
+  allowlist the log holds at most 100 distinct repos and a new repo beyond that is refused; with
+  one the cap does not apply (the allowlist itself holds at most 100). When the allowlist is
+  removed, the surviving records of hidden repos come back (possibly as partial rows), and the
+  100-repo cap counts every repo on disk again.
+- **Audit.** `{type: "release", action: "reported"|"env", repo, tag, env?, by, id}` in
+  `events.jsonl`: no note, no url.
+- **Who sees it:** every identity that may read the board, like done tickets: `GET /api/releases`
+  and the page section. Not on `/api/v1` and not in the Artifact mirror's rows (the state summary
+  has no notes, tags or links).
+- **Production gate** (page only, from data the state already serves, so each viewer sees what
+  Decisions and Approvals show them): open decisions whose gate or stage is production, each
+  linking to its card (`#dec-<id>`); tasks with a pending production gate and no open card; who may
+  answer (`operator.release_manager_ids`, else `approver_ids`, else nobody: production gates fail
+  closed); the 5 latest production approvals. No button, field or answer path: the gate is
+  answered on its card, under the rules of "Lifecycle stages & gates".
+- **Board page** (`artifact/board.html`, section "Releases", with its own nav entry whose badge
+  counts waiting production gates): a table (Repo, Latest, Summary, Migrations, one column per
+  environment) on wide screens, one stacked card per repo on a phone. Without configured
+  environments it shows a hint naming `releases.environments`. The rows are fetched when the
+  state's `releases` summary changes; nothing polls. Demo mode has sample rows; in Artifact mode the
+  section says the rows live on the self-hosted board (the gate box stays).
 
 ## Lifecycle stages & gates (agent-ready SDLC)
 

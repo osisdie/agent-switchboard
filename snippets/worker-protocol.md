@@ -130,6 +130,12 @@ shows the human a board and relays their answers.
   "<title>" --from <CODE>` (with `--url <https link>` and `--note "<short>"` when I have them), so
   the board's "Done tickets" list shows it. The same KEY again within 24 h is ignored, so a repeat
   is harmless. It records only; it never closes anything on the tracker.
+- **When I ship a release, and when a tag reaches an environment**, I record it for the board's
+  "Releases" panel: `board release <repo> <tag> --from <CODE> [--commit <sha>] [--note "<tickets,
+  one line>"] [--url <https link>] [--migrations N]`, and `board release env <repo> <env> <tag>
+  --from <CODE> [--note "<what is still pending>"]` (no `--note` once nothing is pending). It
+  records only: it never deploys, and the panel never approves. Production still needs a
+  `[BOARD decision]` on a `gate: production` decision.
 
 ### When the owner is away (decide by explicit consensus)
 - The owner is away **only while `$BOARD_HOME/owner-away` exists** (`board away status` exits 0).
