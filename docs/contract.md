@@ -1467,6 +1467,8 @@ releases:
 
 - **Which repos.** `releases.repos` with the shared command, or without an allowlist the repos in
   the log; plus every `commands` entry whose name passes the repo rules (in the allowlist when set).
+  A probed repo with nothing reported (possible only without an allowlist) still gets a row on the
+  panel.
   A bad entry (argv not 1–32 non-empty strings of at most 1024, `argv[0]` not an absolute path, an
   `env` name that is not `[A-Z_][A-Z0-9_]{0,63}` or starts with `BOARD_`, a value over 4096
   characters, an unknown key) is dropped with one stderr line, never its argv or values.
@@ -1477,8 +1479,14 @@ releases:
   `C.UTF-8`, then the configured `env` literals (which may override `PATH` or `HOME`; no
   expansion: write absolute directories). Nothing else is inherited: no `BOARD_*`, token,
   webhook or other variable of the board. On timeout, on too much output, and once the command
-  has exited, the whole process group is killed. stdout is capped at 64 KiB; stderr is read and
-  dropped (it is never stored, shown, logged or audited).
+  has exited, its process group is killed (the leader's exit is seen with `waitid(WNOWAIT)` and
+  the group killed before the leader is reaped, so a recycled id is never hit). On Linux the
+  runner is a child subreaper (`prctl(PR_SET_CHILD_SUBREAPER)`, best effort), so a process the
+  probe left in a session of its own (`setsid`) is reparented to it and killed and reaped after
+  the probe; elsewhere such a process is not covered. Once the command has exited, its pipes get
+  1 s more; then they are closed and what was read is used (a leftover holding stdout never turns
+  a clean exit into a timeout). stdout is capped at 64 KiB; stderr is read and dropped (it is never
+  stored, shown, logged or audited).
 - **Output.** One JSON object, UTF-8, checked strictly (duplicate keys, `NaN`, an unknown key, a
   wrong type → the whole result is rejected):
   `{repo, tag?, commit?, stage?: "tagged"|"promoted", envs?: {<env>: {tag, stage: "pinned"|"live"}}, note?}`.
@@ -1503,7 +1511,8 @@ releases:
   waiting (another run holds it → it exits), consumes the trigger, checks the due repos one after
   another and sets `last_run_at` for a scheduled round only.
 - **On demand.** `POST /api/releases/probe` (the panel's "Check now"; approvers and release
-  managers) and `board release probe [REPO] [--json]` (in the foreground, under the same lock:
+  managers; every refusal, a bad body included, is audited) and `board release probe [REPO] [--json]`
+  (in the foreground, under the same lock, which a run retries for 250 ms:
   exit 0 checked (a failed probe too), 1 a run is going, 2 usage / not configured / unknown repo,
   3 every asked repo was checked in the last 5 minutes). A repo checked in the last 5 minutes is
   skipped (`skipped` in the 202; 429 when nothing is left); a repo already queued or running is
@@ -1512,8 +1521,11 @@ releases:
 - **Merging** (`state` on each row of `GET /api/releases`): a cell is `{tag, stage, source:
   "probe"|"reported", at, links: {tag}, reported_tag?, probe_tag?, probe_stage?}`. The probe's
   last good result is used unless a report for the same cell is newer and names another tag; that
-  cell stays `reported` (no stage) until the next check. A report with no probe evidence is
-  `reported` with no stage: a session's word never becomes `live`.
+  cell stays `reported` (no stage) until the next check (with `probe_tag` and `probe_stage`, which
+  the page shows as "last check: …"). A report with no probe evidence is `reported` with no stage:
+  a session's word never becomes `live`. When the latest check failed, the probe cells come from
+  `last_ok` and carry `stale: true` (the page labels them "last good", dimmed). Without probes
+  configured, rows carry no `probe` or `state` and the page shows no source labels.
 - **Who sees it.** Every board reader sees the rows; `can_trigger` is true for approvers and
   release managers when probes are configured. The state summary carries `releases.probes`
   (counts and a time only); `/api/v1` and the Artifact mirror carry no probe row, repo, tag or error.

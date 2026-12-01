@@ -1432,7 +1432,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         out = releases.with_links(out, cfg)     # server-built links only: the page never fills a template
         if not hist:    # what the board's own probes found (lib/release_probe.py), and who may ask for a check
             per, block = release_probe.view(home, cfg)
-            out = releases.with_state_links(release_probe.merge(out, per, out["environments"]), cfg)
+            if block["enabled"]:    # without probes the rows stay as reported, with no probe/state
+                out = releases.with_state_links(release_probe.merge(out, per, out["environments"]), cfg)
             out["probes"] = dict(block, can_trigger=bool(block["enabled"]) and self.probe_caller(ident, cfg) is not None)
         return self.send_json(200, self.viewer_mask(guard.scrub_tree(out), ident, via, cfg))
 
@@ -1458,6 +1459,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.audit(ident, via, "release-probe", repo=self._audit_str(repo), result="refused", reason="not an approver or release manager")
             raise Refused(403, "not_approver", "only approvers and release managers ask for a release check")
         if set(body) - {"repo"} or (repo is not None and not (isinstance(repo, str) and releases.REPO_RE.fullmatch(repo))):
+            self.audit(ident, via, "release-probe", repo=self._audit_str(repo), result="refused", reason="bad_request")
             raise Refused(400, "bad_request", "expected {} or {repo}")
         try:
             out = release_probe.request(self.server.home, repo, by, cfg)
@@ -1470,6 +1472,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             raise Refused(503, "busy", str(exc)) from exc
         except releases.Bad as exc:
             code = str(exc) if str(exc) in ("not_configured", "unknown_repo") else "bad_request"
+            self.audit(ident, via, "release-probe", repo=repo, result="refused", reason=code)
             raise Refused(409 if code == "not_configured" else 400, code,
                           "no release probes are configured" if code == "not_configured" else "no probe is configured for that repo")
         self.audit(ident, via, "release-probe", repo=repo, result=out["status"])

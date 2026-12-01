@@ -15,7 +15,8 @@ fleet.yaml (the operator's own; nothing in this repo knows a host, a tool or a c
         api: {argv: [/abs/path/probe-api]}
 
 A command runs with argv (never a shell), argv[0] an absolute path (never looked up on PATH),
-stdin /dev/null, its own process group (killed as a whole on timeout or once it exits), cwd
+stdin /dev/null, its own process group (killed as a whole on timeout or once it exits; on Linux
+the runner is a child subreaper, so what it left in a session of its own is killed too), cwd
 $BOARD_HOME/releases/probe-work (0700) and a minimal environment: PATH=/usr/local/bin:/usr/bin:/bin,
 HOME (the operator's real home, so a tool's own login config under ~/.config works), LANG and
 LC_ALL C.UTF-8, then the configured `env` literals (which may override PATH or HOME; no BOARD_*
@@ -226,16 +227,21 @@ def _state_lock(home, timeout_s=5.0):
         os.close(fd)
 
 
-def _try_run_lock(home):
-    """The run lock's fd when it was free (held until closed), else None."""
+def _try_run_lock(home, wait_s=0.0):
+    """The run lock's fd when it was free (held until closed), else None. wait_s: keep trying that
+    long (running() takes the lock for an instant, so a run that meets it tries again)."""
     _dir(home)
     fd = os.open(_p(home, RUN_LOCK), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        return fd
-    except BlockingIOError:
-        os.close(fd)
-        return None
+    end = time.monotonic() + wait_s
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fd
+        except BlockingIOError:
+            if time.monotonic() >= end:
+                os.close(fd)
+                return None
+            time.sleep(0.02)
 
 
 def running(home):
@@ -349,9 +355,83 @@ def child_env(cmd):
     return env
 
 
-def _kill(pid):
+def _kill(pgid):
+    """SIGKILL a probe's process group. Only called while its leader is not reaped yet (alive or a
+    zombie), so the group id can not have been recycled."""
     with contextlib.suppress(OSError):
-        os.killpg(pid, signal.SIGKILL)
+        os.killpg(pgid, signal.SIGKILL)
+
+
+_SUBREAPER = []
+
+
+def _subreaper():
+    """Linux, best effort: become the child subreaper (prctl PR_SET_CHILD_SUBREAPER), so whatever
+    a probe leaves behind, even in a session of its own (setsid), is reparented to this process and
+    swept after the probe (_sweep). Elsewhere nothing happens; the group kill still applies."""
+    if _SUBREAPER:
+        return _SUBREAPER[0]
+    ok = False
+    if sys.platform.startswith("linux"):
+        try:
+            import ctypes  # noqa: PLC0415
+            libc = ctypes.CDLL(None, use_errno=True)
+            ok = libc.prctl(36, 1, 0, 0, 0) == 0   # PR_SET_CHILD_SUBREAPER
+        except (OSError, AttributeError):
+            ok = False
+    _SUBREAPER.append(ok)
+    return ok
+
+
+def _children():
+    """The pids whose parent is this process (from /proc; empty where there is none)."""
+    me, out = os.getpid(), set()
+    try:
+        names = os.listdir("/proc")
+    except OSError:
+        return out
+    for n in names:
+        if not n.isdigit():
+            continue
+        try:
+            with open("/proc/%s/stat" % n, "rb") as fh:
+                st = fh.read().decode("ascii", "replace")
+        except OSError:
+            continue
+        rest = st.rsplit(")", 1)[-1].split()
+        if len(rest) > 1 and rest[1].isdigit() and int(rest[1]) == me:
+            out.add(int(n))
+    return out
+
+
+def _sweep(before, rounds=20):
+    """Kill and reap what a probe left behind and was reparented here (children of this process
+    that were not children before it started). Each is our own unreaped child when it is killed,
+    so its pid can not have been recycled. Its own children come to us next: a few rounds."""
+    for _ in range(rounds):
+        left = _children() - before
+        if not left:
+            return
+        for pid in left:
+            with contextlib.suppress(OSError):
+                os.kill(pid, signal.SIGKILL)
+        for pid in left:
+            with contextlib.suppress(OSError):
+                os.waitpid(pid, 0)
+
+
+def _exited(proc):
+    """Has the leader exited? Without reaping it (waitid WNOWAIT), so its pid and group id stay
+    ours until _kill and proc.wait()."""
+    if not hasattr(os, "waitid"):
+        return proc.poll() is not None
+    try:
+        return os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+    except ChildProcessError:
+        return True
+
+
+GRACE_S = 1.0      # after the leader exits: how long its pipes may stay open (a process it left)
 
 
 def execute(home, cmd, timeout_s):
@@ -360,25 +440,42 @@ def execute(home, cmd, timeout_s):
     os.makedirs(work, mode=0o700, exist_ok=True)
     with contextlib.suppress(OSError):
         os.chmod(work, 0o700)
+    reaper = _subreaper()
+    before = _children() if reaper else set()
     try:
         proc = subprocess.Popen(cmd["argv"], cwd=work, env=child_env(cmd), stdin=subprocess.DEVNULL,  # noqa: S603
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True, close_fds=True)
     except (OSError, ValueError):
         return None, "spawn"
-    out, err_kept, error = bytearray(), 0, None
+    out, error, rc, reaped = bytearray(), None, None, False
     deadline = time.monotonic() + timeout_s
+    grace_end = None
+
+    def finish():   # the leader has exited (or must go): kill its group, then reap it
+        nonlocal rc, reaped
+        if not reaped:
+            _kill(proc.pid)
+            rc = proc.wait()
+            reaped = True
+            if reaper:
+                _sweep(before)
+
     sel = selectors.DefaultSelector()
     sel.register(proc.stdout, selectors.EVENT_READ, "out")
     sel.register(proc.stderr, selectors.EVENT_READ, "err")
     try:
         while sel.get_map():
-            left = deadline - time.monotonic()
-            if left <= 0:
+            now = time.monotonic()
+            if grace_end is None and now >= deadline:
                 error = "timeout"
                 break
-            if proc.poll() is not None:
-                _kill(proc.pid)     # the probe exited: nothing it left behind keeps running
-            for key, _ in sel.select(timeout=min(left, 0.5)):
+            if grace_end is not None and now >= grace_end:
+                break           # something it left holds a pipe: use what was read
+            if not reaped and _exited(proc):
+                finish()
+                grace_end = time.monotonic() + GRACE_S
+            limit = grace_end if grace_end is not None else deadline
+            for key, _ in sel.select(timeout=max(0.0, min(limit - time.monotonic(), 0.2))):
                 chunk = os.read(key.fileobj.fileno(), 65536)
                 if not chunk:
                     sel.unregister(key.fileobj)
@@ -388,24 +485,22 @@ def execute(home, cmd, timeout_s):
                     if len(out) > OUT_MAX:
                         error = "too_large"
                         break
-                else:
-                    err_kept = min(ERR_MAX, err_kept + len(chunk))   # drained, never kept or shown
+                # stderr: drained and dropped, never kept or shown
             if error:
                 break
-        rc = None
-        if not error:   # both pipes closed: wait for the exit code within what is left of the timeout
-            try:
-                rc = proc.wait(timeout=max(0.0, deadline - time.monotonic()))
-            except subprocess.TimeoutExpired:
+        while not error and not reaped:   # both pipes closed: wait for the exit within the timeout
+            if _exited(proc):
+                finish()
+            elif time.monotonic() >= deadline:
                 error = "timeout"
+            else:
+                time.sleep(0.05)
     finally:
         sel.close()
-        _kill(proc.pid)     # the whole group: whatever the probe started goes with it
+        finish()        # the whole group, and (Linux) whatever it left in a session of its own
         for fh in (proc.stdout, proc.stderr):
             with contextlib.suppress(OSError):
                 fh.close()
-        with contextlib.suppress(subprocess.TimeoutExpired):
-            proc.wait(timeout=5)
     if error:
         return None, error
     if rc is None or rc < 0:
@@ -480,7 +575,7 @@ def run(home, cfg=None, only=None, scheduled=None, by=None, on_result=None):
     cfg = cfg if cfg is not None else fleet.load_fleet()
     pc = config(cfg, home)
     envs = releases.config(cfg)["environments"]
-    fd = _try_run_lock(home)
+    fd = _try_run_lock(home, wait_s=0.25)
     if fd is None:
         return None
     try:
@@ -581,30 +676,37 @@ def view(home, cfg=None, now=None):
     return per, block
 
 
-def _pick(rep, probe):
-    """One cell: the probe's evidence unless a newer report names another tag."""
+def _pick(rep, probe, stale):
+    """One cell: the probe's evidence unless a newer report names another tag. stale: the last
+    check failed, so the probe's part is its last good result."""
     if probe and probe.get("tag"):
         if rep and _int(rep.get("at")) > _int(probe.get("at")) and rep.get("tag") != probe.get("tag"):
             return {"tag": rep["tag"], "stage": None, "source": "reported", "at": rep.get("at"),
                     "probe_tag": probe["tag"], "probe_stage": probe.get("stage")}
         return {"tag": probe["tag"], "stage": probe.get("stage"), "source": "probe", "at": probe.get("at"),
-                "reported_tag": rep.get("tag") if rep and rep.get("tag") != probe["tag"] else None}
+                "stale": stale, "reported_tag": rep.get("tag") if rep and rep.get("tag") != probe["tag"] else None}
     if rep:
         return {"tag": rep.get("tag"), "stage": None, "source": "reported", "at": rep.get("at")}
     return None
 
 
 def merge(out, per, environments):
-    """Add `probe` and `state` ({latest, envs: {e: cell}}) to each current() row."""
+    """Add `probe` and `state` ({latest, envs: {e: cell}}) to each current() row, and an empty row
+    for each probed repo that has no row yet (no allowlist and nothing reported: it is probed, so it
+    is shown). Only when probes are configured (per: the repos with a probe)."""
+    have = {row["repo"] for row in out.get("repos") or []}
+    for repo in sorted(r for r in per if r not in have):
+        out.setdefault("repos", []).append({"repo": repo, "latest": None, "envs": {}})
     for row in out.get("repos") or []:
         ent = per.get(row["repo"]) if per else None
         row["probe"] = ent
         ok = (ent or {}).get("last_ok") or None
+        stale = bool(ent) and ent.get("ok") is False
         latest_p = {"tag": ok.get("tag"), "stage": ok.get("stage"), "at": ok.get("at")} if ok and ok.get("tag") else None
-        cells = {"latest": _pick(row.get("latest"), latest_p), "envs": {}}
+        cells = {"latest": _pick(row.get("latest"), latest_p, stale), "envs": {}}
         for e in environments:
             pe = ((ok or {}).get("envs") or {}).get(e)
-            c = _pick((row.get("envs") or {}).get(e), dict(pe, at=ok.get("at")) if pe else None)
+            c = _pick((row.get("envs") or {}).get(e), dict(pe, at=ok.get("at")) if pe else None, stale)
             if c:
                 cells["envs"][e] = c
         row["state"] = cells

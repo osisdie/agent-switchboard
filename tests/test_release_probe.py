@@ -10,8 +10,10 @@ uses a temporary BOARD_HOME and BOARD_CONFIG_DIR; nothing reaches the network.
 
   python3 tests/test_release_probe.py [-v]
 """
+import contextlib
 import json
 import os
+import signal
 import shutil
 import socket
 import subprocess
@@ -67,7 +69,33 @@ def emit(obj):
     return script("emit-%d" % (abs(hash(data)) % 10 ** 9), "cat '%s'" % path)
 
 
-ECHO = None
+def emit_bytes(data):
+    """A probe that prints raw bytes."""
+    path = os.path.join(OUT, "raw-%d.bin" % (abs(hash(data)) % 10 ** 9))
+    with open(path, "wb") as fh:
+        fh.write(data)
+    return script("raw-%d" % (abs(hash(data)) % 10 ** 9), "cat '%s'" % path)
+
+
+def alive(pid):
+    """Running, and not a zombie (state Z in /proc/<pid>/stat)."""
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    try:
+        with open("/proc/%d/stat" % pid, encoding="ascii", errors="replace") as fh:
+            return fh.read().rsplit(")", 1)[-1].split()[0] != "Z"
+    except (OSError, IndexError):
+        return True
+
+
+def reap_pid(pid):
+    """Cleanup by recorded pid only."""
+    with contextlib.suppress(OSError):
+        os.kill(pid, signal.SIGKILL)
+    with contextlib.suppress(OSError):
+        os.waitpid(pid, os.WNOHANG)
 
 
 def write_fleet(probes="", extra=RELEASES, approvers="[owner@example.com]", serve_port=None):
@@ -180,11 +208,12 @@ class RunTests(Base):
             (dict(GOOD, note=5), "schema:note"),
             ('{"repo": "app", "repo": "app"}', "schema:duplicate_key"),
             ('{"repo": "app", "tag": NaN}', "not_json"),
-            (b"\xff\xfe".decode("latin-1"), "not_json"),
+            (b'{"repo": "app", "note": "\xff\xfe"}', "not_json"),     # raw invalid UTF-8
+            (b"[" * 50000, "not_json"),                               # nested past the recursion limit
         ]
         for i, (obj, code) in enumerate(cases):
             with self.subTest(code=code, i=i):
-                write_fleet(probes_yaml([emit(obj)], repo="app"))
+                write_fleet(probes_yaml([emit_bytes(obj) if isinstance(obj, bytes) else emit(obj)], repo="app"))
                 ent = self.run_one("app")
                 self.assertEqual((ent["ok"], ent["error"]), (False, code))
 
@@ -228,9 +257,47 @@ class RunTests(Base):
         self.assertLess(time.monotonic() - t0, 10)
         self.assertEqual(ent["error"], "timeout")
         pid = int(slurp(pidf))
-        time.sleep(0.2)
-        with self.assertRaises(OSError):
-            os.kill(pid, 0)
+        try:
+            time.sleep(0.2)
+            self.assertFalse(alive(pid), "the backgrounded child went with the group")
+        finally:
+            reap_pid(pid)
+
+    def setsid_probe(self):
+        pidf = os.path.join(OUT, "escapee.pid")
+        with contextlib.suppress(OSError):
+            os.unlink(pidf)
+        s = script("escape", "setsid sh -c 'echo $$ > %s; exec sleep 30' & sleep 0.3; echo '{\"repo\": \"app\"}'" % pidf)
+        write_fleet(probes_yaml([s], repo="app"))
+        return pidf
+
+    def test_setsid_escape_is_swept(self):
+        pidf = self.setsid_probe()
+        t0 = time.monotonic()
+        ent = self.run_one("app", timeout=20)
+        took = time.monotonic() - t0
+        pid = int(slurp(pidf))
+        try:
+            self.assertTrue(ent["ok"], ent)
+            self.assertLess(took, 5, "a clean exit is not a timeout")
+            if rp._subreaper():  # noqa: SLF001 - Linux: reparented here and swept
+                time.sleep(0.2)
+                self.assertFalse(alive(pid), "the setsid process was killed after the probe")
+        finally:
+            reap_pid(pid)
+
+    def test_setsid_escape_without_sweep_still_ends(self):
+        pidf = self.setsid_probe()
+        saved = list(rp._SUBREAPER)  # noqa: SLF001
+        rp._SUBREAPER[:] = [False]  # noqa: SLF001 - as where there is no subreaper
+        try:
+            t0 = time.monotonic()
+            ent = self.run_one("app", timeout=20)
+            self.assertTrue(ent["ok"], ent)
+            self.assertLess(time.monotonic() - t0, 5, "the pipes get a 1 s grace, then the result is used")
+        finally:
+            rp._SUBREAPER[:] = saved  # noqa: SLF001
+            reap_pid(int(slurp(pidf)))
 
     def test_output_caps(self):
         s = script("big", "head -c 200000 /dev/zero | tr '\\0' 'x'")
@@ -314,6 +381,15 @@ class MergeTests(Base):
         out = {"repos": [{"repo": "app", "latest": None, "envs": {}}]}
         st = rp.merge(out, {}, ["prod"])["repos"][0]["state"]
         self.assertEqual(st, {"latest": None, "envs": {}})
+        # a failed last check: the probe cells are the last good result, marked stale
+        per["app"] = dict(per["app"], ok=False, error="timeout")
+        out = {"repos": [{"repo": "app", "latest": None, "envs": {}}]}
+        st = rp.merge(out, per, ["prod"])["repos"][0]["state"]
+        self.assertEqual((st["latest"]["source"], st["latest"]["stale"], st["envs"]["prod"]["stale"]), ("probe", True, True))
+        # a probed repo with nothing reported still gets a row
+        out = rp.merge({"repos": [{"repo": "app", "latest": None, "envs": {}}]}, {"app": None, "worker": None}, ["prod"])
+        self.assertEqual([r["repo"] for r in out["repos"]], ["app", "worker"])
+        self.assertEqual(out["repos"][1]["state"], {"latest": None, "envs": {}})
 
     def test_summary_has_no_names(self):
         write_fleet(probes_yaml([script("bad", "exit 1")], repo="app"))
@@ -409,6 +485,7 @@ class RouteTests(Base):
         for bad in ({"repo": "app", "argv": ["/bin/sh"]}, {"repo": "../x"}, {"repo": 5}):
             st, out, _ = self.call("/api/releases/probe", bad)
             self.assertEqual((st, out["error"]), (400, "bad_request"), bad)
+        self.assertTrue(events(type="serve", action="release-probe", reason="bad_request"), "a bad body is audited")
         st, out, _ = self.call("/api/releases/probe", {"repo": "api"})
         self.assertEqual((st, out["error"]), (400, "unknown_repo"))
         st, out, _ = self.call("/api/releases/probe", {"repo": "app"})

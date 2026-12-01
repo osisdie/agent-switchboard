@@ -1075,6 +1075,7 @@ a.rel-tag, .rel-sub a.mono, a.rel-ticket { text-decoration: underline; text-unde
 .rel-stage.st-pinned, .rel-stage.st-promoted { background: var(--lamp-soft); border-color: transparent; }
 .rel-src { font-size: 11px; color: var(--muted); margin-left: 6px; white-space: nowrap; }
 .rel-src.probe::before { content: "\2713\00a0"; }
+.rel-stage.stale, .rel-src.stale { opacity: .6; }
 .rel-probe-err { display: inline-block; font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 9px; margin-top: 3px; background: var(--lamp-soft); color: var(--ink); border-left: 3px solid var(--lamp); overflow-wrap: anywhere; }
 .rel-probe-bar { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; margin: 0 0 10px; font-size: 13px; color: var(--muted); min-width: 0; overflow-wrap: anywhere; }
 .rel-probe-bar .rel-probe-msg { color: var(--ink); }
@@ -4963,13 +4964,15 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     if (c === undefined && rec) return { tag: rec.tag, stage: null, source: 'reported', at: rec.at };
     return null;
   }
-  function relBadges(c) {
-    if (!c) return [];
+  // Only with probes configured (on): without them every cell is a report, and saying so is clutter.
+  // A probe cell from the last good result while the latest check failed (stale) says so, dimmed.
+  function relBadges(c, on) {
+    if (!c || !on) return [];
     const stage = REL_STAGES[str(c.stage)];
-    const probe = c.source === 'probe';
-    return [stage ? h('span', { class: 'rel-stage st-' + stage, text: tr(stage) }) : null,
-      h('span', { class: 'rel-src ' + (probe ? 'probe' : 'reported'), text: tr(probe ? 'probe' : 'reported'),
-        title: tr(probe ? 'Confirmed by the board\'s own check' : 'Reported by a session; not confirmed by a check') })];
+    const probe = c.source === 'probe', stale = probe && c.stale === true;
+    return [stage ? h('span', { class: 'rel-stage st-' + stage + (stale ? ' stale' : ''), text: tr(stage) }) : null,
+      h('span', { class: 'rel-src ' + (probe ? 'probe' : 'reported') + (stale ? ' stale' : ''), text: tr(stale ? 'last good' : probe ? 'probe' : 'reported'),
+        title: tr(stale ? 'From the last good check; the latest check failed' : probe ? 'Confirmed by the board\'s own check' : 'Reported by a session; not confirmed by a check') })];
   }
   // "checked 10:02", or the failed check (its code) and when the last good result was
   function relProbeLine(p) {
@@ -4980,7 +4983,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       h('span', { class: 'rel-probe-err', text: tr('Check failed: {why}', { why: str(p.error) || '?' }) }), ' ', timeEl(p.checked_at),
       ok && ts(ok.at) ? h('span', null, tr('last good') + ' ', timeEl(ok.at)) : null);
   }
-  function relRow(r, envs, prod) {
+  function relRow(r, envs, prod, on) {
     const L = r.latest && typeof r.latest === 'object' ? r.latest : null;
     const url = L ? safeUrl(L.url) : null;
     const LL = relLinks(L);
@@ -4990,10 +4993,11 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       : LS ? relText('rel-tag', str(LS.tag), relLinks(LS).tag) : null;
     const cells = [
       relCell(tr('Repo'), h('span', { class: 'rel-repo', text: str(r.repo) }), relProbeLine(r.probe)),
-      relCell(tr('Latest'), latestMain || h('span', { class: 'muted', text: tr('no release reported') }), ...relBadges(LS),
+      relCell(tr('Latest'), latestMain || h('span', { class: 'muted', text: tr('no release reported') }), ...relBadges(LS, on),
         L ? h('span', { class: 'rel-sub' }, L.commit ? relText('mono', relShort(L.commit), LL.commit, str(L.commit)) : null,
           timeEl(L.at), L.by ? h('span', { text: str(L.by) }) : null) : null,
-        LS && LS.source === 'probe' && L && str(L.tag) !== str(LS.tag) ? h('span', { class: 'rel-sub', text: tr('reported {tag}', { tag: str(L.tag) }) }) : null),
+        LS && LS.source === 'probe' && L && str(L.tag) !== str(LS.tag) ? h('span', { class: 'rel-sub', text: tr('reported {tag}', { tag: str(L.tag) }) }) : null,
+        LS && LS.source === 'reported' && LS.probe_tag ? h('span', { class: 'rel-sub', text: tr('last check: {tag}', { tag: str(LS.probe_tag) }) }) : null),
       relCell(tr('Summary'), L && L.note ? h('span', { class: 'rel-note' }, ...relNote(L.note, L.ticket_links)) : (L ? h('span', { class: 'muted', text: '—' }) : null),
         url ? h('span', { class: 'rel-sub' }, h('a', { href: url, target: '_blank', rel: 'noopener noreferrer', text: tr('Release page') })) : null),
       relCell(tr('Migrations'), h('span', { text: L && Number.isFinite(L.migrations) ? String(L.migrations) : '—' })),
@@ -5006,11 +5010,11 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       const tag = str(c.tag);
       const same = latestTag && tag === latestTag;
       const own = x && str(x.tag) === tag;
-      cells.push(relCell(label, relText('rel-tag', tag, own ? relLinks(x).tag : relLinks(c).tag), ...relBadges(c),
+      cells.push(relCell(label, relText('rel-tag', tag, own ? relLinks(x).tag : relLinks(c).tag), ...relBadges(c, on),
         latestTag ? h('span', { class: 'rel-chip ' + (same ? 'same' : 'behind'), text: tr(same ? '= latest' : 'behind') }) : null,
         c.source === 'probe' && c.reported_tag ? h('span', { class: 'rel-sub', text: tr('reported {tag}', { tag: str(c.reported_tag) }) }) : null,
         c.source === 'reported' && c.probe_tag ? h('span', { class: 'rel-sub', text: tr('last check: {tag}', { tag: str(c.probe_tag) }) }) : null,
-        x ? h('span', { class: 'rel-sub' }, timeEl(x.at), x.by ? h('span', { text: str(x.by) }) : null) : h('span', { class: 'rel-sub' }, timeEl(c.at)),
+        h('span', { class: 'rel-sub' }, timeEl(c.at), c.source === 'reported' && x && x.by ? h('span', { text: str(x.by) }) : null),
         x && x.note ? relPending(x.note, x.ticket_links) : null));
     }
     return h('tr', { dataset: { repo: str(r.repo) } }, ...cells);
@@ -5129,7 +5133,8 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     for (const c of ['Repo', 'Latest', 'Summary', 'Migrations']) head.append(h('th', { scope: 'col', text: tr(c) }));
     for (const e of envs) head.append(h('th', { scope: 'col', class: e === prod ? 'prod' : null, text: e + (e === prod ? ' · ' + tr('production') : '') }));
     const body = $('#rel-body'); body.textContent = '';
-    if (usable) for (const r of rows) body.append(relRow(r, envs, prod));
+    const probesOn = !!(data && data.probes && typeof data.probes === 'object' && data.probes.enabled);
+    if (usable) for (const r of rows) body.append(relRow(r, envs, prod, probesOn));
     relProbeView(usable ? data : null);
     $('#rel-wrap').hidden = !usable || !rows.length;
     const empty = $('#rel-empty'); empty.textContent = '';
@@ -5161,9 +5166,9 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       dev: { tag: 'v2.4.0', stage: 'live', source: 'probe', at: now - 20 * min }, staging: { tag: 'v2.4.0', stage: 'pinned', source: 'probe', at: now - 20 * min },
       prod: { tag: 'v2.3.1', stage: 'live', source: 'probe', at: now - 20 * min, links: { tag: '#demo-tag-app-prod' } } } };
     api.probe = { checked_at: now - 20 * min, ok: false, error: 'timeout', last_ok: { at: now - 80 * min, tag: 'v1.8.2', stage: 'promoted' } };
-    api.state = { latest: { tag: 'v1.8.2', stage: 'promoted', source: 'probe', at: now - 80 * min }, envs: {
+    api.state = { latest: { tag: 'v1.8.2', stage: 'promoted', source: 'probe', stale: true, at: now - 80 * min }, envs: {
       dev: { tag: 'v1.8.2', stage: null, source: 'reported', at: now - 26 * hr }, staging: { tag: 'v1.8.2', stage: null, source: 'reported', at: now - 25 * hr },
-      prod: { tag: 'v1.8.2', stage: 'pinned', source: 'probe', at: now - 80 * min } } };
+      prod: { tag: 'v1.8.2', stage: 'pinned', source: 'probe', stale: true, at: now - 80 * min } } };
   }
 
   function lessonMatches(l, q) {
@@ -8436,6 +8441,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       "reported": "回報",
       "Confirmed by the board's own check": "看板自己檢查確認過",
       "Reported by a session; not confirmed by a check": "session 回報的，尚未經檢查確認",
+      "From the last good check; the latest check failed": "來自上次成功的檢查；最近一次檢查失敗",
       "checked": "檢查於",
       "Check failed: {why}": "檢查失敗：{why}",
       "last good": "上次成功",

@@ -683,6 +683,7 @@ class RouteTests(Base):
         st, out = self.get("/api/releases")
         row = out["repos"][0]
         self.assertEqual((st, row["latest"]["tag"], row["envs"]["prod"]["note"]), (200, "v2", "infra ticket open"))
+        self.assertFalse({"probe", "state"} & set(row), "without probes the rows stay as reported")
         st, out = self.get("/api/releases?history=1&limit=2")
         self.assertEqual([r["tag"] for r in out["items"]], ["v1", "v2"])
         self.assertTrue(out["next"])

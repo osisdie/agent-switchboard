@@ -355,7 +355,8 @@ sessions:
 #   # absolute directories, e.g. for tools in ~/.local/bin); nothing of the board's is passed.
 #   probes:
 #     interval_minutes: 60          # 10..1440; plus "Check now" on the panel and `board release probe`
-#     timeout_seconds: 30           # 5..120 per command; on timeout everything it started is killed
+#     timeout_seconds: 30           # 5..120 per command; on timeout its process group is killed
+#                                   # (Linux: also what it left in a session of its own)
 #     command:                      # shared: the repo name is appended as the last argument
 #       argv: [/home/you/bin/release-probe, --quiet]
 #       env: {PATH: "/home/you/.local/bin:/usr/local/bin:/usr/bin:/bin"}

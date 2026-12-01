@@ -243,7 +243,8 @@ def main():
             check("demo: no overflow", not v["overflow"], v)
             check("demo probes: stages per cell", v["stages"][0][1] == "promoted" and v["stages"][0][4:] == ["live", "pinned", "live"], v["stages"])
             check("demo probes: a report without probe evidence has no stage", v["stages"][1][4:] == ["", "", "pinned"], v["stages"][1])
-            check("demo probes: source labels", v["srcs"].count("probe") == 6 and v["srcs"].count("reported") == 4, v["srcs"])
+            check("demo probes: source labels", v["srcs"].count("probe") == 4 and v["srcs"].count("last good") == 2 and v["srcs"].count("reported") == 4, v["srcs"])
+            check("demo probes: last good cells are dimmed", page.evaluate("() => [...document.querySelectorAll('#rel-body .rel-src.stale')].every((e) => getComputedStyle(e).opacity === '0.6')"))
             check("demo probes: failed check with its code", v["probeErr"] == ["Check failed: timeout"], v["probeErr"])
             check("demo probes: last good time", "last good" in v["cells"][1][0], v["cells"][1][0])
             check("demo probes: the bar and Check now", v["bar"] and "every 60 min" in v["barInfo"] and v["check"] == "enabled:Check now", v)
@@ -311,6 +312,7 @@ def main():
             check("viewer: columns from config", v["head"][4:] == ["dev", "prod · production"] and v["noenv"] is None, v["head"])
             check("viewer: behind + pending", v["chips"] == ["behind"] and v["pending"] == ["Pending: infra ticket open"], v)
             check("viewer: no control in the panel", v["controls"] == 0, v["controls"])
+            check("viewer: without probes, no source labels and no probe bar", v["srcs"] == [] and v["stages"] == [["", "", "", "", "", ""]] and not v["bar"], v)
             check("viewer: no overflow", not v["overflow"] and not v["rowOverflow"], v)
 
             print("local board-serve: the allowlist alone, and a failed fetch")

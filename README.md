@@ -723,7 +723,8 @@ nothing in it tags, deploys or approves.
   at least 10), and on demand: approvers and release managers press **Check now** on the panel, or run
   `board release probe [repo]`; a repo checked in the last 5 minutes is not checked again.
   It runs with argv (no shell, an absolute path), a timeout (`timeout_seconds`, default 30) that kills
-  everything it started, a work directory under `$BOARD_HOME`, and a minimal environment: your real
+  its process group (on Linux also what it left in a session of its own; elsewhere a process that
+  starts its own session is not covered), a work directory under `$BOARD_HOME`, and a minimal environment: your real
   `HOME` (so a CLI's own login config under `~/.config` works), `PATH=/usr/local/bin:/usr/bin:/bin`,
   and the `env` you configure, which may override `PATH` (for tools under `~/.local/bin` or a version
   manager's shims, write the absolute directories). Nothing of the board's (no token, webhook or
@@ -731,7 +732,9 @@ nothing in it tags, deploys or approves.
   reports, the note scrubbed); stderr is never stored or shown. Cells are labeled **probe** or
   **reported**: a probe result beats an older report, a newer report naming another tag stays
   "reported" until the next check, and a report with no probe evidence never gets a stage. A failed
-  check shows its code (`timeout`, `exit_1`, `schema:tag`, …) and keeps the last good result. Nothing
+  check shows its code (`timeout`, `exit_1`, `schema:tag`, …) and keeps the last good result, labeled
+  "last good". A probed repo with nothing reported still gets a row. Without probes the panel shows
+  no source labels. Nothing
   from the page or the API chooses a command or its arguments: only a configured repo name.
 - **Production gate.** Beside the table, the panel shows what the board already knows: production
   gates still waiting (each links to its card in Decisions), tasks waiting at that gate, who may

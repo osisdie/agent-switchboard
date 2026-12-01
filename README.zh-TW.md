@@ -642,13 +642,15 @@ Claude Code 本身也能響終端機鈴聲（`/config` 的通知管道 `terminal
   寫在你自己的 `fleet.yaml` 的 `releases.probes`（`command` 會把 repo 名稱加在最後一個參數；`commands.<repo>` 可個別覆寫）。
   collector 每 `interval_minutes`（預設 60，最少 10）執行一次，也可以隨時要求：核可者和 release manager 在區塊上按
   **立即檢查**，或執行 `board release probe [repo]`；5 分鐘內檢查過的 repo 不會再檢查。
-  執行方式：argv（不經 shell、絕對路徑）、逾時（`timeout_seconds`，預設 30）會把它啟動的所有程序一起結束、
+  執行方式：argv（不經 shell、絕對路徑）、逾時（`timeout_seconds`，預設 30）會結束它的整個 process group
+  （Linux 上連它用 setsid 另開 session 留下的程序也會處理；其他平台不涵蓋自己另開 session 的程序）、
   工作目錄在 `$BOARD_HOME` 底下、最小化的環境變數：你真正的 `HOME`（CLI 在 `~/.config` 的登入設定可以照常使用）、
   `PATH=/usr/local/bin:/usr/bin:/bin`，加上你設定的 `env`，可以覆寫 `PATH`（工具在 `~/.local/bin` 或版本管理工具的 shims 時，
   寫絕對路徑）。看板自己的東西（token、webhook、`BOARD_*`）一律不傳。輸出嚴格檢查（64 KiB、固定格式、
   tag 和 commit 的規則和回報相同、備註經過機密防護）；stderr 絕不儲存或顯示。每一格標示 **已檢查** 或 **回報**：
   探測結果勝過較舊的回報；較新的回報若是別的 tag，在下次檢查前維持「回報」；沒有探測證據的回報永遠沒有階段。
-  檢查失敗會顯示代碼（`timeout`、`exit_1`、`schema:tag`…）並保留上次成功的結果。頁面和 API 都不能選擇指令或參數，
+  檢查失敗會顯示代碼（`timeout`、`exit_1`、`schema:tag`…）並保留上次成功的結果，標示為「上次成功」。
+  有設定探測但還沒有人回報的 repo 也會有一列。沒有設定探測時不顯示來源標示。頁面和 API 都不能選擇指令或參數，
   只能指定一個已設定的 repo 名稱。
 - **Production 關卡**。表格旁邊顯示看板已知的狀態：還在等待的 production gate（各自連到「決策」裡的卡片）、
   停在這個關卡的任務、誰能回答（release manager，沒有就由核可者，兩者都沒有就沒人能回答，一律不放行），
