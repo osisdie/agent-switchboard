@@ -420,8 +420,9 @@ _SIG_KEYS = {}
 def sig_key(home):
     """The random salt behind allowlist_sig and links_sig: $BOARD_HOME/releases/sig.key (0600, 32
     random bytes as hex), made once (a full temp file, then a hard link, so a racing writer's key is
-    kept) and never a symlink. Unreadable or unwritable: a per-process random salt (the page then
-    fetches once more after a restart, nothing else)."""
+    kept) and never a symlink; an existing key readable by others is chmod-ed to 0600. Unreadable or
+    unwritable: a per-process random salt, with one warning (the page then fetches once more after a
+    restart, nothing else)."""
     if home in _SIG_KEYS:
         return _SIG_KEYS[home]
     path = os.path.join(home, SIG_KEY)
@@ -429,6 +430,11 @@ def sig_key(home):
     def read():
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
         with os.fdopen(fd, "rb") as fh:
+            if os.fstat(fh.fileno()).st_mode & 0o077:
+                try:
+                    os.fchmod(fh.fileno(), 0o600)
+                except OSError:
+                    _once("board: $BOARD_HOME/releases/sig.key is readable by others and could not be made 0600")
             v = fh.read(129).strip()
         if not re.fullmatch(rb"[0-9a-f]{64}", v):
             raise ValueError("not a key")
@@ -441,20 +447,24 @@ def sig_key(home):
         try:
             os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
             tmp = "%s.tmp.%d.%s" % (path, os.getpid(), secrets.token_hex(4))
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(fd, "w") as fh:
-                fh.write(secrets.token_hex(32) + "\n")
             try:
-                os.link(tmp, path)
-            except FileExistsError:
-                pass
+                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                with os.fdopen(fd, "w") as fh:
+                    fh.write(secrets.token_hex(32) + "\n")
+                try:
+                    os.link(tmp, path)
+                except FileExistsError:
+                    pass
             finally:
-                os.unlink(tmp)
+                with contextlib.suppress(OSError):
+                    os.unlink(tmp)          # also after a failed write (ENOSPC): no temp file left
             key = read()
         except (OSError, ValueError):
             key = None
     except (OSError, ValueError):
         key = None
+    if key is None:
+        _once("board: $BOARD_HOME/releases/sig.key is not usable; release signatures use a per-process salt")
     _SIG_KEYS[home] = key or secrets.token_bytes(32)
     return _SIG_KEYS[home]
 
@@ -486,10 +496,11 @@ TOKEN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._#-]*")    # a ticket key candidat
 TOKEN_TRAIL = "._#-"                                          # "ABC-1." at the end of a sentence
 TICKET_LINKS_MAX = 20
 # A tracker key_pattern reused for release notes must have this shape: optional ^, PREFIX or
-# (PREFIX|...) / (?:PREFIX|...), "-", digits as [0-9] or \d with +, * or {m,n} (n <= 16), optional $.
+# (PREFIX|...) / (?:PREFIX|...), "-", digits as [0-9] or \d with +, *, {m}, {m,} or {m,n} (n <= 16),
+# optional $.
 # The board then matches its own rebuilt pattern, never the tracker's regex.
 SIMPLE_KEY_RE = re.compile(r"\^?(?:([A-Z][A-Z0-9_]{0,15})|\((?:\?:)?([A-Z][A-Z0-9_]{0,15}(?:\|[A-Z][A-Z0-9_]{0,15}){0,49})\))"
-                           r"-(?:\[0-9\]|\\d)(\+|\*|\{([0-9]{1,2})(?:,([0-9]{1,2}))?\})\$?")
+                           r"-(?:\[0-9\]|\\d)(\+|\*|\{([0-9]{1,2})(?:,([0-9]{0,2}))?\})\$?")
 SAMPLE = {"repo": "app", "path": "group/app", "tag": "v1.0.0", "commit": "0123456789abcdef", "key": "ABC-123", "id": "ABC-123"}
 _WARNED = set()
 
@@ -497,7 +508,10 @@ _WARNED = set()
 def _warn(what, why, verb="ignored"):
     """One stderr line per problem per process (board-serve rebuilds the state often); never the
     template or pattern itself."""
-    msg = "board: fleet.yaml %s %s: %s" % (what, verb, why)
+    _once("board: fleet.yaml %s %s: %s" % (what, verb, why))
+
+
+def _once(msg):
     if msg not in _WARNED:
         _WARNED.add(msg)
         sys.stderr.write(msg + "\n")
@@ -575,7 +589,7 @@ def make_link(t, ctx):
 def _templates(spec, where, kinds):
     out = {}
     spec = spec if isinstance(spec, dict) else {}
-    for k in sorted(spec):
+    for k in sorted(spec, key=str):     # YAML keys may be ints
         if k not in kinds:
             _warn(where, _name(k, "unknown link %s", "an unknown link") + " (known: %s)" % ", ".join(sorted(kinds)))
             continue
@@ -612,10 +626,10 @@ def simple_key_pattern(pat):
         lo, hi = (1 if q == "+" else 0), 16
     else:
         lo = int(lo)
-        hi = int(hi) if hi is not None else lo
-        if hi > 16 or lo > hi:
-            return None
+        hi = lo if hi is None else 16 if hi == "" else int(hi)    # {m}, {m,} (open: 16), {m,n}
     lo = max(lo, 1)
+    if hi > 16 or lo > hi:                                          # also {0} and {0,0}: no digits
+        return None
     return re.compile(r"^(?:%s)-[0-9]{%d,%d}$" % ("|".join(re.escape(n) for n in dict.fromkeys(names)), lo, hi))
 
 

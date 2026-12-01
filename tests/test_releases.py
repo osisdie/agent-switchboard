@@ -22,6 +22,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 import urllib.error
 import urllib.request
 
@@ -379,6 +380,12 @@ class LinkTests(Base):
         write_fleet(RELEASES + '  links:\n    tag: "https://h.example.com/{secret}/{tag}"\n')
         _, warns = self.warnings(rl.links_config)
         self.assertTrue(any("unknown placeholder {secret}" in w for w in warns), warns)
+        # mixed int/str YAML keys: sorted, never a TypeError
+        rl._WARNED.clear()
+        write_fleet(RELEASES + '  links: {1: "https://git.example.com/{tag}", tag: "https://git.example.com/t/{tag}"}\n')
+        lc, warns = self.warnings(rl.links_config)
+        self.assertEqual(lc["links"], {"tag": "https://git.example.com/t/{tag}"})
+        self.assertTrue(any("an unknown link" in w for w in warns), warns)
         # never a crash: nonsense shapes
         for junk in ("  links: [1, 2]\n", "  links: {tag: 7}\n", "  repos: [{name: app, path: [x]}, {path: y}]\n",
                      '  ticket_prefixes: "("\n  links: {ticket: "https://t.example.com/{key}"}\n',
@@ -461,11 +468,13 @@ class LinkTests(Base):
 
     def test_tracker_patterns_must_be_simple(self):
         ok = {"^(WEB|API)-[0-9]+$": "^(?:WEB|API)-[0-9]{1,16}$", "^ABC-[0-9]{1,6}$": "^(?:ABC)-[0-9]{1,6}$",
-              "(?:WEB)-\\d+": "^(?:WEB)-[0-9]{1,16}$", "^ABC-[0-9]{4}$": "^(?:ABC)-[0-9]{4,4}$"}
+              "(?:WEB)-\\d+": "^(?:WEB)-[0-9]{1,16}$", "^ABC-[0-9]{4}$": "^(?:ABC)-[0-9]{4,4}$",
+              "^ABC-[0-9]{1,}$": "^(?:ABC)-[0-9]{1,16}$", "^ABC-[0-9]{0,4}$": "^(?:ABC)-[0-9]{1,4}$"}
         for pat, want in ok.items():
             self.assertEqual(rl.simple_key_pattern(pat).pattern, want, pat)
         for pat in ("^[A-Z0-9]*[A-Z0-9]*-[0-9]+$", "^(WEB|API)-[0-9]{1,20}$", "^(a+)+$", "^WEB-[0-9]+[0-9]+$",
-                    "^web-[0-9]+$", "^[A-Z]+-[0-9]+$", "^(?i)WEB-[0-9]+$", "^WEB-.*$", "^WEB-[0-9]{9,3}$", "^WEB-[0-9]+|.*$"):
+                    "^web-[0-9]+$", "^[A-Z]+-[0-9]+$", "^(?i)WEB-[0-9]+$", "^WEB-.*$", "^WEB-[0-9]{9,3}$", "^WEB-[0-9]+|.*$",
+                    "^ABC-[0-9]{0}$", "^ABC-[0-9]{0,0}$", "^ABC-[0-9]{17,}$", "^ABC-[0-9]{,5}$"):
             self.assertIsNone(rl.simple_key_pattern(pat), pat)
         rl._WARNED.clear()
         evil = "^" + "[A-Z0-9]*" * 8 + "-[0-9]+$"
@@ -517,8 +526,33 @@ class LinkTests(Base):
         os.unlink(key)
         os.symlink(os.path.join(other, "releases", "sig.key"), key)
         rl._SIG_KEYS.clear()
-        self.assertNotEqual(rl.allowlist_sig(HOME, ["app", "api"]), rl.allowlist_sig(other, ["app", "api"]),
-                            "a symlinked key is never followed")
+        _, warns = self.warnings(lambda: self.assertNotEqual(rl.allowlist_sig(HOME, ["app", "api"]), rl.allowlist_sig(other, ["app", "api"]),
+                                                             "a symlinked key is never followed"))
+        self.assertEqual(warns, ["board: $BOARD_HOME/releases/sig.key is not usable; release signatures use a per-process salt"])
+        rl._SIG_KEYS.clear()
+        _, again = self.warnings(lambda: rl.allowlist_sig(HOME, ["app"]))
+        self.assertEqual(again, [], "warned once")
+        # an existing key readable by others is made 0600 (and kept)
+        os.unlink(key)
+        with open(key, "w", encoding="utf-8") as fh:
+            fh.write("ab" * 32 + "\n")
+        os.chmod(key, 0o644)
+        rl._SIG_KEYS.clear()
+        self.assertEqual(rl.sig_key(HOME), bytes.fromhex("ab" * 32))
+        self.assertEqual(os.stat(key).st_mode & 0o777, 0o600)
+
+    def test_sig_key_failed_write_leaves_no_temp(self):
+        real = os.fdopen
+
+        def boom(fd, *a, **k):
+            fh = real(fd, *a, **k)
+            if "w" in (a[0] if a else k.get("mode", "r")):
+                fh.write = lambda *_: (_ for _ in ()).throw(OSError(28, "No space left on device"))
+            return fh
+        with unittest.mock.patch.object(rl.os, "fdopen", boom):
+            _, warns = self.warnings(lambda: rl.sig_key(HOME))
+        self.assertEqual(os.listdir(os.path.join(HOME, "releases")), [], "no sig.key, no temp file")
+        self.assertTrue(any("per-process salt" in w for w in warns), warns)
 
     def test_no_urls_or_names_in_summary_or_mirror(self):
         write_fleet(RELEASES + LINKS + '    ticket: "https://issues.example.com/browse/{key}"\n  ticket_prefixes: [ABC]\n'

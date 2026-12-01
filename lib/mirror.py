@@ -9,7 +9,9 @@ left for the operator to remember:
   - no account email and no operator account_hint (owners only);
   - no one's email (lib/pii.py: role labels; claude.ai user ids, `local`, session codes stay).
 
-CLI (through `board mirror state`): print that state as JSON. Read-only; it changes nothing.
+CLI (through `board mirror state`): print that state as JSON. It changes no board data; the one
+write is the releases summary's salt: on first use releases.summary() may create
+$BOARD_HOME/releases/ and releases/sig.key (0600), the key behind allowlist_sig and links_sig.
 """
 import json
 import os
