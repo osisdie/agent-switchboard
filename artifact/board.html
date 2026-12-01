@@ -1069,6 +1069,16 @@ a.rel-tag, .rel-sub a.mono, a.rel-ticket { text-decoration: underline; text-unde
 .rel-chip.same { background: var(--ok-soft); color: var(--ok); }
 .rel-chip.behind { background: var(--lamp-soft); color: var(--ink); }
 .rel-pending { display: block; margin-top: 3px; font-size: 12px; border-left: 3px solid var(--lamp); padding-left: 6px; }
+/* Release probes: the stage the board's own check has evidence for, and where a cell came from */
+.rel-stage { display: inline-block; font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 9px; margin-left: 6px; white-space: nowrap; border: 1px solid var(--rule); background: var(--paper); color: var(--ink); }
+.rel-stage.st-live { background: var(--ok-soft); color: var(--ok); border-color: transparent; }
+.rel-stage.st-pinned, .rel-stage.st-promoted { background: var(--lamp-soft); border-color: transparent; }
+.rel-src { font-size: 11px; color: var(--muted); margin-left: 6px; white-space: nowrap; }
+.rel-src.probe::before { content: "\2713\00a0"; }
+.rel-probe-err { display: inline-block; font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 9px; margin-top: 3px; background: var(--lamp-soft); color: var(--ink); border-left: 3px solid var(--lamp); overflow-wrap: anywhere; }
+.rel-probe-bar { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; margin: 0 0 10px; font-size: 13px; color: var(--muted); min-width: 0; overflow-wrap: anywhere; }
+.rel-probe-bar .rel-probe-msg { color: var(--ink); }
+.rel-probe-bar button { margin-left: auto; }
 .rel-hint { color: var(--muted); font-size: 13px; margin: 8px 0 0; overflow-wrap: anywhere; }
 .rel-hint code { font-family: var(--f-mono); }
 .rel-gate { border: 1px solid var(--rule); border-radius: var(--r); padding: 10px 12px; background: var(--paper); min-width: 0; overflow-wrap: anywhere; font-size: 13px; }
@@ -1673,6 +1683,11 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       <span class="hint" data-i18n>What each repo released and what runs in each environment. Read-only: nothing here deploys or approves.</span>
     </div>
     <p class="readonly-note" id="rel-note" hidden></p>
+    <div class="rel-probe-bar" id="rel-probe-bar" hidden>
+      <span id="rel-probe-info"></span>
+      <span class="rel-probe-msg" id="rel-probe-msg" role="status"></span>
+      <button type="button" class="btn" id="rel-check" hidden data-i18n>Check now</button>
+    </div>
     <div class="rel-layout">
       <div class="rel-main">
         <div class="empty" id="rel-empty" hidden></div>
@@ -4890,7 +4905,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   // "behind" only means the environment's tag differs from the repo's latest: versions are never
   // ordered. Beside it, the production gate as the board already knows it (decisions, tasks,
   // approvals in the state): read-only, links to the decision cards, never a button.
-  const RL = { data: null, loading: false, err: null, seq: 0, seen: null, demo: null };
+  const RL = { data: null, loading: false, err: null, seq: 0, seen: null, demo: null, asking: false, msg: '', timer: null };
   const relUsable = () => S.demo || (isLocal() && !!adapter.releases);
   function relFetch() {
     if (S.demo || !relUsable()) return;
@@ -4898,7 +4913,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     RL.loading = true; RL.err = null;
     adapter.releases('').then((j) => {
       if (seq !== RL.seq) return;
-      RL.data = j && typeof j === 'object' ? j : null; RL.loading = false; renderReleases();
+      RL.data = j && typeof j === 'object' ? j : null; RL.loading = false; RL.msg = ''; renderReleases();
     }, (e) => {
       if (seq !== RL.seq) return;
       RL.loading = false; RL.err = str(e && (e.code || e.message)) || 'error'; renderReleases();
@@ -4938,31 +4953,114 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     const mark = '\u0001', parts = tr('Pending: {what}', { what: mark }).split(mark);
     return h('span', { class: 'rel-pending' }, parts[0], ...relNote(note, links), parts.slice(1).join(''));
   }
+  // A cell as the server merged it (lib/release_probe.py merge): {tag, stage, source: probe|reported,
+  // at, reported_tag?, links}; without probes the reported record alone, labeled "reported".
+  const REL_STAGES = { tagged: 'tagged', promoted: 'promoted', pinned: 'pinned', live: 'live' };
+  function relState(r, key, rec) {
+    const st = r.state && typeof r.state === 'object' ? r.state : null;
+    const c = st ? (key === null ? st.latest : st.envs && typeof st.envs === 'object' ? st.envs[key] : null) : undefined;
+    if (c && typeof c === 'object') return c;
+    if (c === undefined && rec) return { tag: rec.tag, stage: null, source: 'reported', at: rec.at };
+    return null;
+  }
+  function relBadges(c) {
+    if (!c) return [];
+    const stage = REL_STAGES[str(c.stage)];
+    const probe = c.source === 'probe';
+    return [stage ? h('span', { class: 'rel-stage st-' + stage, text: tr(stage) }) : null,
+      h('span', { class: 'rel-src ' + (probe ? 'probe' : 'reported'), text: tr(probe ? 'probe' : 'reported'),
+        title: tr(probe ? 'Confirmed by the board\'s own check' : 'Reported by a session; not confirmed by a check') })];
+  }
+  // "checked 10:02", or the failed check (its code) and when the last good result was
+  function relProbeLine(p) {
+    if (!p || typeof p !== 'object' || !ts(p.checked_at)) return null;
+    if (p.ok) return h('span', { class: 'rel-sub' }, h('span', null, tr('checked') + ' ', timeEl(p.checked_at)));
+    const ok = p.last_ok && typeof p.last_ok === 'object' ? p.last_ok : null;
+    return h('span', { class: 'rel-sub' },
+      h('span', { class: 'rel-probe-err', text: tr('Check failed: {why}', { why: str(p.error) || '?' }) }), ' ', timeEl(p.checked_at),
+      ok && ts(ok.at) ? h('span', null, tr('last good') + ' ', timeEl(ok.at)) : null);
+  }
   function relRow(r, envs, prod) {
     const L = r.latest && typeof r.latest === 'object' ? r.latest : null;
     const url = L ? safeUrl(L.url) : null;
     const LL = relLinks(L);
+    const LS = relState(r, null, L);
+    const latestTag = LS ? str(LS.tag) : L ? str(L.tag) : '';
+    const latestMain = L && (!LS || str(LS.tag) === str(L.tag)) ? relText('rel-tag', str(L.tag), LL.tag)
+      : LS ? relText('rel-tag', str(LS.tag), relLinks(LS).tag) : null;
     const cells = [
-      relCell(tr('Repo'), h('span', { class: 'rel-repo', text: str(r.repo) })),
-      relCell(tr('Latest'), L ? relText('rel-tag', str(L.tag), LL.tag) : h('span', { class: 'muted', text: tr('no release reported') }),
+      relCell(tr('Repo'), h('span', { class: 'rel-repo', text: str(r.repo) }), relProbeLine(r.probe)),
+      relCell(tr('Latest'), latestMain || h('span', { class: 'muted', text: tr('no release reported') }), ...relBadges(LS),
         L ? h('span', { class: 'rel-sub' }, L.commit ? relText('mono', relShort(L.commit), LL.commit, str(L.commit)) : null,
-          timeEl(L.at), L.by ? h('span', { text: str(L.by) }) : null) : null),
+          timeEl(L.at), L.by ? h('span', { text: str(L.by) }) : null) : null,
+        LS && LS.source === 'probe' && L && str(L.tag) !== str(LS.tag) ? h('span', { class: 'rel-sub', text: tr('reported {tag}', { tag: str(L.tag) }) }) : null),
       relCell(tr('Summary'), L && L.note ? h('span', { class: 'rel-note' }, ...relNote(L.note, L.ticket_links)) : (L ? h('span', { class: 'muted', text: '—' }) : null),
         url ? h('span', { class: 'rel-sub' }, h('a', { href: url, target: '_blank', rel: 'noopener noreferrer', text: tr('Release page') })) : null),
       relCell(tr('Migrations'), h('span', { text: L && Number.isFinite(L.migrations) ? String(L.migrations) : '—' })),
     ];
     for (const e of envs) {
       const x = r.envs && typeof r.envs === 'object' && r.envs[e] && typeof r.envs[e] === 'object' ? r.envs[e] : null;
+      const c = relState(r, e, x);
       const label = e + (e === prod ? ' · ' + tr('production') : '');
-      if (!x) { cells.push(relCell(label, h('span', { class: 'muted', text: '—' }))); continue; }
-      const same = L && str(x.tag) === str(L.tag);
-      cells.push(relCell(label, relText('rel-tag', str(x.tag), relLinks(x).tag),
-        L ? h('span', { class: 'rel-chip ' + (same ? 'same' : 'behind'), text: tr(same ? '= latest' : 'behind') }) : null,
-        h('span', { class: 'rel-sub' }, timeEl(x.at), x.by ? h('span', { text: str(x.by) }) : null),
-        x.note ? relPending(x.note, x.ticket_links) : null));
+      if (!c) { cells.push(relCell(label, h('span', { class: 'muted', text: '—' }))); continue; }
+      const tag = str(c.tag);
+      const same = latestTag && tag === latestTag;
+      const own = x && str(x.tag) === tag;
+      cells.push(relCell(label, relText('rel-tag', tag, own ? relLinks(x).tag : relLinks(c).tag), ...relBadges(c),
+        latestTag ? h('span', { class: 'rel-chip ' + (same ? 'same' : 'behind'), text: tr(same ? '= latest' : 'behind') }) : null,
+        c.source === 'probe' && c.reported_tag ? h('span', { class: 'rel-sub', text: tr('reported {tag}', { tag: str(c.reported_tag) }) }) : null,
+        c.source === 'reported' && c.probe_tag ? h('span', { class: 'rel-sub', text: tr('last check: {tag}', { tag: str(c.probe_tag) }) }) : null,
+        x ? h('span', { class: 'rel-sub' }, timeEl(x.at), x.by ? h('span', { text: str(x.by) }) : null) : h('span', { class: 'rel-sub' }, timeEl(c.at)),
+        x && x.note ? relPending(x.note, x.ticket_links) : null));
     }
     return h('tr', { dataset: { repo: str(r.repo) } }, ...cells);
   }
+  // The board's own release checks (lib/release_probe.py): how often, when last, what is running
+  // or queued, and "Check now" for approvers and release managers (the server decides: can_trigger).
+  // The button only asks; the operator's fleet.yaml commands run in the collector, never the page.
+  function relProbeView(data) {
+    const P_ = data && data.probes && typeof data.probes === 'object' ? data.probes : null;
+    const bar = $('#rel-probe-bar');
+    bar.hidden = !P_ || !P_.enabled;
+    if (bar.hidden) return;
+    const now = Date.now();
+    const running = Array.isArray(P_.running) ? P_.running : [], queued = Array.isArray(P_.queued) ? P_.queued : [];
+    const cool = P_.cooldown_until && typeof P_.cooldown_until === 'object' ? P_.cooldown_until : {};
+    const repos = Array.isArray(P_.repos) ? P_.repos.map(str) : [];
+    const free = repos.filter((r) => !(ts(cool[r]) > now));
+    const info = $('#rel-probe-info'); info.textContent = '';
+    info.append(tr('Checked by the board every {n} min', { n: Number(P_.interval_minutes) || 60 }));
+    if (ts(P_.last_run_at)) info.append(' · ' + tr('last round') + ' ', timeEl(P_.last_run_at));
+    const btn = $('#rel-check');
+    btn.hidden = !P_.can_trigger;
+    const busy = running.length > 0 || queued.length > 0;
+    btn.disabled = RL.asking || busy || !free.length;
+    const soonest = Math.min(...repos.map((r) => ts(cool[r]) || Infinity));
+    const wait = !free.length && Number.isFinite(soonest) ? Math.max(1, Math.ceil((soonest - now) / 60000)) : 0;
+    $('#rel-probe-msg').textContent = running.length ? tr('Checking…') : queued.length ? tr('Check queued…')
+      : RL.msg ? RL.msg : wait && P_.can_trigger ? tr('Checked in the last 5 minutes; again in {n} min', { n: wait }) : '';
+    clearTimeout(RL.timer);
+    if (!free.length && Number.isFinite(soonest) && soonest > now) RL.timer = setTimeout(renderReleases, Math.min(soonest - now + 500, 600000));
+  }
+  async function relCheck() {
+    if (RL.asking) return;
+    RL.asking = true; RL.msg = ''; renderReleases();
+    if (S.demo) {
+      const P_ = RL.demo.probes, now = Date.now();
+      for (const r of P_.repos) P_.cooldown_until[r] = now + 5 * 60000;
+      for (const r of RL.demo.repos) if (r.probe) r.probe = Object.assign({}, r.probe, { checked_at: now });
+      P_.last_run_at = now;
+      RL.asking = false; RL.msg = tr('Checked.'); renderReleases();
+      return;
+    }
+    try {
+      await adapter.releaseProbe(null);   // queued or merged: the rows' probes block shows it
+    } catch (e) {   // a cooldown shows from the rows too; anything else until the next fetch
+      if (!(e && e.code === 'rate_limited')) RL.msg = tr('Could not ask for a check: {why}', { why: str(e && (e.code || e.message)) || 'error' });
+    }
+    RL.asking = false; renderReleases(); relFetch();
+  }
+  $('#rel-check').addEventListener('click', relCheck);
   // The production gate as the board knows it: open production decisions (gate or stage
   // production, the page's isProdGate), tasks waiting at that gate without an open card, who may
   // answer, and the latest production approvals. Nothing here can answer or deploy.
@@ -5013,7 +5111,9 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     const badge = $('#nav-rel'); badge.textContent = String(waiting); badge.hidden = !waiting;
     const usable = relUsable();
     if (usable && !S.demo) {
-      const sum = S.relSum || {}, sig = JSON.stringify([sum.latest_at || null, sum.total || 0, sum.environments || null, sum.production || null, sum.allowlist_sig || null, sum.links_sig || null]);
+      const sum = S.relSum || {}, pr = sum.probes && typeof sum.probes === 'object' ? sum.probes : {};
+      const sig = JSON.stringify([sum.latest_at || null, sum.total || 0, sum.environments || null, sum.production || null, sum.allowlist_sig || null, sum.links_sig || null,
+        pr.enabled || false, pr.checked_at || null, pr.errors || 0, pr.running || 0, pr.queued || 0]);
       if (sig !== RL.seen && !RL.loading) { RL.seen = sig; relFetch(); }
     }
     const note = $('#rel-note');
@@ -5030,6 +5130,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     for (const e of envs) head.append(h('th', { scope: 'col', class: e === prod ? 'prod' : null, text: e + (e === prod ? ' · ' + tr('production') : '') }));
     const body = $('#rel-body'); body.textContent = '';
     if (usable) for (const r of rows) body.append(relRow(r, envs, prod));
+    relProbeView(usable ? data : null);
     $('#rel-wrap').hidden = !usable || !rows.length;
     const empty = $('#rel-empty'); empty.textContent = '';
     empty.hidden = !usable || RL.loading || !!RL.err || !data || rows.length > 0;
@@ -5052,7 +5153,17 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
           prod: { at: now - 20 * hr, tag: 'v1.8.2', note: null, by: 'OPS' } } },
       { repo: 'worker', latest: { id: 'r-1-demo', at: now - 50 * hr, tag: 'v0.9.0', commit: null, note: null, url: null, migrations: 3, by: 'OPS' },
         envs: { dev: { at: now - 50 * hr, tag: 'v0.9.0', note: 'infra ticket open', by: 'OPS' } } },
-    ] };
+    ], probes: { enabled: true, interval_minutes: 60, last_run_at: now - 20 * min, running: [], queued: [], repos: ['api', 'app'], cooldown_until: {}, can_trigger: true } };
+    // what the board's own checks found (sample): app confirmed, api's last check failed
+    const [app, api] = RL.demo.repos;
+    app.probe = { checked_at: now - 20 * min, ok: true, error: null, last_ok: { at: now - 20 * min, tag: 'v2.4.0', stage: 'promoted' } };
+    app.state = { latest: { tag: 'v2.4.0', stage: 'promoted', source: 'probe', at: now - 20 * min, links: { tag: '#demo-tag-app' } }, envs: {
+      dev: { tag: 'v2.4.0', stage: 'live', source: 'probe', at: now - 20 * min }, staging: { tag: 'v2.4.0', stage: 'pinned', source: 'probe', at: now - 20 * min },
+      prod: { tag: 'v2.3.1', stage: 'live', source: 'probe', at: now - 20 * min, links: { tag: '#demo-tag-app-prod' } } } };
+    api.probe = { checked_at: now - 20 * min, ok: false, error: 'timeout', last_ok: { at: now - 80 * min, tag: 'v1.8.2', stage: 'promoted' } };
+    api.state = { latest: { tag: 'v1.8.2', stage: 'promoted', source: 'probe', at: now - 80 * min }, envs: {
+      dev: { tag: 'v1.8.2', stage: null, source: 'reported', at: now - 26 * hr }, staging: { tag: 'v1.8.2', stage: null, source: 'reported', at: now - 25 * hr },
+      prod: { tag: 'v1.8.2', stage: 'pinned', source: 'probe', at: now - 80 * min } } };
   }
 
   function lessonMatches(l, q) {
@@ -7820,6 +7931,9 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       doneTickets(qs) { return call('/api/done-tickets?' + qs, { headers: { 'X-Board': '1' } }); },
       // The Releases panel (lib/releases.py): current rows, or ?history=1; any board reader, read-only.
       releases(qs) { return call('/api/releases' + (qs ? '?' + qs : ''), { headers: { 'X-Board': '1' } }); },
+      // Ask for a release check now (approvers and release managers; 429 within 5 minutes of the
+      // last check). Only a repo name, never a command: the operator's fleet.yaml decides what runs.
+      releaseProbe(repo) { return post('/api/releases/probe', repo ? { repo } : {}); },
       fastPath() { return null; },
     };
   }
@@ -8314,6 +8428,26 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       "= latest": "= 最新",
       "behind": "落後",
       "Pending: {what}": "待處理：{what}",
+      "tagged": "已打 tag",
+      "promoted": "映像已推送",
+      "pinned": "設定已指向",
+      "live": "已上線",
+      "probe": "已檢查",
+      "reported": "回報",
+      "Confirmed by the board's own check": "看板自己檢查確認過",
+      "Reported by a session; not confirmed by a check": "session 回報的，尚未經檢查確認",
+      "checked": "檢查於",
+      "Check failed: {why}": "檢查失敗：{why}",
+      "last good": "上次成功",
+      "reported {tag}": "回報為 {tag}",
+      "last check: {tag}": "上次檢查：{tag}",
+      "Check now": "立即檢查",
+      "Checked by the board every {n} min": "看板每 {n} 分鐘檢查一次",
+      "last round": "上一輪",
+      "Check queued…": "已排入檢查…",
+      "Checked in the last 5 minutes; again in {n} min": "5 分鐘內檢查過；{n} 分鐘後可再檢查",
+      "Checked.": "已檢查。",
+      "Could not ask for a check: {why}": "無法要求檢查：{why}",
       "Answered by the release manager (1 configured).": "由 release manager 回答（已設定 1 位）。",
       "Answered by release managers ({n} configured).": "由 release manager 回答（已設定 {n} 位）。",
       "No release managers configured: the approver answers production gates (1).": "沒有設定 release manager：Production 關卡由那位 approver 回答（1 位）。",

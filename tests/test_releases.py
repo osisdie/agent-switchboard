@@ -673,7 +673,9 @@ class RouteTests(Base):
         st, out = self.get("/api/releases?limit=2")
         self.assertEqual((st, out["error"]), (400, "bad_request"))
         st, out = self.get("/api/releases")
+        probes = out.pop("probes", None)
         self.assertEqual((st, out), (200, {"environments": ["dev", "staging", "prod"], "production": "prod", "repos": []}))
+        self.assertEqual((probes["enabled"], probes["can_trigger"]), (False, False), "no probes configured (tests/test_release_probe.py)")
         # a plain viewer (local is not an approver) reads the rows, notes included
         board("release", "api", "v1", "--from", "API", "--note", "WEB-1 login fix %s" % FAKE_PAT)
         board("release", "api", "v2", "--from", "API")

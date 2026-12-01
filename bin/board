@@ -160,6 +160,8 @@
 #                                              what a repo released and what runs in each
 #                                              environment (lib/releases.py), for the board's
 #                                              Releases panel; records only, never deploys
+#   board release probe [REPO] [--json]        check release state now with the operator's
+#                                              fleet.yaml releases.probes commands (lib/release_probe.py)
 #   board mirror state                         the board state as an anonymous Artifact viewer may
 #                                              see it (no private card text, no ticket text, no
 #                                              account, no one's email): the only source for the
@@ -562,6 +564,7 @@ sub_usage() {  # sub_usage COMMAND [SUBCOMMAND]
     "advise relay") echo "usage: board advise relay --from BOARD [ID] [--json]   (the operator only; '== ID ASKER [red-line|production-gate]', then the exact [BOARD decision] line; after sending: board mark ID relayed)" ;;
     "advise decided") echo "usage: board advise decided [--json]   (committee decisions of the last 7 days)" ;;
     ticket) python3 "$REPO/lib/tickets/cli.py" --help ;;
+    "release probe"*) python3 "$REPO/lib/release_probe.py" probe --help ;;
     release|"release "*) python3 "$REPO/lib/releases.py" --help ;;
     *) usage ;;
   esac

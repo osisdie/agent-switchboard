@@ -12,6 +12,13 @@ artifact/board.html:
   - links: the tag, commit and env tags link to the server-built code host links (a click opens
     the expected example.com URL), ticket keys in the note link to the tracker, nothing links
     without configuration, and a note with markup stays text;
+  - release probes (demo): stage badges per cell (tagged / promoted / pinned / live), the source
+    label (probe vs reported), a failed check with its code and the last good time, the
+    "Check now" bar and its cooldown after a click; 繁體中文;
+  - a real bin/board-serve with probes in fleet.yaml (a fake script): a plain viewer sees the bar
+    without the button; an approver presses "Check now" (the trigger is queued, the button turns
+    to "Check queued…"), a run of lib/release_probe.py updates the page without a reload (stage
+    badges, "checked"), and the button then waits out its cooldown;
   - a real bin/board-serve: a plain viewer (not an approver or release manager) sees the empty
     state and the fleet.yaml hint when no environments are configured; `board release` from a
     terminal shows up without a reload; configuring releases.environments adds the columns.
@@ -95,6 +102,11 @@ VIEW_JS = """() => {
     overflow: document.scrollingElement.scrollWidth > innerWidth + 1,
     rowOverflow: rows.some((r) => r.scrollWidth > r.clientWidth + 1),
     bg: rows.length ? getComputedStyle(rows[0]).backgroundColor : null,
+    stages: rows.map((r) => [...r.children].map((td) => [...td.querySelectorAll('.rel-stage')].map((e) => e.textContent).join('|'))),
+    srcs: all('#rel-body .rel-src').map((e) => e.textContent),
+    probeErr: all('#rel-body .rel-probe-err').map((e) => e.textContent),
+    bar: vis(q('#rel-probe-bar')), barInfo: q('#rel-probe-info').textContent, barMsg: q('#rel-probe-msg').textContent,
+    check: vis(q('#rel-check')) ? (q('#rel-check').disabled ? 'disabled' : 'enabled') + ':' + q('#rel-check').textContent : null,
   };
 }"""
 
@@ -229,6 +241,16 @@ def main():
             page.wait_for_timeout(400)
             check("demo gate: the link goes to the card", page.evaluate("() => location.hash") == "#dec-d-6-demo")
             check("demo: no overflow", not v["overflow"], v)
+            check("demo probes: stages per cell", v["stages"][0][1] == "promoted" and v["stages"][0][4:] == ["live", "pinned", "live"], v["stages"])
+            check("demo probes: a report without probe evidence has no stage", v["stages"][1][4:] == ["", "", "pinned"], v["stages"][1])
+            check("demo probes: source labels", v["srcs"].count("probe") == 6 and v["srcs"].count("reported") == 4, v["srcs"])
+            check("demo probes: failed check with its code", v["probeErr"] == ["Check failed: timeout"], v["probeErr"])
+            check("demo probes: last good time", "last good" in v["cells"][1][0], v["cells"][1][0])
+            check("demo probes: the bar and Check now", v["bar"] and "every 60 min" in v["barInfo"] and v["check"] == "enabled:Check now", v)
+            page.click("#rel-check")
+            page.wait_for_timeout(300)
+            v = page.evaluate(VIEW_JS)
+            check("demo probes: after a click, a cooldown", v["check"] == "disabled:Check now" and v["barMsg"] == "Checked.", v)
 
             print("demo (phone width):")
             ph = new_page(390)
@@ -251,6 +273,7 @@ def main():
             check("zh-TW: data stays", vz["repos"] == ["app", "api", "worker"] and "infra ticket open" in " ".join(vz["pending"]), vz)
             check("dark: rows differ from light", vz["bg"] and vz["bg"] != light_bg, (vz["bg"], light_bg))
             check("zh-TW dark: no overflow", not vz["overflow"] and not vz["rowOverflow"])
+            check("zh-TW: probe strings", vz["check"] == "enabled:立即檢查" and "已上線" in vz["stages"][0] and vz["probeErr"] == ["檢查失敗：timeout"], vz)
             zh.context.close()
 
             print("claude.ai Artifact:")
@@ -341,6 +364,38 @@ def main():
             check("links: a click opens the tag page", pop.value.url == "https://git.example.com/org/group/api/-/tags/v1.0.0-rc.5", pop.value.url)
             pop.value.close()
             check("links: no overflow", not v["overflow"] and not v["rowOverflow"], v)
+
+            print("local board-serve: release probes")
+            pdir = os.path.join(tmp, "probe-bin")
+            os.makedirs(pdir)
+            probe = os.path.join(pdir, "probe")
+            with open(probe, "w", encoding="utf-8") as fh:
+                fh.write("#!/bin/sh\necho '{\"repo\": \"'$1'\", \"tag\": \"v2.0.0\", \"stage\": \"promoted\", "
+                         "\"envs\": {\"prod\": {\"tag\": \"v1.9.0\", \"stage\": \"live\"}}}'\n")
+            os.chmod(probe, 0o755)
+            probes = "  probes:\n    interval_minutes: 60\n    command: {argv: [%s]}\n" % probe
+            rel = "releases:\n  environments: [dev, prod]\n  production: prod\n  repos: [api]\n"
+            with open(os.path.join(cfg, "fleet.yaml"), "w", encoding="utf-8") as fh:
+                fh.write(FLEET % port + rel + probes)
+            v = wait_for(page, lambda v: v["bar"])
+            check("viewer: the probe bar without the button", v["bar"] and v["check"] is None, v)
+            with open(os.path.join(cfg, "fleet.yaml"), "w", encoding="utf-8") as fh:
+                fh.write((FLEET % port).replace("approvers: [owner@example.com]", "approvers: [local]") + rel + probes)
+            page.reload()
+            v = wait_for(page, lambda v: v["check"] == "enabled:Check now")
+            check("approver: Check now", v["check"] == "enabled:Check now", v)
+            page.click("#rel-check")
+            v = wait_for(page, lambda v: v["barMsg"] == "Check queued…" and v["check"] == "disabled:Check now")
+            check("approver: queued, the button waits", v["barMsg"] == "Check queued…" and v["check"] == "disabled:Check now", v)
+            check("approver: the trigger is queued", os.path.exists(os.path.join(env["BOARD_HOME"], "releases", "probe-trigger.json")))
+            r = subprocess.run([sys.executable, os.path.join(REPO, "lib", "release_probe.py"), "run"], env=env, capture_output=True, text=True, timeout=60)
+            check("run: ok", r.returncode == 0, r.stderr)
+            v = wait_for(page, lambda v: v["stages"] and v["stages"][0][1] == "promoted")
+            check("approver: stages arrive without a reload", v["stages"] and v["stages"][0][1] == "promoted" and v["stages"][0][5] == "live", v["stages"])
+            check("approver: checked time", "checked" in v["cells"][0][0], v["cells"])
+            check("approver: the reported tag stays visible", "reported v1.0.0-rc.5" in v["cells"][0][1] or "v2.0.0" in v["cells"][0][1], v["cells"][0])
+            check("approver: cooldown after a check", v["check"] == "disabled:Check now" and "again in" in v["barMsg"], v)
+            check("probes: no overflow", not v["overflow"] and not v["rowOverflow"], v)
 
             browser.close()
     finally:

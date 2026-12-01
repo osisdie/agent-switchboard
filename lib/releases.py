@@ -55,7 +55,7 @@ MAX_ENVS = 12
 MIGRATIONS_MAX = 999
 PAGE_LIMIT = 50
 PAGE_MAX = 100
-RESERVED = ("env",)                 # `board release env ...`
+RESERVED = ("env", "probe")        # `board release env ...`, `board release probe ...`
 REPO_RE = re.compile(r"[a-z][a-z0-9_.-]{0,63}")
 ENV_RE = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 TAG_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,79}")
@@ -109,7 +109,7 @@ def config(cfg=None):
 
 def check_repo(repo, conf):
     if not isinstance(repo, str) or not REPO_RE.fullmatch(repo) or repo in RESERVED:
-        raise Bad("a repo is lowercase letters, digits and _ . - (at most 64, starting with a letter; not 'env')")
+        raise Bad("a repo is lowercase letters, digits and _ . - (at most 64, starting with a letter; not 'env' or 'probe')")
     if conf["repos"] and repo not in conf["repos"]:
         raise Bad("repo %s is not in fleet.yaml releases.repos" % repo)
 
@@ -771,10 +771,23 @@ def with_links(out, cfg=None):
     return out
 
 
+def with_state_links(out, cfg=None):
+    """GET /api/releases: the tag link of each merged cell (release_probe.merge's row["state"]),
+    from the same fleet.yaml templates, so a tag only the probe saw links too."""
+    lc = links_config(cfg)
+    for row in out.get("repos") or []:
+        st = row.get("state") or {}
+        for c in [st.get("latest")] + list((st.get("envs") or {}).values()):
+            if c and c.get("tag"):
+                c["links"] = {"tag": _row_links(row["repo"], c, lc)["tag"]}
+    return out
+
+
 # ------------------------------------------------------------------ CLI
 USAGE = """usage: board release REPO TAG --from CODE [--commit SHA] [--note TEXT] [--url URL] [--migrations N]
        board release env REPO ENV TAG --from CODE [--note TEXT]
        board release --list [--history [--limit N]] [--json]
+       board release probe [REPO] [--json]
 
   Records what a repo released and what runs in each environment, for the board's Releases panel.
   It only records: it never tags, deploys, approves or calls git, CI or a tracker.
@@ -787,6 +800,8 @@ USAGE = """usage: board release REPO TAG --from CODE [--commit SHA] [--note TEXT
   --list       the current rows (one per repo); --history every record, newest first (default 20,
                at most 100).
   The same report again within 24 h (nothing changed) is a duplicate: nothing is written, exit 0.
+  probe        checks release state now with the operator's fleet.yaml releases.probes commands
+               (board release probe --help); the board also checks every interval_minutes.
 
 Exit codes: 0 ok or duplicate, 1 the log is busy or could not be written, 2 usage, a bad value,
             an unknown session, environment or repo."""
@@ -919,6 +934,13 @@ def main(argv):
     if not args or args[0] in ("-h", "--help", "help") or (args[0] == "env" and args[1:2] in (["-h"], ["--help"])):
         print(USAGE)
         return 0 if args else 2
+    if args[0] == "probe":          # checks release state now (lib/release_probe.py)
+        import release_probe  # noqa: PLC0415 - imports releases itself
+        try:
+            return release_probe.cli(args[1:])
+        except (OSError, Bad) as exc:
+            sys.stderr.write("board release probe: %s\n" % fleet.safe_text(exc if isinstance(exc, Bad) else type(exc).__name__))
+            return 1
     try:
         if args[0] in ("--list", "--history", "--json", "--limit"):
             return _list(args)

@@ -124,6 +124,8 @@ jobs:
         run: python3 tests/test_done_tickets.py -v
       - name: releases tests (board release, retention, GET /api/releases)
         run: python3 tests/test_releases.py -v
+      - name: release probes tests (operator commands, schema, cooldown, POST /api/releases/probe)
+        run: python3 tests/test_release_probe.py -v
       - name: askers tests
         env:
           ASKERS_REQUIRE_CRYPTO: "1"

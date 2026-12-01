@@ -621,7 +621,8 @@ Claude Code 本身也能響終端機鈴聲（`/config` 的通知管道 `terminal
 
 **版本發布**。看板的「版本發布」區塊每個 repo 一列：最新版本（tag、commit、日期、誰回報的、一行摘要
 含工單、migration 數、可選的連結），以及每個環境跑的是哪個 tag、還有什麼待處理。所有能看看板的人都看得到；
-終端機用 `board release --list`。它只記錄 session 回報的內容：這裡不會打 tag、不會部署、也不會核可。
+終端機用 `board release --list`。它記錄 session 回報的內容，以及（有設定探測時）看板自己檢查的結果：
+這裡不會打 tag、不會部署、也不會核可。
 
 - **回報**。發布版本時 `board release api v1.4.0 --from API [--commit SHA] [--note "WEB-12, WEB-14"]
   [--url https://…] [--migrations 2]`；某個 tag 進到環境時 `board release env api prod v1.3.2 --from API
@@ -634,6 +635,21 @@ Claude Code 本身也能響終端機鈴聲（`/config` 的通知管道 `terminal
   不合格的範本會被略過並留一行警告。平台上的路徑和 repo 名稱不同時，用 `{name: api, path: group/api}` 指定。
   沒有範本時，區塊照舊顯示純文字。
 - **「落後」** 只表示該環境的 tag 和 repo 的最新版本不同；不會把 tag 當版本號排序。
+- **探測（可選）：看板自己檢查發布狀態**。有 tag 不代表已發布，所以每一格可以顯示看板有證據的階段：
+  **tagged**（tag 存在）、**promoted**（tag 的 CI 推送了映像）、**pinned**（該環境的部署設定指向它）、
+  **live**（實際在那裡執行）。探測指令由你自己寫，輸出一行 JSON，例如
+  `{"repo": "app", "tag": "v1.2.0", "stage": "promoted", "envs": {"prod": {"tag": "v1.1.0", "stage": "pinned"}}}`，
+  寫在你自己的 `fleet.yaml` 的 `releases.probes`（`command` 會把 repo 名稱加在最後一個參數；`commands.<repo>` 可個別覆寫）。
+  collector 每 `interval_minutes`（預設 60，最少 10）執行一次，也可以隨時要求：核可者和 release manager 在區塊上按
+  **立即檢查**，或執行 `board release probe [repo]`；5 分鐘內檢查過的 repo 不會再檢查。
+  執行方式：argv（不經 shell、絕對路徑）、逾時（`timeout_seconds`，預設 30）會把它啟動的所有程序一起結束、
+  工作目錄在 `$BOARD_HOME` 底下、最小化的環境變數：你真正的 `HOME`（CLI 在 `~/.config` 的登入設定可以照常使用）、
+  `PATH=/usr/local/bin:/usr/bin:/bin`，加上你設定的 `env`，可以覆寫 `PATH`（工具在 `~/.local/bin` 或版本管理工具的 shims 時，
+  寫絕對路徑）。看板自己的東西（token、webhook、`BOARD_*`）一律不傳。輸出嚴格檢查（64 KiB、固定格式、
+  tag 和 commit 的規則和回報相同、備註經過機密防護）；stderr 絕不儲存或顯示。每一格標示 **已檢查** 或 **回報**：
+  探測結果勝過較舊的回報；較新的回報若是別的 tag，在下次檢查前維持「回報」；沒有探測證據的回報永遠沒有階段。
+  檢查失敗會顯示代碼（`timeout`、`exit_1`、`schema:tag`…）並保留上次成功的結果。頁面和 API 都不能選擇指令或參數，
+  只能指定一個已設定的 repo 名稱。
 - **Production 關卡**。表格旁邊顯示看板已知的狀態：還在等待的 production gate（各自連到「決策」裡的卡片）、
   停在這個關卡的任務、誰能回答（release manager，沒有就由核可者，兩者都沒有就沒人能回答，一律不放行），
   以及最近的 production 核可。只能看；gate 由 release manager 在卡片上回答。

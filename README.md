@@ -695,7 +695,8 @@ return what was done while you were away. Every board reader sees it, titles inc
 commit, date, who reported it, a one-line summary with the tickets in it, the migration count, an
 optional link) and, for each environment, which tag runs there and whether something is still
 pending there. Every board reader sees it; `board release --list` prints it in a terminal. It
-only records what sessions report: nothing in it tags, deploys or approves.
+records what sessions report and, when you configure probes, what the board checked itself:
+nothing in it tags, deploys or approves.
 
 - **Reporting.** `board release api v1.4.0 --from API [--commit SHA] [--note "WEB-12, WEB-14"]
   [--url https://…] [--migrations 2]` for a release, and `board release env api prod v1.3.2 --from
@@ -712,6 +713,26 @@ only records what sessions report: nothing in it tags, deploys or approves.
   covers a host path that differs from the name. Without templates the panel shows plain text.
 - **"behind"** only means the environment's tag differs from the repo's latest release; tags are
   never ordered as versions.
+- **Probes (optional): the board checks release state itself.** A tag is not a release, so each
+  cell can show the stage the board has evidence for: **tagged** (the tag exists), **promoted**
+  (its CI promoted the image), **pinned** (the environment's deploy config points at it), **live**
+  (it runs there). You write the probe, a command that prints one JSON line such as
+  `{"repo": "app", "tag": "v1.2.0", "stage": "promoted", "envs": {"prod": {"tag": "v1.1.0", "stage": "pinned"}}}`,
+  and list it in your own `fleet.yaml` under `releases.probes` (`command` gets the repo name as its last
+  argument; `commands.<repo>` overrides it). The collector runs it every `interval_minutes` (default 60,
+  at least 10), and on demand: approvers and release managers press **Check now** on the panel, or run
+  `board release probe [repo]`; a repo checked in the last 5 minutes is not checked again.
+  It runs with argv (no shell, an absolute path), a timeout (`timeout_seconds`, default 30) that kills
+  everything it started, a work directory under `$BOARD_HOME`, and a minimal environment: your real
+  `HOME` (so a CLI's own login config under `~/.config` works), `PATH=/usr/local/bin:/usr/bin:/bin`,
+  and the `env` you configure, which may override `PATH` (for tools under `~/.local/bin` or a version
+  manager's shims, write the absolute directories). Nothing of the board's (no token, webhook or
+  `BOARD_*`) is passed. Output is checked strictly (64 KiB, a fixed schema, tags and commits like
+  reports, the note scrubbed); stderr is never stored or shown. Cells are labeled **probe** or
+  **reported**: a probe result beats an older report, a newer report naming another tag stays
+  "reported" until the next check, and a report with no probe evidence never gets a stage. A failed
+  check shows its code (`timeout`, `exit_1`, `schema:tag`, …) and keeps the last good result. Nothing
+  from the page or the API chooses a command or its arguments: only a configured repo name.
 - **Production gate.** Beside the table, the panel shows what the board already knows: production
   gates still waiting (each links to its card in Decisions), tasks waiting at that gate, who may
   answer (release managers, else approvers, else nobody: it fails closed) and the latest production

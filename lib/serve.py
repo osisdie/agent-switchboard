@@ -84,7 +84,11 @@ listeners (docs/contract.md, "Local adapter API"):
   GET  /api/releases[?history=1&before=&limit=]   the Releases panel: one row per repo and what runs
                                        in each environment, or every record newest first
                                        (lib/releases.py; X-Board: 1, no cross-site Sec-Fetch-Site;
-                                       any board reader; read-only, never deploys or approves)
+                                       any board reader; read-only, never deploys or approves);
+                                       adds what the operator's release probes found
+  POST /api/releases/probe {repo?}     ask for a release check now (lib/release_probe.py): approvers
+                                       and release managers; the collector runs the operator's
+                                       fleet.yaml commands; 5-minute cooldown per repo (429)
   GET  /api/messages?before=&limit=&to=&q=   older message threads, a page at a time (the page's
                                        History view): X-Board: 1 and no cross-site Sec-Fetch-Site
                                        (else 403 csrf), the same viewer filter as /api/state
@@ -140,6 +144,7 @@ import committee  # noqa: E402
 import away  # noqa: E402
 import done_tickets  # noqa: E402
 import releases  # noqa: E402
+import release_probe  # noqa: E402
 import desk  # noqa: E402
 import fleet  # noqa: E402
 import guard  # noqa: E402
@@ -576,6 +581,8 @@ class StateBuilder:
         paths.append(self.p(done_tickets.FILE))       # done tickets (lib/done_tickets.py), append-only
         paths.append(self.p(done_tickets.AWAY_LAST))  # the last away period
         paths.append(self.p(releases.FILE))     # releases (lib/releases.py), append-only
+        paths.append(self.p(release_probe.FILE))     # release probe results (lib/release_probe.py)
+        paths.append(self.p(release_probe.TRIGGER))  # a queued "Check now"
         paths.append(self.p("scheduler.json"))  # rewritten only when the decision changes
         paths.append(self.p("desk", "health.json"))   # the local asker desk's endpoint (lib/desk.py)
         paths.append(os.path.join(fleet.config_dir(), "fleet.yaml"))   # sessions' `about`, approver lists
@@ -760,8 +767,9 @@ class StateBuilder:
                 "owner_away": owner_away,
                 # done tickets: counts and the away windows, never a title (GET /api/done-tickets)
                 "done_tickets": done_tickets.summary(self.home),
-                # releases: counts and the configured environments, never a note (GET /api/releases)
-                "releases": releases.summary(self.home, cfg),
+                # releases: counts and the configured environments, never a note (GET /api/releases);
+                # probes: counts and times only, never a repo, tag or error
+                "releases": dict(releases.summary(self.home, cfg), probes=release_probe.summary(self.home, cfg)),
                 # online / dnd / away; state_for computes it again per viewer (the clock, the dnd record)
                 "availability": availability.view(self.home, cfg),
                 # the local asker desk (lib/desk.py): up|down|disabled; state_for adds the owner's details
@@ -1422,7 +1430,51 @@ class Handler(http.server.BaseHTTPRequestHandler):
         home = self.server.home
         out = releases.history(home, before, limit) if hist else releases.current(home, cfg)
         out = releases.with_links(out, cfg)     # server-built links only: the page never fills a template
+        if not hist:    # what the board's own probes found (lib/release_probe.py), and who may ask for a check
+            per, block = release_probe.view(home, cfg)
+            out = releases.with_state_links(release_probe.merge(out, per, out["environments"]), cfg)
+            out["probes"] = dict(block, can_trigger=bool(block["enabled"]) and self.probe_caller(ident, cfg) is not None)
         return self.send_json(200, self.viewer_mask(guard.scrub_tree(out), ident, via, cfg))
+
+    @staticmethod
+    def probe_caller(ident, cfg):
+        """The configured spelling of an approver or release manager, else None."""
+        return match_id(ident, fleet.id_list(cfg, "approvers") + fleet.id_list(cfg, "release_managers"))
+
+    def releases_probe(self, body, ident, via):
+        """POST /api/releases/probe {repo?}: ask the collector to check release state now (lib/release_probe.py).
+        Approvers and release managers only, checked first and refusals audited. The body may name a
+        repo, and only one with a configured probe: nothing from the request reaches a command, its
+        arguments or its environment. A repo checked in the last 5 minutes -> 429 with Retry-After;
+        one already queued or running -> 202 already_queued."""
+        cfg = fleet.load_fleet()
+        repo = body.get("repo")
+        readers = fleet.id_list(cfg, "approvers") + fleet.id_list(cfg, "release_managers")
+        if not readers:
+            self.audit(ident, via, "release-probe", repo=self._audit_str(repo), result="refused", reason="no approvers configured")
+            raise Refused(403, "no_approvers", "fleet.yaml approvers is empty: nobody may ask for a check")
+        by = match_id(ident, readers)
+        if by is None:
+            self.audit(ident, via, "release-probe", repo=self._audit_str(repo), result="refused", reason="not an approver or release manager")
+            raise Refused(403, "not_approver", "only approvers and release managers ask for a release check")
+        if set(body) - {"repo"} or (repo is not None and not (isinstance(repo, str) and releases.REPO_RE.fullmatch(repo))):
+            raise Refused(400, "bad_request", "expected {} or {repo}")
+        try:
+            out = release_probe.request(self.server.home, repo, by, cfg)
+        except release_probe.Cooling as exc:
+            secs = max(1, (exc.retry_ms + 999) // 1000)
+            self.audit(ident, via, "release-probe", repo=repo, result="refused", reason="cooldown")
+            return self.send_json(429, {"error": "rate_limited", "detail": "checked in the last 5 minutes",
+                                        "retry_after": secs}, {"Retry-After": str(secs)})
+        except releases.Busy as exc:
+            raise Refused(503, "busy", str(exc)) from exc
+        except releases.Bad as exc:
+            code = str(exc) if str(exc) in ("not_configured", "unknown_repo") else "bad_request"
+            raise Refused(409 if code == "not_configured" else 400, code,
+                          "no release probes are configured" if code == "not_configured" else "no probe is configured for that repo")
+        self.audit(ident, via, "release-probe", repo=repo, result=out["status"])
+        self.hub_kick()
+        return self.send_json(202, out)
 
     def pomodoro_day(self):
         """GET /api/pomodoro/day?d=YYYY-MM-DD: one kept day's per-stream breakdown, fetched by the
@@ -1766,6 +1818,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if m:
                 body = self.read_body()
                 return self.ticket_write(m.group(1), m.group(2), body, ident, via)
+            if path == "/api/releases/probe":
+                body = self.read_body()
+                return self.releases_probe(body, ident, via)
             if path == "/api/reminders":
                 body = self.read_body()
                 return self.reminder_add(body, ident, via)
