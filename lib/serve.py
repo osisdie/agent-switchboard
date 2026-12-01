@@ -728,8 +728,15 @@ class StateBuilder:
         # guardrails"): whatever reached $BOARD_HOME, no secret value leaves through the page.
         owner_away = away.away_record(self.home)
         if owner_away:
-            # a record without `since` is still away: then the period began when this board first saw it
-            self.away_since = owner_away.get("since") or self.away_since or now_ms()
+            # a record without `since` is still away: then the period began when the file was last
+            # written (whole seconds, as `board away off` takes it)
+            since = owner_away.get("since")
+            if not since:
+                try:
+                    since = int(os.lstat(self.p("owner-away")).st_mtime) * 1000
+                except OSError:
+                    since = self.away_since or now_ms()
+            self.away_since = since
         elif self.away_since:
             # the owner-away file went away without `board away off` (removed by hand): that
             # period ended now, unless away off already recorded it. A failed write is logged and

@@ -96,8 +96,8 @@ def url_problem(u):
     m = URL_RE.fullmatch(u)
     if not m:
         return "--url must be an https URL"
-    if "@" in m.group(1):
-        return "--url must not carry a user or password"
+    if "@" in m.group(1) or "%" in m.group(1):
+        return "--url must not carry a user or password (no @ or % before the path)"
     if len(u.encode("utf-8")) > URL_MAX:
         return "--url is longer than %d bytes" % URL_MAX
     return None

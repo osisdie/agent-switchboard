@@ -1328,7 +1328,7 @@ $BOARD_HOME/away-last.json       # {since, until}: the last away period that end
 - **`board ticket done`.** REF is `KEY` or `tracker:KEY` with the tickets `KEY` pattern (a tracker
   need not be configured: nothing is sent anywhere); `--from` a session of this board (a code in
   `fleet.yaml` or the snapshot, as for a take; else `unknown_session`, exit 2), with no pane check,
-  like `board ask --from`; `--url` https, without a user or password (no `@` before the path), at
+  like `board ask --from`; `--url` https, without a user or password (no `@` or `%` before the path), at
   most 500 bytes, no spaces or quotes. Bad values exit 2 and write nothing. Exit 0 prints `done <REF> recorded
   (<id>)`, or `<REF> already recorded as done (...); nothing written`. `board ticket done --list
   [--limit N] [--json]` prints the newest N (default 20, at most 100).
@@ -1347,11 +1347,10 @@ $BOARD_HOME/away-last.json       # {since, until}: the last away period that end
   `events.jsonl`.
 - **Away windows.** `board away off` writes `away-last.json` with the record's `since` and now;
   board-serve writes it too when it notices the owner-away file gone without `away off` (removed by
-  hand; a record without `since` then starts when board-serve first saw it; a failed write is
-  logged and not retried). The state's `done_tickets.badge` counts records in the current away
+  hand; a failed write is logged and not retried). The state's `done_tickets.badge` counts records in the current away
   period, or in the last one for 24 h after it ended (`badge_window`). An owner-away record without
-  `since` opens no current window (`away.current: null`); `board away off` then uses the file's
-  mtime as `since`.
+  `since` opens no current window (`away.current: null`); when it ends, `board away off` and
+  board-serve both use the file's mtime (whole seconds) as `since`.
 - **Reads.** The whole file is read (retention bounds it); readers reuse it while its inode, size
   and mtime are unchanged.
 - **Who sees it** (owner decision): every identity that may read the board, titles included (they

@@ -141,7 +141,8 @@ class LogTests(Base):
         rec, _ = dt.record(HOME, "WEB-1", "t", "reported", url=TOKEN_URL)
         self.assertTrue(rec["url"].startswith("https://ex.com/x?token="), rec["url"])
         self.assertNotIn(TOKEN_VAL, json.dumps(rows()), "a secret query parameter is redacted")
-        for i, u in enumerate(("https://user:pw@ex.com/x", "https://bob@ex.com/x", "https://ex.com/" + "a" * 500,
+        for i, u in enumerate(("https://user:pw@ex.com/x", "https://bob@ex.com/x", "https://bob%40ex.com/x",
+                               "https://ex.com%2F@evil.example/x", "https://ex.com/" + "a" * 500,
                                "http://ex.com/x", "https://ex.com/x y", "javascript:alert(1)")):
             self.assertIsNotNone(dt.url_problem(u), u)
             rec, _ = dt.record(HOME, "URL-%d" % i, "t", "reported", url=u)
@@ -206,12 +207,14 @@ class LogTests(Base):
         sb = serve.StateBuilder(HOME)
         sb.build(fleet.load_fleet())
         since = sb.away_since
-        self.assertTrue(since, "seen away, with no since: from when the board saw it")
+        self.assertEqual(since, int(os.lstat(os.path.join(HOME, "owner-away")).st_mtime) * 1000,
+                         "no since: the file's mtime, as board away off takes it")
         os.remove(os.path.join(HOME, "owner-away"))
         sb.build(fleet.load_fleet())
         self.assertEqual(dt.away_windows(HOME)["last"]["since"], since, "its removal is recorded")
         self.assertIsNone(sb.away_since)
 
+    @unittest.skipIf(os.geteuid() == 0, "root writes into a 0500 directory")
     def test_away_last_write_failure(self):
         import serve
         import fleet
