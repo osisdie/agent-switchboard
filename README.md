@@ -706,8 +706,8 @@ only records what sessions report: nothing in it tags, deploys or approves.
   Without environments the panel says so and `board release env` is refused.
 - **Links (optional).** With `releases.links` templates in `fleet.yaml`, the tag, the commit and
   each environment's tag link to your code host, and ticket keys in a note link to your tracker
-  (a `tickets.trackers` entry's `key_pattern` and `link` are reused; else `releases.ticket_pattern`
-  with `links.ticket`). The server fills the templates (https only, each value encoded per path
+  (a `tickets.trackers` entry is reused when its `key_pattern` is a simple `PREFIX-[0-9]+`; else
+  `releases.ticket_prefixes: [ABC, OPS]` with `links.ticket`). The server fills the templates (https only, each value encoded per path
   segment); a bad template is dropped with a warning. A repo entry `{name: api, path: group/api}`
   covers a host path that differs from the name. Without templates the panel shows plain text.
 - **"behind"** only means the environment's tag differs from the repo's latest release; tags are

@@ -119,7 +119,7 @@ FLEET = ("approvers: [owner@example.com]\nrelease_managers: [rm@example.com]\nse
 
 
 LINKED = ("releases:\n  environments: [dev, prod]\n  production: prod\n  repos: [{name: api, path: group/api}]\n"
-          "  ticket_pattern: '^ABC-[0-9]+$'\n  links:\n"
+          "  ticket_prefixes: [ABC]\n  links:\n"
           "    tag: 'https://git.example.com/org/{path}/-/tags/{tag}'\n"
           "    commit: 'https://git.example.com/org/{repo}/-/commit/{commit}'\n"
           "    ticket: 'https://tracker.example.com/browse/{key}'\n"

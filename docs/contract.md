@@ -157,10 +157,12 @@ Map hook events to states like this:
   `/api/v1`.
 - **`releases`** (board-serve's `/api/state` and SSE; see "Releases"): `{latest_at, total, repos
   (how many rows are shown), environments, production, allowlist_sig, links_sig, pending}`; `allowlist_sig` is the first 12 hex
-  characters of the sha256 of the comma-joined `releases.repos` names (`null` without an
+  characters of an HMAC-SHA256 of the comma-joined `releases.repos` names (`null` without an
   allowlist), never the names: the summary also reaches the anonymous Artifact mirror. `links_sig`
-  is the first 12 hex characters of a sha256 of the validated link configuration (see "Releases:
-  links"; `null` without any), never a template, host, path or name. A change to
+  is the same keyed hash of the validated link configuration (see "Releases: links"; `null`
+  without any), never a template, host, path or name. The HMAC key is a random salt made once in
+  `$BOARD_HOME/releases/sig.key` (0600, never followed as a symlink; unusable → a per-process
+  random salt), so a guessed configuration cannot be checked against a signature. A change to
   the configuration alone changes the summary, so the page fetches again. No notes, tags or links: the rows are `GET /api/releases`.
   Not on `/api/v1`.
 - **`resources`** is only the digest of `resources.json`: it changes when a level changes, never
@@ -1454,8 +1456,8 @@ releases:
   links:
     tag: "https://git.example.com/org/{path}/-/tags/{tag}"        # {repo} {path} {tag}
     commit: "https://git.example.com/org/{path}/-/commit/{commit}" # {repo} {path} {commit}
-    ticket: "https://tracker.example.com/browse/{key}"            # {key}, with ticket_pattern
-  ticket_pattern: '^ABC-[0-9]{1,6}$'
+    ticket: "https://tracker.example.com/browse/{key}"            # {key}, with ticket_prefixes
+  ticket_prefixes: [ABC, OPS]     # keys ABC-1 … OPS-123456789
 ```
 
 - **Templates** are checked when the config is read, and a bad one is dropped with one stderr
@@ -1463,7 +1465,9 @@ releases:
   template must be `https://`, with a plain `host[:port]` (no user, no `@` or `%` before the path,
   no placeholder in the host), only the placeholders listed for it (`tag` needs `{tag}`,
   `commit` `{commit}`, `ticket` `{key}`) and no other brace, at most 500 bytes, and a filled
-  sample must pass the done-tickets `url_problem`. `{repo}` is the repo name; `{path}` is the
+  sample must pass the done-tickets `url_problem` and come out of the secret guard unchanged (else
+  "the secret guard would redact it"). A warning names an unknown placeholder or link only when it
+  is a plain `[a-z_]{1,16}` word ("an unknown placeholder" otherwise). `{repo}` is the repo name; `{path}` is the
   repo's `path` (segments of letters, digits and `_ . ~ -`, at most 10, no `.` or `..`; a bad one
   is dropped and the name used), else the name. A repo's own `links` replace the global one of the
   same kind.
@@ -1472,14 +1476,22 @@ releases:
   `/` and encodes each segment. A filled link that `url_problem` refuses (over 500 bytes, …) is
   `null`; a kept one goes through the secret guard, like a reported url.
 - **Ticket keys.** The note is split into tokens (runs of letters, digits and `. _ # -`; a
-  trailing `. _ # -` is dropped when that matches). A token is a key when a ticket tracker's
-  `key_pattern` (`tickets.trackers`, see "Tickets") fullmatches it: its `get.link` is used, when it
-  passes the template rules with `{key}` (or `{id}` for a tracker without `resolve`, then the
-  key). A key two trackers match with different links is ambiguous and not linked. Otherwise
-  `releases.ticket_pattern` with `releases.links.ticket` (both needed): the pattern is anchored
-  (`^…$`), at most 200 characters, compiles, and has no quantified group (`(…)+`, `(…){n,}`). Each
-  key once, in order, at most 20 per note. Reading tracker config never loads a token or calls a
-  tracker.
+  trailing `. _ # -` is dropped when that matches); a token over 32 characters is never matched.
+  No operator regex ever runs on a note: the board matches only patterns it builds itself.
+  - **Trackers first.** Release-note linking reads `tickets.trackers` specs directly (no provider,
+    token or request). A tracker is reused only when its `key_pattern` has the simple shape
+    `[^]PREFIX-DIGITS[$]` or `[^](PREFIX|…)-DIGITS[$]` (also `(?:…)`), PREFIX `[A-Z][A-Z0-9_]{0,15}`,
+    DIGITS `[0-9]` or `\d` with `+`, `*` or `{m[,n]}` (n ≤ 16); the board then matches
+    `^(?:PREFIX|…)-[0-9]{m,n}$` (`+`/`*` → `{1,16}`). Any other shape is skipped with one warning
+    that names no pattern. Its `get.link` must pass the template rules with `{key}` (or `{id}`,
+    then the key); a tracker with `resolve` whose link needs `{id}` is skipped ("not reused for
+    release notes (needs resolve)"). The ambiguity rule here only treats **different links** as
+    ambiguous: a key two reused trackers match with different links is not linked (two trackers
+    with the same link are not ambiguous here, unlike the tickets routing).
+  - **Else `releases.ticket_prefixes`** with `releases.links.ticket` (both needed): each prefix
+    `[A-Z][A-Z0-9_]{0,15}`, at most 50; the board builds `^(?:P1|P2)-[0-9]{1,9}$` (escaped). There
+    is no free-form pattern.
+  - Each key once, in order, at most 20 per note.
 - **Where they go.** Only `GET /api/releases` carries links (`links`, `ticket_links`, see the route
   table), built after the notes were cleaned and scrubbed with the rest of the answer. The page never
   fills a template: the tag, the short commit and the environment tags become links

@@ -629,8 +629,8 @@ Claude Code 本身也能響終端機鈴聲（`/config` 的通知管道 `terminal
 - **環境來自 `fleet.yaml`**，依欄位順序：`releases: {environments: [dev, staging, prod], production: prod}`。
   可選的 `repos: [app, api]` 限制哪些 repo 可以回報、顯示哪些列。沒有設定環境時，區塊會提示，`board release env` 也會被拒絕。
 - **連結（可選）**。在 `fleet.yaml` 設定 `releases.links` 範本後，tag、commit 和各環境的 tag 會連到你的
-  程式碼平台，備註裡的工單編號會連到工單系統（會沿用 `tickets.trackers` 的 `key_pattern` 和 `link`；沒有的話用
-  `releases.ticket_pattern` 加 `links.ticket`）。範本由伺服器填入（只接受 https，每個值依路徑段編碼）；
+  程式碼平台，備註裡的工單編號會連到工單系統（`tickets.trackers` 的 `key_pattern` 是簡單的 `PREFIX-[0-9]+` 時沿用它的 `link`；
+  否則用 `releases.ticket_prefixes: [ABC, OPS]` 加 `links.ticket`）。範本由伺服器填入（只接受 https，每個值依路徑段編碼）；
   不合格的範本會被略過並留一行警告。平台上的路徑和 repo 名稱不同時，用 `{name: api, path: group/api}` 指定。
   沒有範本時，區塊照舊顯示純文字。
 - **「落後」** 只表示該環境的 tag 和 repo 的最新版本不同；不會把 tag 當版本號排序。
