@@ -11,6 +11,7 @@ touched.
 """
 import contextlib
 import fcntl
+import hashlib
 import io
 import json
 import os
@@ -206,8 +207,9 @@ class LogTests(Base):
         self.assertEqual(cur["repos"][1]["envs"], {"prod": {"id": cur["repos"][1]["envs"]["prod"]["id"], "at": T0 + 1,
                                                             "tag": "v1", "note": "infra ticket open", "by": "API"}})
         s = rl.summary(HOME)
-        self.assertEqual((s["total"], s["repos"], s["pending"], s["latest_at"], s["allowlist"]),
-                         (2, 2, 1, T0 + 1, ["app", "api"]), "repos: the rows shown (the allowlist)")
+        self.assertEqual((s["total"], s["repos"], s["pending"], s["latest_at"], s["allowlist_sig"]),
+                         (2, 2, 1, T0 + 1, hashlib.sha256(b"app,api").hexdigest()[:12]), "repos: the rows shown (the allowlist)")
+        self.assertNotIn("allowlist", s)
         self.assertNotIn("infra", json.dumps(s), "the summary carries no note")
         # an environment removed from the config leaves the view (its records stay)
         write_fleet("releases:\n  environments: [dev]\n")
@@ -226,7 +228,9 @@ class LogTests(Base):
         self.assertEqual([r["repo"] for r in cur["repos"]], ["app", "api"], "only allowlisted rows, in order")
         self.assertIsNone(cur["repos"][0]["latest"])
         s1 = rl.summary(HOME)
-        self.assertEqual((s1["repos"], s1["pending"], s1["allowlist"]), (2, 0, ["app", "api"]), "the hidden row's pending is not counted")
+        self.assertEqual((s1["repos"], s1["pending"], s1["allowlist_sig"]), (2, 0, rl.allowlist_sig(["app", "api"])),
+                         "the hidden row's pending is not counted")
+        self.assertIsNone(s0["allowlist_sig"], "no allowlist: null")
         self.assertNotEqual(s0, s1, "a change to the allowlist alone changes the summary (the page fetches again)")
         self.assertEqual({r["repo"] for r in rows()}, {"old", "api"}, "the hidden repo's records stay on disk")
         with self.assertRaisesRegex(rl.Bad, "releases.repos"):
@@ -272,6 +276,17 @@ class LogTests(Base):
         rc, _, err = board("release", "busybox", "v1", "--from", "API")
         self.assertEqual(rc, 2, err)
         self.assertIn("busybox", err)
+
+    def test_no_repo_names_in_summary_or_mirror(self):
+        write_fleet(RELEASES + "  repos: [zeta-svc, omega-web]\n")
+        rl.record_release(HOME, "zeta-svc", "v1.0.0", "API", note="n", now=T0)
+        rl.record_env(HOME, "zeta-svc", "prod", "v1.0.0", "API", note="infra ticket open", now=T0 + 1)
+        import mirror  # noqa: PLC0415 - the anonymous Artifact viewer's state
+        for name, doc in (("summary", rl.summary(HOME)), ("mirror", mirror.state(HOME))):
+            text = json.dumps(doc)
+            for repo in ("zeta-svc", "omega-web"):
+                self.assertNotIn(repo, text, "%s carries repo name %s" % (name, repo))
+        self.assertEqual(mirror.state(HOME)["releases"]["allowlist_sig"], rl.allowlist_sig(["zeta-svc", "omega-web"]))
 
     def test_history_and_query(self):
         for i in range(5):

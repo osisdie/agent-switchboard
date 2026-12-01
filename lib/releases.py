@@ -27,6 +27,7 @@ CLI (bin/board):
 """
 import contextlib
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -381,9 +382,10 @@ def query(qs):
 
 def summary(home, cfg=None):
     """For the page state (no notes, tags or links): the newest record's time, how many there
-    are, the configuration (environments, production, the repo allowlist: a change to any of them
-    makes the page fetch again), how many repos are shown and how many of their repo+environment
-    pairs have something pending."""
+    are, the configuration (environments, production, and allowlist_sig: a short hash of the repo
+    allowlist, never its names, as the summary also reaches the anonymous Artifact mirror; a change
+    to any of them makes the page fetch again), how many repos are shown and how many of their
+    repo+environment pairs have something pending."""
     conf = config(cfg)
     rows = cached(home)
     newest = _newest(rows)
@@ -392,7 +394,12 @@ def summary(home, cfg=None):
                   if k[0] == "env" and k[1] in shown and k[2] in conf["environments"] and r.get("note"))
     return {"latest_at": _int(rows[-1].get("at")) if rows else None, "total": len(rows),
             "repos": len(shown), "environments": conf["environments"], "production": conf["production"],
-            "allowlist": conf["repos"], "pending": pending}
+            "allowlist_sig": allowlist_sig(conf["repos"]), "pending": pending}
+
+
+def allowlist_sig(repos):
+    """sha256 of the comma-joined allowlist, first 12 hex characters; None without one."""
+    return hashlib.sha256(",".join(repos).encode("utf-8")).hexdigest()[:12] if repos else None
 
 
 # ------------------------------------------------------------------ CLI

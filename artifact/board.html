@@ -4979,7 +4979,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     const badge = $('#nav-rel'); badge.textContent = String(waiting); badge.hidden = !waiting;
     const usable = relUsable();
     if (usable && !S.demo) {
-      const sum = S.relSum || {}, sig = JSON.stringify([sum.latest_at || null, sum.total || 0, sum.environments || null, sum.production || null, sum.allowlist || null]);
+      const sum = S.relSum || {}, sig = JSON.stringify([sum.latest_at || null, sum.total || 0, sum.environments || null, sum.production || null, sum.allowlist_sig || null]);
       if (sig !== RL.seen && !RL.loading) { RL.seen = sig; relFetch(); }
     }
     const note = $('#rel-note');

@@ -156,8 +156,10 @@ Map hook events to states like this:
   "current"|"last"|null, badge}`. No titles: the list itself is `GET /api/done-tickets`. Not on
   `/api/v1`.
 - **`releases`** (board-serve's `/api/state` and SSE; see "Releases"): `{latest_at, total, repos
-  (how many rows are shown), environments, production, allowlist (`releases.repos`), pending}`: a
-  change to the configuration alone changes it, so the page fetches again. No notes, tags or links: the rows are `GET /api/releases`.
+  (how many rows are shown), environments, production, allowlist_sig, pending}`; `allowlist_sig` is the first 12 hex
+  characters of the sha256 of the comma-joined `releases.repos` names (`null` without an
+  allowlist), never the names: the summary also reaches the anonymous Artifact mirror. A change to
+  the configuration alone changes the summary, so the page fetches again. No notes, tags or links: the rows are `GET /api/releases`.
   Not on `/api/v1`.
 - **`resources`** is only the digest of `resources.json`: it changes when a level changes, never
   for raw numbers, so a Monitor on `snapshot.json` does not wake every sample. `null` when
@@ -1413,7 +1415,9 @@ $BOARD_HOME/releases/releases.jsonl   # one record per line, 0600, written under
   the newest record of every row (each repo, each repo+environment) is always kept; with a
   `releases.repos` allowlist only for allowlisted repos, so hidden repos age out. Without an
   allowlist the log holds at most 100 distinct repos and a new repo beyond that is refused; with
-  one the cap does not apply (the allowlist itself holds at most 100).
+  one the cap does not apply (the allowlist itself holds at most 100). When the allowlist is
+  removed, the surviving records of hidden repos come back (possibly as partial rows), and the
+  100-repo cap counts every repo on disk again.
 - **Audit.** `{type: "release", action: "reported"|"env", repo, tag, env?, by, id}` in
   `events.jsonl`: no note, no url.
 - **Who sees it:** every identity that may read the board, like done tickets: `GET /api/releases`
