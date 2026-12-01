@@ -628,6 +628,11 @@ Claude Code 本身也能響終端機鈴聲（`/config` 的通知管道 `terminal
   [--note "infra ticket open"]`（沒有 `--note` 表示沒有待處理的事）。worker protocol 兩者都要求。
 - **環境來自 `fleet.yaml`**，依欄位順序：`releases: {environments: [dev, staging, prod], production: prod}`。
   可選的 `repos: [app, api]` 限制哪些 repo 可以回報、顯示哪些列。沒有設定環境時，區塊會提示，`board release env` 也會被拒絕。
+- **連結（可選）**。在 `fleet.yaml` 設定 `releases.links` 範本後，tag、commit 和各環境的 tag 會連到你的
+  程式碼平台，備註裡的工單編號會連到工單系統（會沿用 `tickets.trackers` 的 `key_pattern` 和 `link`；沒有的話用
+  `releases.ticket_pattern` 加 `links.ticket`）。範本由伺服器填入（只接受 https，每個值依路徑段編碼）；
+  不合格的範本會被略過並留一行警告。平台上的路徑和 repo 名稱不同時，用 `{name: api, path: group/api}` 指定。
+  沒有範本時，區塊照舊顯示純文字。
 - **「落後」** 只表示該環境的 tag 和 repo 的最新版本不同；不會把 tag 當版本號排序。
 - **Production 關卡**。表格旁邊顯示看板已知的狀態：還在等待的 production gate（各自連到「決策」裡的卡片）、
   停在這個關卡的任務、誰能回答（release manager，沒有就由核可者，兩者都沒有就沒人能回答，一律不放行），

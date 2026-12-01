@@ -135,9 +135,9 @@ class LogTests(Base):
 
     def test_config(self):
         write_fleet("releases:\n  environments: [dev, Prod, dev, prod, 'a b', env]\n  production: qa\n  repos: [app, X]\n")
-        self.assertEqual(rl.config(), {"environments": ["dev", "prod"], "repos": ["app"], "production": None})
+        self.assertEqual(rl.config(), {"environments": ["dev", "prod"], "repos": ["app"], "production": None, "repo_extra": {}})
         write_fleet("releases: [oops]\n")
-        self.assertEqual(rl.config(), {"environments": [], "repos": [], "production": None})
+        self.assertEqual(rl.config(), {"environments": [], "repos": [], "production": None, "repo_extra": {}})
 
     def test_dedupe(self):
         a, dup = rl.record_release(HOME, "api", "v1", "API", note="n", now=T0)
@@ -305,6 +305,149 @@ class LogTests(Base):
                 rl.query(bad)
 
 
+LINKS = ('  links:\n'
+         '    tag: "https://git.example.com/org/{path}/-/tags/{tag}"\n'
+         '    commit: "https://git.example.com/org/{repo}/-/commit/{commit}"\n')
+TRACKER = ('tickets:\n  trackers:\n    - name: tracker\n      type: http-json\n      base_url: https://tracker.example.com\n'
+           '      key_pattern: "^(WEB|API)-[0-9]+$"\n      get: {path: "/issue/{key}", link: "https://tracker.example.com/browse/{key}"}\n')
+
+
+class LinkTests(Base):
+    def setUp(self):
+        super().setUp()
+        rl._WARNED.clear()
+
+    def warnings(self, fn):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            out = fn()
+        return out, [ln for ln in err.getvalue().splitlines() if ln]
+
+    def test_template_validation(self):
+        ok = {"repo", "path", "tag"}
+        self.assertIsNone(rl.template_problem("https://git.example.com:8443/org/{path}/-/tags/{tag}", ok, "tag"))
+        for bad, why in (("http://git.example.com/{tag}", "not https"),
+                         ("https://user:pw@git.example.com/{tag}", "user"),
+                         ("https://user@git.example.com/{tag}", "user"),
+                         ("https://git%2eexample.com/{tag}", "user, @ or %"),
+                         ("https://{repo}.example.com/{tag}", "host"),
+                         ("https://git.example.com/{tag}/{secret}", "unknown placeholder"),
+                         ("https://git.example.com/{Tag}", "unknown placeholder"),
+                         ("https://git.example.com/{tag}}", "stray brace"),
+                         ("https://git.example.com/tags", "no {tag}"),
+                         ("https://git.example.com/{tag} x", "filled link"),
+                         ("https://git.example.com/" + "a" * 500 + "{tag}", "longer"),
+                         (["https://git.example.com/{tag}"], "not a string")):
+            self.assertIn(why, rl.template_problem(bad, ok, "tag") or "", bad)
+
+    def test_bad_templates_are_dropped_with_one_warning(self):
+        write_fleet(RELEASES + '  links:\n    tag: "http://git.example.com/{tag}"\n    commit: "https://git.example.com/{commit}"\n'
+                    '    nope: "https://git.example.com/{tag}"\n')
+        lc, warns = self.warnings(rl.links_config)
+        self.assertEqual(lc["links"], {"commit": "https://git.example.com/{commit}"}, "the good one stays")
+        self.assertEqual(len(warns), 2, warns)
+        self.assertTrue(any("releases.links.tag" in w and "not https" in w for w in warns), warns)
+        self.assertFalse(any("git.example.com" in w for w in warns), "a warning never repeats the template")
+        _, again = self.warnings(rl.links_config)
+        self.assertEqual(again, [], "once per process")
+        # never a crash: nonsense shapes
+        for junk in ("  links: [1, 2]\n", "  links: {tag: 7}\n", "  repos: [{name: app, path: [x]}, {path: y}]\n",
+                     '  ticket_pattern: "("\n  links: {ticket: "https://t.example.com/{key}"}\n'):
+            write_fleet(RELEASES + junk)
+            self.warnings(lambda: rl.with_links(rl.current(HOME)))
+
+    def test_encoding(self):
+        t = "https://git.example.com/org/{path}/-/tags/{tag}"
+        self.assertEqual(rl.fill(t, {"path": "group/sub/app", "tag": "v1.0.0-rc.5"}),
+                         "https://git.example.com/org/group/sub/app/-/tags/v1.0.0-rc.5", "readable")
+        self.assertEqual(rl.fill(t, {"path": "app", "tag": "a/b?c#d e%"}),
+                         "https://git.example.com/org/app/-/tags/a%2Fb%3Fc%23d%20e%25", "/ ? # space % encoded")
+        self.assertEqual(rl.fill(t, {"path": "a b/c?d", "tag": "x"}), "https://git.example.com/org/a%20b/c%3Fd/-/tags/x",
+                         "{path}: each segment encoded, the / kept")
+        self.assertEqual(rl.fill(t, {"path": "app", "tag": "v1+build"}), "https://git.example.com/org/app/-/tags/v1%2Bbuild")
+        self.assertIsNone(rl.make_link("https://git.example.com/{tag}", {"tag": "x" * 600}), "over 500 bytes: no link")
+        self.assertIsNone(rl.make_link("https://git.example.com/{commit}", {"commit": None}), "no value: no link")
+
+    def test_rows_get_links_and_repo_paths(self):
+        write_fleet(RELEASES + LINKS + '  repos:\n    - api\n    - {name: app, path: "group/sub/app"}\n'
+                    '    - {name: web, path: "../up", links: {commit: "https://code.example.com/{path}/c/{commit}"}}\n')
+        rl.record_release(HOME, "app", "v1.0.0-rc.5", "API", commit="ABCDEF1234", note="n", now=T0)
+        rl.record_release(HOME, "api", "v2", "API", now=T0 + 1)
+        rl.record_release(HOME, "web", "v3", "WEB", commit="abcdef1", now=T0 + 2)
+        rl.record_env(HOME, "app", "prod", "v1.0.0-rc.4", "API", now=T0 + 3)
+        self.assertEqual(rl.config()["repos"], ["api", "app", "web"], "the mapping form is part of the allowlist")
+        cur, warns = self.warnings(lambda: rl.with_links(rl.current(HOME)))
+        self.assertTrue(any("releases.repos[web].path" in w for w in warns), warns)
+        by = {r["repo"]: r for r in cur["repos"]}
+        self.assertEqual(by["app"]["latest"]["links"],
+                         {"tag": "https://git.example.com/org/group/sub/app/-/tags/v1.0.0-rc.5",
+                          "commit": "https://git.example.com/org/app/-/commit/abcdef1234"}, "{path} override; {repo} stays the name")
+        self.assertEqual(by["app"]["envs"]["prod"]["links"], {"tag": "https://git.example.com/org/group/sub/app/-/tags/v1.0.0-rc.4"})
+        self.assertEqual(by["api"]["latest"]["links"], {"tag": "https://git.example.com/org/api/-/tags/v2", "commit": None},
+                         "no override: the repo name; no commit: no commit link")
+        self.assertEqual(by["web"]["latest"]["links"],
+                         {"tag": "https://git.example.com/org/web/-/tags/v3", "commit": "https://code.example.com/web/c/abcdef1"},
+                         "a per-repo template wins; a bad path falls back to the name")
+        self.assertEqual(by["app"]["latest"]["ticket_links"], [])
+        # history items too
+        items = rl.with_links(rl.history(HOME))["items"]
+        self.assertEqual(items[0]["links"], {"tag": "https://git.example.com/org/group/sub/app/-/tags/v1.0.0-rc.4"})
+        self.assertEqual(items[-1]["links"]["tag"], "https://git.example.com/org/group/sub/app/-/tags/v1.0.0-rc.5")
+        # no link config: plain rows with null links
+        write_fleet(RELEASES)
+        cur = rl.with_links(rl.current(HOME))
+        self.assertTrue(all(r["latest"]["links"] == {"tag": None, "commit": None} for r in cur["repos"] if r["latest"]))
+
+    def test_ticket_links_tracker_and_fallback(self):
+        fallback = '  ticket_pattern: "^ABC-[0-9]{1,6}$"\n  links: {ticket: "https://issues.example.com/browse/{key}"}\n'
+        write_fleet(RELEASES + fallback + TRACKER)
+        rl.record_release(HOME, "app", "v1", "API", note="ABC-123, WEB-12. (API-3) XABC-1 ABC-123 ABC-1234567 DEF-9", now=T0)
+        rl.record_env(HOME, "app", "prod", "v0", "API", note="infra ABC-7 open", now=T0 + 1)
+        row = rl.with_links(rl.current(HOME))["repos"][0]
+        self.assertEqual(row["latest"]["ticket_links"], [
+            {"key": "ABC-123", "url": "https://issues.example.com/browse/ABC-123"},
+            {"key": "WEB-12", "url": "https://tracker.example.com/browse/WEB-12"},
+            {"key": "API-3", "url": "https://tracker.example.com/browse/API-3"}],
+            "tracker keys use the tracker link; others the fallback; each key once; token boundaries hold")
+        self.assertEqual(row["envs"]["prod"]["ticket_links"], [{"key": "ABC-7", "url": "https://issues.example.com/browse/ABC-7"}])
+        # without the fallback only tracker keys link
+        write_fleet(RELEASES + TRACKER)
+        row = rl.with_links(rl.current(HOME))["repos"][0]
+        self.assertEqual([x["key"] for x in row["latest"]["ticket_links"]], ["WEB-12", "API-3"])
+        # a tracker whose link needs a resolved {id}, or is http, is not reused; two trackers -> ambiguous
+        write_fleet(RELEASES + TRACKER + '    - name: other\n      type: http-json\n      key_pattern: "^WEB-[0-9]+$"\n'
+                    '      get: {link: "https://other.example.com/i/{key}"}\n'
+                    '    - name: third\n      type: http-json\n      key_pattern: "^DEF-[0-9]+$"\n      resolve: {path: "/s"}\n'
+                    '      get: {link: "https://third.example.com/i/{id}"}\n')
+        row, warns = self.warnings(lambda: rl.with_links(rl.current(HOME))["repos"][0])
+        self.assertEqual([x["key"] for x in row["latest"]["ticket_links"]], ["API-3"], "WEB-12 is ambiguous, DEF-9 needs an id")
+        self.assertTrue(any("trackers[2]" in w for w in warns), warns)
+        # the fallback pattern must be anchored, bounded and compile
+        for pat in ("ABC-[0-9]+", "^(ABC-[0-9])+$", "^[A-Z]+(-[0-9]+)*$", "^" + "A" * 300 + "$", "^(ABC$"):
+            self.assertIsNotNone(rl.pattern_problem(pat), pat)
+        write_fleet(RELEASES + '  ticket_pattern: "ABC-[0-9]+"\n  links: {ticket: "https://issues.example.com/browse/{key}"}\n')
+        row, warns = self.warnings(lambda: rl.with_links(rl.current(HOME))["repos"][0])
+        self.assertEqual(row["latest"]["ticket_links"], [])
+        self.assertTrue(any("ticket_pattern" in w and "anchored" in w for w in warns), warns)
+
+    def test_no_urls_or_names_in_summary_or_mirror(self):
+        write_fleet(RELEASES + LINKS + '    ticket: "https://issues.example.com/browse/{key}"\n  ticket_pattern: "^ABC-[0-9]+$"\n'
+                    '  repos: [{name: zeta-svc, path: "hidden-group/zeta"}]\n' + TRACKER)
+        rl.record_release(HOME, "zeta-svc", "v1.0.0", "API", commit="abcdef1", note="ABC-1 WEB-2", now=T0)
+        import mirror  # noqa: PLC0415 - the anonymous Artifact viewer's state
+        s = rl.summary(HOME)
+        self.assertRegex(s["links_sig"] or "", r"^[0-9a-f]{12}$")
+        for name, doc in (("summary", s), ("mirror", mirror.state(HOME))):
+            text = json.dumps(doc)
+            for bad in ("example.com", "https://", "hidden-group", "zeta-svc", "{tag}", "ABC-"):
+                self.assertNotIn(bad, text, "%s carries %s" % (name, bad))
+        sig = s["links_sig"]
+        write_fleet(RELEASES + '  repos: [{name: zeta-svc, path: "hidden-group/zeta"}]\n' + LINKS.replace("org/", "org2/"))
+        self.assertNotEqual(rl.summary(HOME)["links_sig"], sig, "a link change changes the summary")
+        write_fleet(RELEASES)
+        self.assertIsNone(rl.summary(HOME)["links_sig"])
+
+
 class CliTests(Base):
     def test_report_and_list(self):
         rc, out, err = board("release", "api", "v1.0.0", "--from", "API", "--commit", "abcdef1", "--note", "WEB-1",
@@ -429,6 +572,22 @@ class RouteTests(Base):
             urllib.request.urlopen(req, timeout=10)
         self.assertIn(cm.exception.code, (403, 404, 405))
         cm.exception.close()
+
+    def test_route_links(self):
+        write_fleet(RELEASES + LINKS + '  repos: [{name: api, path: "g/api"}]\n' + TRACKER, serve_port=self.port)
+        board("release", "api", "v1.0.0-rc.5", "--from", "API", "--commit", "abcdef1", "--note", "WEB-1 <img src=x onerror=alert(1)>")
+        board("release", "env", "api", "prod", "v1.0.0-rc.5", "--from", "API")
+        st, out = self.get("/api/releases")
+        row = out["repos"][0]
+        self.assertEqual((st, row["latest"]["links"]), (200, {"tag": "https://git.example.com/org/g/api/-/tags/v1.0.0-rc.5",
+                                                               "commit": "https://git.example.com/org/api/-/commit/abcdef1"}))
+        self.assertEqual(row["latest"]["ticket_links"], [{"key": "WEB-1", "url": "https://tracker.example.com/browse/WEB-1"}])
+        self.assertEqual(row["envs"]["prod"]["links"], {"tag": "https://git.example.com/org/g/api/-/tags/v1.0.0-rc.5"})
+        st, out = self.get("/api/releases?history=1")
+        self.assertEqual(out["items"][-1]["links"]["commit"], "https://git.example.com/org/api/-/commit/abcdef1")
+        summ = self.state()["releases"]
+        self.assertRegex(summ["links_sig"], r"^[0-9a-f]{12}$")
+        self.assertNotIn("example.com", json.dumps(summ))
 
 
 def tearDownModule():

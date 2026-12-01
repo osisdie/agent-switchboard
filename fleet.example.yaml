@@ -331,10 +331,20 @@ sessions:
 # Releases panel (lib/releases.py; `board release`): the environments, in column order, and the
 # one the production gate sits beside. `repos` (optional) limits which repos may report and are shown; empty:
 # any well-formed name. Without environments, `board release env` is refused and the page says so.
+# Optional links (docs/contract.md "Releases: links"): the tag, commit and environment tags link to
+# your code host, ticket keys in a note to your tracker (a tickets.trackers key_pattern + get.link
+# is reused; else ticket_pattern + links.ticket). https only, {placeholders} are encoded per path
+# segment; a bad template is dropped with a warning. `repos` entries may be {name, path, links}
+# when the host path is not the repo name.
 # releases:
 #   environments: [dev, staging, prod]
 #   production: prod
-#   repos: [app, api]
+#   repos: [app, {name: api, path: "group/sub/api"}]
+#   links:
+#     tag: "https://git.example.com/org/{path}/-/tags/{tag}"
+#     commit: "https://git.example.com/org/{path}/-/commit/{commit}"
+#     ticket: "https://tracker.example.com/browse/{key}"
+#   ticket_pattern: '^ABC-[0-9]{1,6}$'
 
 # tickets:
 #   cache_ttl_seconds: 60       # a fetched ticket is served from $BOARD_HOME/tickets/cache this long
