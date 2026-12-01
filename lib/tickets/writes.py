@@ -161,7 +161,23 @@ def comment(ref, text, by, via="cli", home=None, registry=None, cfg=None):
 
 def transition(ref, to, by, via="cli", home=None, registry=None, cfg=None):
     by = checked(by, "transition", ref, via, home, cfg)
-    return _do("transition", ref, _value(to, "to"), by, via, home, registry, {"to": _value(to, "to")})
+    r = _do("transition", ref, _value(to, "to"), by, via, home, registry, {"to": _value(to, "to")})
+    record_done(home or fleet.ensure_home(), r.get("ticket"), "transition", by)
+    return r
+
+
+def record_done(home, ticket, how, by=None):
+    """A ticket that is done on the tracker goes to the done log (lib/done_tickets.py), with the
+    board's newest take of it (session, task) when there is one. Never fails the caller."""
+    if not isinstance(ticket, dict) or ticket.get("status_category") != "done":
+        return None
+    try:
+        import done_tickets  # noqa: PLC0415
+        rows = links(home, "%s:%s" % (ticket.get("provider"), ticket.get("key")))
+        return done_tickets.from_ticket(home, ticket, how, by=by, link=rows[0] if rows else None)
+    except Exception as exc:  # noqa: BLE001
+        warn("done log: %s" % type(exc).__name__)
+        return None
 
 
 def assign(ref, who, by, via="cli", home=None, registry=None, cfg=None):

@@ -1037,6 +1037,18 @@ table.log { border-collapse: collapse; width: 100%; font-size: 13px; min-width: 
 #tk-linked-head { font-size: 15px; margin: 4px 0 8px; }
 .tkchip { justify-self: start; align-self: start; font-family: var(--f-mono); font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 9px; background: var(--work-soft); color: var(--work); white-space: nowrap; max-width: 100%; min-width: 0; box-sizing: border-box; overflow: hidden; text-overflow: ellipsis; }
 .tkchip.drift { background: var(--deny-soft); color: var(--deny); }
+.dt-away { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; border-left: 3px solid var(--lamp); background: var(--lamp-soft); padding: 6px 10px; border-radius: 0 5px 5px 0; margin: 0 0 10px; font-size: 14px; min-width: 0; overflow-wrap: anywhere; }
+.dt-away label { display: inline-flex; gap: 6px; align-items: center; white-space: nowrap; }
+.dt-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.dt-row { border: 1px solid var(--rule); border-radius: var(--r); padding: 8px 10px; min-width: 0; background: var(--paper); }
+.dt-row.away { border-left: 3px solid var(--lamp); }
+.dt-top { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; min-width: 0; }
+.dt-key { font-family: var(--f-mono); font-weight: 600; font-size: 13px; overflow-wrap: anywhere; min-width: 0; }
+.dt-mark { font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 9px; background: var(--lamp-soft); color: var(--ink); white-space: nowrap; }
+.dt-when { margin-left: auto; color: var(--muted); font-size: 13px; white-space: nowrap; }
+.dt-title { margin-top: 2px; overflow-wrap: anywhere; }
+.dt-meta { display: flex; flex-wrap: wrap; gap: 2px 10px; color: var(--muted); font-size: 13px; margin-top: 2px; min-width: 0; overflow-wrap: anywhere; }
+.dt-status { color: var(--muted); font-size: 13px; margin: 8px 0 0; }
 .lc-row .lc-metric { flex: 1 1 160px; }
 .lc-row .lc-op { flex: 0 0 auto; }
 .lc-row .lc-num, .lc-row .lc-stage { flex: 1 1 90px; }
@@ -1449,6 +1461,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
         <li><a href="#lessons" data-spy="lessons"><span data-i18n>Lessons</span> <span class="badge" id="nav-ls" title="active lessons" data-i18n-attr="title">0</span></a></li>
         <li id="nav-rm-li" hidden><a href="#reminders" data-spy="reminders"><span data-i18n>Reminders</span> <span class="badge" id="nav-rm">0</span></a></li>
         <li id="nav-tk" hidden><a href="#tickets" data-spy="tickets"><span data-i18n>Tickets</span></a></li>
+        <li id="nav-dt-li" hidden><a href="#done-tickets" data-spy="done-tickets"><span data-i18n>Done tickets</span> <span class="badge" id="nav-dt" title="done while the owner is away" data-i18n-attr="title" hidden>0</span></a></li>
         <li><a href="#messages" data-spy="messages"><span data-i18n>Messages</span> <span class="badge" id="nav-msg">0</span></a></li>
         <li><a href="#approvals" data-spy="approvals"><span data-i18n>Approvals</span> <span class="badge" id="nav-appr">0</span></a></li>
       </ul>
@@ -1593,6 +1606,22 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     <div id="tk-out"></div>
     <h3 id="tk-linked-head" hidden data-i18n>Taken tickets</h3>
     <ul class="tk-linked" id="tk-linked"></ul>
+  </section>
+
+  <section class="sec" id="done-tickets" aria-labelledby="h-done-tickets" hidden>
+    <div class="sec-head">
+      <h2 id="h-done-tickets" data-i18n>Done tickets</h2>
+      <span class="hint" data-i18n>Tickets the sessions finished, newest first.</span>
+    </div>
+    <div class="dt-away" id="dt-away" hidden>
+      <span id="dt-away-text"></span>
+      <label><input type="checkbox" id="dt-only"> <span data-i18n>Only while away</span></label>
+    </div>
+    <p class="readonly-note" id="dt-note" hidden></p>
+    <div class="empty" id="dt-empty" hidden></div>
+    <ol class="dt-list" id="dt-list"></ol>
+    <p class="dt-status" id="dt-status" role="status"></p>
+    <button class="btn" id="dt-more" type="button" hidden data-i18n>Load more</button>
   </section>
 
   <section class="sec" id="messages" aria-labelledby="h-messages">
@@ -4676,6 +4705,111 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     });
     return tr('When {cond} → {action}', { cond: conds.join(tr(' and ')), action: actionText(rule.then.action) });
   }
+  /* ------------------------------------------------------- done tickets */
+  // Tickets the sessions finished (lib/done_tickets.py; GET /api/done-tickets), newest first, for
+  // every board reader: titles were scrubbed when they were recorded. The state carries only a
+  // summary (latest_at, the away windows, the badge); the list is fetched when it changes. While
+  // the owner is away, or for a day after the last away period, a banner counts what was done in
+  // it and "Only while away" filters the list to it.
+  const DT_PAGE = 50, DT_AFTER_AWAY_MS = 24 * 3600 * 1000;
+  const DT = { items: [], next: null, loading: false, err: null, only: false, seq: 0, seen: null, away: null, demo: [] };
+  const DT_HOW = { reported: 'reported by the session', task_done: 'task done', maintain: 'task reached maintain',
+    transition: 'moved to done on the board', upstream: 'closed on the tracker' };
+  const dtUsable = () => S.demo || (isLocal() && !!adapter.doneTickets);
+  function dtWindow() {
+    const a = S.demo ? { current: S.away ? { since: S.away.since } : null, last: null }
+      : (DT.away || (S.doneSum && S.doneSum.away) || {});
+    if (a.current && ts(a.current.since)) return { which: 'current', since: ts(a.current.since), until: null };
+    if (a.last && ts(a.last.until) && Date.now() - ts(a.last.until) < DT_AFTER_AWAY_MS) return { which: 'last', since: ts(a.last.since), until: ts(a.last.until) };
+    return null;
+  }
+  const dtIn = (r, w) => !!w && ts(r.at) >= w.since && (w.until == null || ts(r.at) <= w.until);
+  function dtFetch(more) {
+    if (S.demo || !dtUsable()) return;
+    const seq = ++DT.seq, w = dtWindow(), qs = new URLSearchParams();
+    if (more && DT.next) qs.set('before', DT.next);
+    qs.set('limit', String(DT_PAGE));
+    if (DT.only && w) qs.set('away', w.which);
+    if (!more) { DT.items = []; DT.next = null; }
+    DT.loading = true; DT.err = null; renderDone();
+    adapter.doneTickets(qs.toString()).then((j) => {
+      if (seq !== DT.seq) return;
+      const have = new Set(DT.items.map((r) => str(r.id)));
+      for (const r of objs(j.items)) if (!have.has(str(r.id))) DT.items.push(r);
+      DT.next = typeof j.next === 'string' ? j.next : null;
+      DT.away = j.away && typeof j.away === 'object' ? j.away : DT.away;
+      DT.loading = false; renderDone();
+    }, (e) => {
+      if (seq !== DT.seq) return;
+      DT.loading = false; DT.err = str(e && (e.code || e.message)) || 'error'; renderDone();
+    });
+  }
+  const dtWhen = (t) => new Date(t).toLocaleString(locale(), { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  function dtRow(r, w) {
+    const url = safeUrl(r.url), ref = (r.provider ? str(r.provider) + ':' : '') + str(r.key), away = dtIn(r, w);
+    const key = url ? h('a', { class: 'dt-key', href: url, target: '_blank', rel: 'noopener noreferrer', text: ref })
+      : h('span', { class: 'dt-key', text: ref });
+    const who = str(r.session) || str(r.by);
+    return h('li', { class: 'dt-row' + (away ? ' away' : ''), dataset: { key: str(r.id) } },
+      h('div', { class: 'dt-top' }, key, away ? h('span', { class: 'dt-mark', text: tr('while away') }) : null,
+        h('span', { class: 'dt-when' }, timeEl(r.at))),
+      h('div', { class: 'dt-title', text: str(r.title) }),
+      h('div', { class: 'dt-meta' }, who ? h('span', { text: who }) : null, h('span', { text: trMap(DT_HOW, r.how) }),
+        r.note ? h('span', { text: str(r.note) }) : null));
+  }
+  function renderDone() {
+    const show = S.mode === 'live' || S.mode === 'demo';
+    $('#done-tickets').hidden = !show; $('#nav-dt-li').hidden = !show;
+    if (!show) return;
+    const usable = dtUsable(), w = dtWindow();
+    if (!w) DT.only = false;
+    const note = $('#dt-note');
+    note.textContent = S.demo ? tr('Sample done tickets. Sessions report theirs with board ticket done.')
+      : !usable ? tr('Done tickets live on the self-hosted board. Use board ticket done --list in a terminal, or open the board served by board-serve.')
+      : DT.err ? tr('Could not load done tickets: {why}', { why: DT.err }) : '';
+    note.hidden = !note.textContent;
+    if (usable && !S.demo) {
+      const sum = S.doneSum || {}, sig = JSON.stringify([sum.latest_at || null, sum.away || null]);
+      if (sig !== DT.seen && !DT.loading) { DT.seen = sig; DT.away = sum.away || null; dtFetch(false); return; }
+    }
+    const all = S.demo ? DT.demo : DT.items;
+    const items = DT.only && w ? all.filter((r) => dtIn(r, w)) : all;
+    const count = S.demo ? all.filter((r) => dtIn(r, w)).length
+      : (S.doneSum && w && S.doneSum.badge_window === w.which ? Number(S.doneSum.badge) || 0 : all.filter((r) => dtIn(r, w)).length);
+    const badge = $('#nav-dt');
+    badge.textContent = String(count); badge.hidden = !(w && count > 0);
+    const bar = $('#dt-away');
+    bar.hidden = !(usable && w);
+    if (w) {
+      $('#dt-away-text').textContent = w.which === 'current'
+        ? tr('Owner away since {since}: {n} tickets done since then.', { since: dtWhen(w.since), n: count })
+        : tr('While the owner was away ({since} – {until}): {n} tickets done.', { since: dtWhen(w.since), until: dtWhen(w.until), n: count });
+      $('#dt-only').checked = DT.only;
+    }
+    const list = $('#dt-list'); list.textContent = '';
+    if (usable) for (const r of items) list.append(dtRow(r, w));
+    const empty = $('#dt-empty'); empty.textContent = '';
+    empty.hidden = !usable || DT.loading || !!DT.err || items.length > 0;
+    if (!empty.hidden) {
+      if (DT.only) empty.append(h('strong', { text: tr('No tickets done while the owner was away.') }));
+      else empty.append(h('strong', { text: tr('No done tickets yet.') }), tr('A session that closes a ticket runs board ticket done KEY --title "…" --from CODE.'));
+    }
+    $('#dt-status').textContent = usable && DT.loading ? tr('Loading…') : '';
+    const more = $('#dt-more');
+    more.hidden = S.demo || !usable || !DT.next; more.disabled = DT.loading;
+  }
+  $('#dt-only').addEventListener('change', (e) => { DT.only = !!e.target.checked; if (S.demo) renderDone(); else dtFetch(false); });
+  $('#dt-more').addEventListener('click', () => dtFetch(true));
+  function demoDone(now) {
+    const min = 60000;
+    DT.demo = [
+      { id: 'k-5-demo', at: now - 20 * min, provider: null, key: 'DEMO-7', title: 'Fix the flaky upload test', url: '#demo-ticket-7', note: 'merged', how: 'reported', by: 'QA', session: 'QA' },
+      { id: 'k-4-demo', at: now - 70 * min, provider: 'demo', key: 'DEMO-3', title: 'Split the deploy pipeline into stages', url: '#demo-ticket-3', note: null, how: 'upstream', by: null, session: 'CP' },
+      { id: 'k-3-demo', at: now - 26 * 60 * min, provider: null, key: 'DEMO-6', title: 'Settings page: keep the old URL as a redirect', url: null, note: null, how: 'reported', by: 'WEB', session: 'WEB' },
+      { id: 'k-2-demo', at: now - 50 * 60 * min, provider: 'demo', key: 'DEMO-5', title: 'Rotate the staging certificates', url: '#demo-ticket-5', note: null, how: 'task_done', by: null, session: 'OPS' },
+    ];
+  }
+
   function lessonMatches(l, q) {
     if (!q) return true;
     return [l.title, l.cause, l.resolution, l.rule_kind, l.source, ruleText(l.rule), JSON.stringify(l.rule || null)].some((x) => lc(x).includes(q));
@@ -6439,7 +6573,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   }
 
   wirePops();
-  function renderAll() { renderHeader(); renderBanners(); renderNotif(); renderDecisions(); renderConsensus(); renderTasks(); renderBoard(); renderMessages(); renderApprovals(); renderResources(); renderLessons(); renderReminders(); renderTickets(); if (!RM.tried && rmUsable() && !S.demo && S.mode === 'live' && P.me) { RM.tried = true; rmLoad(); } if ($('#info').open) renderLedger(); openLinked(); }
+  function renderAll() { renderHeader(); renderBanners(); renderNotif(); renderDecisions(); renderConsensus(); renderTasks(); renderBoard(); renderMessages(); renderApprovals(); renderResources(); renderLessons(); renderReminders(); renderTickets(); renderDone(); if (!RM.tried && rmUsable() && !S.demo && S.mode === 'live' && P.me) { RM.tried = true; rmLoad(); } if ($('#info').open) renderLedger(); openLinked(); }
 
   /* ----------------------------------------------------------- deep links */
   // Alerts link to <board>/?d=<decision id> (m= message, c= consensus); a #<id> or #dec-<id> hash
@@ -7023,7 +7157,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   // this browser (storage blocked: this page view only). Decisions that wait on the owner are
   // never hidden by default: "collapse all" leaves them open, and pending decisions open the
   // section again on load and whenever another one arrives.
-  const SECTIONS = ['decisions', 'consensus', 'lifecycle', 'board', 'resources', 'lessons', 'reminders', 'tickets', 'messages', 'approvals'];
+  const SECTIONS = ['decisions', 'consensus', 'lifecycle', 'board', 'resources', 'lessons', 'reminders', 'tickets', 'done-tickets', 'messages', 'approvals'];
   const SEC_KEY = 'switchboard.secFolded';
   const SEC_BADGE = { decisions: 'nav-dec', consensus: 'nav-cons', lifecycle: 'nav-life', board: 'nav-board', resources: 'nav-res', lessons: 'nav-ls', reminders: 'nav-rm', messages: 'nav-msg', approvals: 'nav-appr' };
   const secFolded = (() => {
@@ -7257,6 +7391,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       S.operator = st.operator && typeof st.operator === 'object' ? st.operator : null;
       S.ledger = st.ledger && typeof st.ledger === 'object' ? st.ledger : null;
       S.away = st.owner_away && typeof st.owner_away === 'object' ? st.owner_away : null;
+      S.doneSum = st.done_tickets && typeof st.done_tickets === 'object' ? st.done_tickets : null;
       S.avail = st.availability && typeof st.availability === 'object' ? st.availability : null;
       S.localModel = st.local_model && typeof st.local_model === 'object' ? st.local_model : null;
       S.askerRoute = st.asker_route && typeof st.asker_route === 'object' ? st.asker_route : null;
@@ -7433,6 +7568,8 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       },
       // Older threads for the Messages History view (same viewer filter as the state).
       messageHistory(qs) { return call('/api/messages?' + qs, { headers: { 'X-Board': '1' } }); },
+      // The done-tickets list (lib/done_tickets.py), newest first; any board reader.
+      doneTickets(qs) { return call('/api/done-tickets?' + qs, { headers: { 'X-Board': '1' } }); },
       fastPath() { return null; },
     };
   }
@@ -7693,7 +7830,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     const now = Date.now(), min = 60000;
     if (adapter && typeof adapter.stop === 'function') adapter.stop();   // from local mode: no stream behind the demo
     S.demo = true; S.mode = 'demo'; S.me = 'u_demo_you';
-    demoRmInit(); rmSchedule(); S.userReady = true; S.writable = true; S.feedError = null; S.slow = false;
+    demoRmInit(); rmSchedule(); demoDone(now); S.userReady = true; S.writable = true; S.feedError = null; S.slow = false;
     S.account = { email: 'you@example.com', org: 'Example Org' };
     const frozen = params.get('offline') === '1';
     S.operator = { heartbeat_at: now - (frozen ? 47 : 2) * min, version: 'demo', owner_id: 'u_demo_you', approver_ids: ['u_demo_you', 'u_demo_lead'],
@@ -7912,6 +8049,24 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   // zh-TW strings, keyed by the English UI string. Keep the {placeholders} as they are.
   function ZH_TW() {
     return {
+      "Done tickets": "已完成的工單",
+      "done while the owner is away": "主人不在期間完成的數量",
+      "Tickets the sessions finished, newest first.": "各 session 完成的工單，最新的在最上面。",
+      "Only while away": "只看不在期間",
+      "while away": "不在期間",
+      "reported by the session": "session 回報",
+      "task done": "任務完成",
+      "task reached maintain": "任務進入 maintain",
+      "moved to done on the board": "在看板上移到完成",
+      "closed on the tracker": "在工單系統關閉",
+      "Sample done tickets. Sessions report theirs with board ticket done.": "範例資料。session 用 board ticket done 回報完成的工單。",
+      "Done tickets live on the self-hosted board. Use board ticket done --list in a terminal, or open the board served by board-serve.": "已完成的工單在自架的看板上。請在終端機執行 board ticket done --list，或開啟 board-serve 提供的看板。",
+      "Could not load done tickets: {why}": "無法載入已完成的工單：{why}",
+      "Owner away since {since}: {n} tickets done since then.": "主人自 {since} 起不在：之後完成了 {n} 張工單。",
+      "While the owner was away ({since} – {until}): {n} tickets done.": "主人不在期間（{since} – {until}）：完成了 {n} 張工單。",
+      "No tickets done while the owner was away.": "主人不在期間沒有完成的工單。",
+      "No done tickets yet.": "還沒有已完成的工單。",
+      "A session that closes a ticket runs board ticket done KEY --title \"…\" --from CODE.": "session 關閉工單時，執行 board ticket done KEY --title \"…\" --from CODE。",
       "just now": "剛剛",
       "{n}m ago": "{n} 分鐘前",
       "{n}h ago": "{n} 小時前",

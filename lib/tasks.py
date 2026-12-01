@@ -253,8 +253,22 @@ def main(argv):
         sys.stderr.write("board: task %s: %s\n" % (verb, exc))
         return 1
     log_event(home, dict({"ts": now, "type": "task", "id": t["id"], "action": verb}, **ch))
+    if verb == "done" and isinstance(t.get("ticket"), dict):
+        _record_done(home, t)
     print("%s %s" % (t["id"], " ".join("%s=%s" % (k, v) for k, v in sorted(ch.items()))))
     return 0
+
+
+def _record_done(home, t):
+    """A task taken from a ticket is done: the ticket goes to the done log (lib/done_tickets.py)."""
+    try:
+        import done_tickets  # noqa: PLC0415 - only for tasks with a ticket
+        r = done_tickets.from_task(home, t, "task_done")
+    except Exception as exc:  # noqa: BLE001 - the task is done either way
+        sys.stderr.write("board: task done: the done log was not written (%s)\n" % type(exc).__name__)
+        return
+    if r and not r[1]:
+        sys.stderr.write("board: ticket %s recorded as done\n" % fleet.safe_text(r[0]["key"]))
 
 
 def apply(home, verb, rest):

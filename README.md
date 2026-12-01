@@ -675,6 +675,21 @@ Paste a ticket number to see its title, status, assignee, link and a short descr
   tracker closed it while the task is still going. Shown tickets are refreshed every 5 minutes
   while the page is open.
 
+**Done tickets.** The board keeps a list of finished tickets, newest first, so you can see on your
+return what was done while you were away. Every board reader sees it, titles included, in its own
+"Done tickets" section; `board ticket done --list` prints it in a terminal.
+
+- **Where it comes from.** Sessions usually close tickets in the tracker directly, so the main
+  source is the session itself: `board ticket done WEB-12 --title "…" --from API [--url …]
+  [--note …]` (the worker protocol asks for it). Tickets taken through the board are also recorded
+  when their task is done or reaches `maintain`, when the board moves them to a done state, and
+  when the board sees the tracker closed them while the take was active.
+- **What it misses.** A ticket closed in the tracker by someone who never tells the board.
+- **Away.** While the owner is away, and for a day after `board away off`, a banner and a badge
+  count the tickets done in that period, and "Only while away" filters the list to it.
+- Titles and notes are scrubbed by the secret guard and cut to 200 characters; links must be
+  https. The same ticket again within 24 h is ignored. Records are kept 90 days (at most 2000).
+
 ### Session actions: Remote Control and compact
 
 Remote Control lets you open a session from claude.ai/code or the Claude app. Turn it on or off
@@ -1850,6 +1865,7 @@ scripts/setup-dev.sh   # points git at .githooks/ (core.hooksPath) and checks th
 | `lib/apikeys.py` | API keys: the store (peppered hashes, 0600), who may issue, approve, rotate and revoke them, and the check `/api/v1` will use (`board apikey`) |
 | `lib/away.py` | Reads owner-away mode and consensus items for the snapshot and `board-serve` |
 | `lib/tickets/` | Tickets: tracker providers (`http-json`, `fake`), routing by key, cache, rate limits, the SSRF-safe HTTP client; `board ticket get\|doctor` |
+| `lib/done_tickets.py` | Done tickets: the append-only log behind `board ticket done` and the board's "Done tickets" list, and the last away period |
 | `lib/guard.py`, `lib/messages.py` | Secret guardrails: the outbound scrubber and the inbound secret-request screen; board messages and replies through them (held, release, reply) |
 | `lib/cards.py` | Card extras for board-serve (`cards.json`): teammates and their tasks, the session meter, recent tool calls, the last message and prompt (approvers only), ahead/behind, time in state |
 | `lib/pomodoro.py` | Pomodoro timer and daily tallies (`pomodoro.json`) for the board and `board pomodoro` |

@@ -153,6 +153,8 @@
 #                                              the session's own taken ticket (from inside it)
 #                                              tracker tickets (fleet.yaml tickets.trackers; REF is
 #                                              KEY or tracker:KEY); writes and take: approvers only
+#   board ticket done REF --title T --from CODE [--url URL] [--note N] | done --list [--limit N] [--json]
+#                                              a finished ticket for the board's Done tickets list
 #   board mirror state                         the board state as an anonymous Artifact viewer may
 #                                              see it (no private card text, no ticket text, no
 #                                              account, no one's email): the only source for the
@@ -1395,6 +1397,10 @@ task_stage() {
     '.stage = $stage | .artifacts = ((.artifacts // {}) + $arts) | .updated_at = $now' || die "task stage: could not update $id"
   log_event "$(jq -cn --arg id "$id" --arg stage "$stage" --argjson arts "$arts_json" --argjson now "$now" \
     '{ts: $now, type: "task", id: $id, stage: $stage, artifacts: $arts, action: "stage"}')"
+  # A task taken from a ticket that reached maintain: the ticket goes to the done log.
+  if [ "$stage" = maintain ] && jq -e '.ticket | type == "object"' "$tf" >/dev/null 2>&1; then
+    python3 "$REPO/lib/done_tickets.py" task "$id" maintain || true
+  fi
   echo "$id $stage"
 }
 
@@ -2594,6 +2600,8 @@ away_set() {
     return 0
   fi
   rm -f "$AWAY_FILE" || die "cannot remove $AWAY_FILE"
+  # The period that just ended, for the board's "done while you were away" (lib/done_tickets.py)
+  python3 "$REPO/lib/done_tickets.py" away-last "$(jq -r '.since // 0' <<<"$cur" 2>/dev/null || echo 0)" "$now" || true
   local returned
   returned="$(consensus_owner_back "$now" "$by")"
   local frozen

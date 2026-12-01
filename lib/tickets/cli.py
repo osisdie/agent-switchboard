@@ -11,6 +11,8 @@ usage: board ticket get REF [--refresh] [--json]
        board ticket assign REF NAME --by WHO
        board ticket comment REF --session CODE --file F
        board ticket transition REF [STATE] --session CODE
+       board ticket done REF --title TITLE --from CODE [--url URL] [--note TEXT]
+       board ticket done --list [--limit N] [--json]
 
   get         REF is KEY (matched against every tracker's key_pattern) or tracker:KEY. Served from
               the cache for tickets.cache_ttl_seconds (60) unless --refresh. Every field is redacted
@@ -30,6 +32,11 @@ usage: board ticket get REF [--refresh] [--json]
               (its registered Claude process must be an ancestor of this command): a progress
               comment (footer "(via agent-switchboard, session CODE)") or the move to the tracker's
               take.transition (in progress) only. Never pass someone else's identity in --by.
+  done        record that a ticket was completed (the board's "Done tickets" list): a session that
+              moved REF to done in its tracker runs it with its own code in --from. No tracker call;
+              the title and note are scrubbed and cut to 200 characters, the url must be https. The
+              same KEY again within 24 h is a duplicate: nothing is written, exit 0.
+              --list: the newest first (default 20, at most 100).
 
 Exit codes: 0 ok, 1 error (upstream, auth, unconfigured, already taken, not taken; doctor: a
             tracker has problems; show: no active take), 2 usage, bad or unknown ref, ambiguous
@@ -40,12 +47,14 @@ Exit codes: 0 ok, 1 error (upstream, auth, unconfigured, already taken, not take
 import json
 import os
 import sys
+import time
 
 # Run as a script, this file's directory comes first on sys.path; use lib/ instead, so nothing
 # here can shadow a standard module.
 LIB = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 sys.path[0] = LIB
 
+import done_tickets  # noqa: E402
 import fleet  # noqa: E402
 import tickets  # noqa: E402
 from tickets import TicketError, writes  # noqa: E402
@@ -234,6 +243,49 @@ def cmd_session_write(cmd, args):
     return 0
 
 
+def cmd_done(args):
+    if "--list" in args:
+        _, fl, op = parse(args, flags=("--list", "--json"), opts=("--limit",), npos=0)
+        lim = op.get("--limit", "20")
+        if not lim.isdigit() or not 1 <= int(lim) <= done_tickets.PAGE_MAX:
+            sys.stderr.write("board ticket: --limit is 1..%d\n" % done_tickets.PAGE_MAX)
+            return 2
+        items = done_tickets.page(fleet.ensure_home(), limit=int(lim))["items"]
+        if "--json" in fl:
+            print(json.dumps(items, ensure_ascii=False, indent=1))
+        elif not items:
+            print("no done tickets yet")
+        for r in ([] if "--json" in fl else items):
+            when = time.strftime("%Y-%m-%d %H:%M", time.localtime((r.get("at") or 0) / 1000))
+            ref = "%s:%s" % (r["provider"], r["key"]) if r.get("provider") else r["key"]
+            line = "%s  %-14s %s  (%s%s)" % (when, ref, r.get("title") or "", r.get("how"),
+                                             ", " + r["by"] if r.get("by") else "")
+            print(fleet.safe_text(line))
+            for extra in (r.get("note"), r.get("url")):
+                if extra:
+                    print("                  " + fleet.safe_text(extra))
+        return 0
+    (ref,), _, op = parse(args, opts=("--title", "--from", "--url", "--note"))
+    if "--title" not in op or "--from" not in op:
+        raise Usage()
+    if "--url" in op and not done_tickets.URL_RE.fullmatch(op["--url"].strip()):
+        sys.stderr.write("board ticket: --url must be an https URL\n")
+        return 2
+    try:
+        rec, dup = done_tickets.record(fleet.ensure_home(), ref, op["--title"], "reported", by=op["--from"], session=op["--from"],
+                                       url=op.get("--url"), note=op.get("--note"))
+    except done_tickets.Bad as exc:
+        sys.stderr.write("board ticket: %s\n" % fleet.safe_text(exc))
+        return 2
+    ref = "%s:%s" % (rec["provider"], rec["key"]) if rec.get("provider") else rec["key"]
+    if dup:
+        print("%s already recorded as done (%s, %s); nothing written" % (
+            fleet.safe_text(ref), rec.get("how"), time.strftime("%Y-%m-%d %H:%M", time.localtime((rec.get("at") or 0) / 1000))))
+    else:
+        print("done %s recorded (%s)" % (fleet.safe_text(ref), rec["id"]))
+    return 0
+
+
 def main(argv):
     if not argv or argv[0] in ("-h", "--help", "help"):
         usage()
@@ -242,7 +294,8 @@ def main(argv):
         usage()
         return 0
     cmd, rest = argv[0], argv[1:]
-    table = {"get": cmd_get, "doctor": cmd_doctor, "show": cmd_show, "take": cmd_take, "release": cmd_release}
+    table = {"get": cmd_get, "doctor": cmd_doctor, "show": cmd_show, "take": cmd_take, "release": cmd_release,
+             "done": cmd_done}
     try:
         if cmd in table:
             return table[cmd](rest)

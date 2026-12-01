@@ -79,6 +79,8 @@ listeners (docs/contract.md, "Local adapter API"):
   POST /api/lessons/<id>               {"action": "edit"|"activate"|"retire"|"delete", ...}  (owners
                                        only; edit takes title/rule/cause/resolution; delete needs
                                        "confirm": "delete" and appends a tombstone; audited)
+  GET  /api/done-tickets?before=&limit=&away=   the done-tickets list, newest first (lib/done_tickets.py;
+                                       X-Board: 1, no cross-site Sec-Fetch-Site; any board reader)
   GET  /api/messages?before=&limit=&to=&q=   older message threads, a page at a time (the page's
                                        History view): X-Board: 1 and no cross-site Sec-Fetch-Site
                                        (else 403 csrf), the same viewer filter as /api/state
@@ -132,6 +134,7 @@ import asker_route  # noqa: E402
 import advice  # noqa: E402
 import committee  # noqa: E402
 import away  # noqa: E402
+import done_tickets  # noqa: E402
 import desk  # noqa: E402
 import fleet  # noqa: E402
 import guard  # noqa: E402
@@ -548,6 +551,7 @@ class StateBuilder:
         self.ev_inode = None
         self.approvals = []
         self.mark_reasons = {}  # decision id -> status_reason code, from mark / unauthorized events
+        self.away_since = None  # the away period seen last, to notice an owner-away file removed by hand
         self.lock = threading.Lock()
 
     def p(self, *parts):
@@ -564,6 +568,8 @@ class StateBuilder:
         paths.append(self.p("cards.json"))      # card extras (lib/cards.py), rewritten when changed
         paths.append(self.p("pomodoro.json"))   # pomodoro tallies (lib/pomodoro.py)
         paths.append(self.p(lessons.FILE))      # lessons (lib/lessons.py), append-only
+        paths.append(self.p(done_tickets.FILE))       # done tickets (lib/done_tickets.py), append-only
+        paths.append(self.p(done_tickets.AWAY_LAST))  # the last away period
         paths.append(self.p("scheduler.json"))  # rewritten only when the decision changes
         paths.append(self.p("desk", "health.json"))   # the local asker desk's endpoint (lib/desk.py)
         paths.append(os.path.join(fleet.config_dir(), "fleet.yaml"))   # sessions' `about`, approver lists
@@ -720,11 +726,22 @@ class StateBuilder:
 
         # The secret guard runs over every string the board serves (docs/contract.md, "Secret
         # guardrails"): whatever reached $BOARD_HOME, no secret value leaves through the page.
+        owner_away = away.away_record(self.home)
+        if owner_away:
+            self.away_since = owner_away.get("since")
+        elif self.away_since:
+            # the owner-away file went away without `board away off` (removed by hand): that
+            # period ended now, unless away off already recorded it
+            if (done_tickets.away_windows(self.home)["last"] or {}).get("since") != self.away_since:
+                done_tickets.write_away_last(self.home, self.away_since, now_ms())
+            self.away_since = None
         return guard.scrub_tree({"sessions": sessions, "decisions": decisions, "tasks": tasks[:50],
                 "approvals": approvals[:100], "messages": messages, "replies": replies,
                 "messages_older": len(threads) - len(window),
                 "operator": operator, "ledger": ledger if isinstance(ledger, dict) else None,
-                "owner_away": away.away_record(self.home),
+                "owner_away": owner_away,
+                # done tickets: counts and the away windows, never a title (GET /api/done-tickets)
+                "done_tickets": done_tickets.summary(self.home),
                 # online / dnd / away; state_for computes it again per viewer (the clock, the dnd record)
                 "availability": availability.view(self.home, cfg),
                 # the local asker desk (lib/desk.py): up|down|disabled; state_for adds the owner's details
@@ -1294,7 +1311,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         try:
             self.check_host()
             path = urllib.parse.urlsplit(self.path).path
-            if TICKET_GET_RE.fullmatch(path) or path == "/api/reminders" or path == "/api/messages" \
+            if TICKET_GET_RE.fullmatch(path) or path in ("/api/reminders", "/api/messages", "/api/done-tickets") \
                     or serve_dev.fetch_checked(path):
                 self.check_fetch()   # before identity, audit or any tracker call
             ident, via = self.identity()
@@ -1325,6 +1342,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.pomodoro_day()
         if path == "/api/messages":
             return self.message_history(ident, via)
+        if path == "/api/done-tickets":
+            return self.done_tickets(ident, via)
         m = TICKET_GET_RE.fullmatch(path)
         if m:
             return self.ticket_get(m.group(1), ident, via)
@@ -1345,6 +1364,26 @@ class Handler(http.server.BaseHTTPRequestHandler):
         cfg = fleet.load_fleet()
         return self.send_json(200, message_page(self.server.home, before, limit, to, q,
                                                 view=lambda st: self.viewer_for(st, ident, via, cfg)))
+
+    def done_tickets(self, ident, via):
+        """GET /api/done-tickets?before=&limit=&away=: the done-tickets list, newest first (lib/
+        done_tickets.py). Any identity that may read the board, like GET /api/messages; titles were
+        scrubbed when they were recorded, and the same viewer filter applies (emails: owners only).
+        Local files only: never a tracker call."""
+        qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query, keep_blank_values=True)
+        try:
+            before, limit, which = done_tickets.query(qs)
+        except ValueError as exc:
+            return self.send_json(400, {"error": "bad_request", "detail": str(exc)})
+        home = self.server.home
+        win = done_tickets.window_of(home, which) if which else None
+        if which and win is None:
+            out = {"items": [], "next": None}
+        else:
+            out = done_tickets.page(home, before, limit, win)
+        out["away"] = done_tickets.away_windows(home)
+        cfg = fleet.load_fleet()
+        return self.send_json(200, self.viewer_mask(guard.scrub_tree(out), ident, via, cfg))
 
     def pomodoro_day(self):
         """GET /api/pomodoro/day?d=YYYY-MM-DD: one kept day's per-stream breakdown, fetched by the
@@ -1446,6 +1485,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             reg = tickets.load(cfg)
             t = tickets.get(ref, by=by, via=via, registry=reg, home=self.server.home)
             t = dict(t, link=self.ticket_link(t), tracker=self.ticket_tracker(reg, t))
+            if t["link"] and t["link"].get("status") == "active" and t.get("status_category") == "done":
+                from tickets import writes  # noqa: WPS433
+                writes.record_done(self.server.home, t, "upstream")   # closed upstream while taken
         except tickets.TicketError as exc:
             extra = {"Retry-After": str(int(exc.retry_after))} if exc.status == 429 and exc.retry_after else None
             return self.send_json(exc.status, exc.to_json(), extra)

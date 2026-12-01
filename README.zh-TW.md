@@ -605,6 +605,19 @@ Claude Code 本身也能響終端機鈴聲（`/config` 的通知管道 `terminal
 - **Session 卡片**會顯示該 session 的工單 `KEY 已接手`；追蹤系統已關閉、任務卻還在進行時，
   顯示 `KEY 已在上游關閉`。頁面開著時，顯示中的工單每 5 分鐘重新整理一次。
 
+**已完成的工單**。看板保留一份完成的工單清單，最新的在最上面，回來時就能看到不在期間完成了哪些。
+所有能看看板的人都看得到（含標題），在獨立的「已完成的工單」區塊；終端機用 `board ticket done --list`。
+
+- **資料來源**。session 通常直接在追蹤系統關單，所以主要來源是 session 自己回報：
+  `board ticket done WEB-12 --title "…" --from API [--url …] [--note …]`（worker protocol 有這條規則）。
+  經由看板接手的工單，在任務完成或進入 `maintain`、看板把它移到完成狀態、或看板發現接手期間追蹤系統
+  已關閉時，也會記錄。
+- **抓不到的**。有人直接在追蹤系統關單、卻沒有告訴看板。
+- **不在期間**。主人不在時，以及 `board away off` 之後一天內，橫幅和徽章會顯示那段期間完成的數量，
+  勾選「只看不在期間」就只列出那段期間的工單。
+- 標題和備註會經過機密防護，並截到 200 字；連結必須是 https。24 小時內同一張工單重複回報會被忽略。
+  紀錄保留 90 天（最多 2000 筆）。
+
 ### Session 動作：Remote Control 與壓縮
 
 Remote Control 讓你從 claude.ai/code 或 Claude app 打開 session。可以逐一 session 開關，也可以
@@ -1650,6 +1663,7 @@ scripts/setup-dev.sh   # points git at .githooks/ (core.hooksPath) and checks th
 | `lib/apikeys.py` | API 金鑰：金鑰儲存（加 pepper 的雜湊，0600）、誰能發放／核准／輪替／撤銷，以及 `/api/v1` 之後會用的驗證（`board apikey`） |
 | `lib/away.py` | 為 snapshot 和 `board-serve` 讀取 owner-away 模式與共識項目 |
 | `lib/tickets/` | 工單：追蹤系統 provider（`http-json`、`fake`）、依 key 路由、快取、速率限制、防 SSRF 的 HTTP 用戶端；`board ticket get\|doctor` |
+| `lib/done_tickets.py` | 已完成的工單：`board ticket done` 與看板「已完成的工單」清單背後的只增紀錄，以及上一段不在期間 |
 | `lib/guard.py`、`lib/messages.py` | 機密防護：對外的去除機密與對內的要機密篩檢；看板訊息與回覆都經過它們（攔下、放行、回覆） |
 | `lib/cards.py` | board-serve 用的卡片補充資訊（`cards.json`）：teammate 與其任務、session 用量、最近的工具呼叫、最後一則訊息與指示（僅核可者）、領先／落後、狀態持續時間 |
 | `lib/pomodoro.py` | 番茄鐘計時與每日統計（`pomodoro.json`），供看板和 `board pomodoro` 使用 |

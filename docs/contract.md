@@ -20,6 +20,7 @@ $BOARD_HOME/
   presence.json             # board-serve: which approver has the board open and visible (presence heartbeats)
   presence.lock             # flock held by board-serve while it writes presence.json
   owner-away                # present = the owner is away (see "Owner away & consensus")
+  away-last.json            # the last away period that ended {since, until} (see "Tickets: done")
   asker-route.json          # who answers askers: local model or Claude sessions while usage is low (see "Asker routing")
   asker-route-state.json    # its effective route now (the hysteresis memory); asker-route.lock: its flock
   consensus/<id>.json       # written by `board consensus` while the owner is away
@@ -43,6 +44,7 @@ $BOARD_HOME/
   schedule-state.json       # jam episodes and advisory delivery (see "Scheduler"); schedule.lock
   schedule-off              # present = the scheduler is paused (`board schedule off`)
   lessons.jsonl             # what the scheduler learned (append-only, 0600; see "Lessons"); lessons.lock
+  tickets/done.jsonl        # done tickets (append-only, 0600; see "Tickets: done"); tickets/done.lock
   apikeys/<kid>.json        # one API key: its peppered hash and metadata, never the key (0600; see "API keys")
   apikeys.lock              # flock held by `board apikey` while it changes a key
   secrets/apikey.pepper     # 32 random bytes for the key hashes (0600, made on the first create or request)
@@ -148,6 +150,10 @@ Map hook events to states like this:
 - **`owner_away`** is `null` when `$BOARD_HOME/owner-away` does not exist, else its record. A file
   that is not a JSON object (free text, empty) still means away: `{since: <mtime ms>, by: null,
   said: <first 300 chars>, legacy: true}`.
+- **`done_tickets`** (board-serve's `/api/state` and SSE; see "Tickets: done"): `{latest_at,
+  total, away: {current: {since}|null, last: {since, until}|null}, badge_window:
+  "current"|"last"|null, badge}`. No titles: the list itself is `GET /api/done-tickets`. Not on
+  `/api/v1`.
 - **`resources`** is only the digest of `resources.json`: it changes when a level changes, never
   for raw numbers, so a Monitor on `snapshot.json` does not wake every sample. `null` when
   `resources.enabled: false`.
@@ -757,6 +763,7 @@ for non-owners too, and so is every `/api/v1/events` frame.
 | Remote Control (`/api/rc`), session actions (`/api/sessions/<code>/action`), resume after a usage limit (`/api/resume`) | if approver | no | no | no | no |
 | lessons (`POST /api/lessons`, `/api/lessons/<id>`) | if approver | no | no | no | no |
 | read tickets (`/api/tickets/<ref>`) | if approver or RM | yes | yes | no | no |
+| read done tickets (`GET /api/done-tickets`) | yes | yes | yes | yes | yes |
 | the Claude account email (`state.account`) | yes | no | no | no | no |
 
 "If approver": owner-only controls run through the board CLI, which checks `approvers` too, so an
@@ -846,6 +853,7 @@ $BOARD_HOME/
 | `POST /api/tickets/<ref>/comment` `{text}`, `/transition` `{to}`, `/assign` `{who}`, `/release` `{}` | the tracker writes and the end of a take, see "Tickets: writes". Approvers only, checked first and refusals audited. → 200 `{status: "ok", ref, ticket}` (`release`: `{status: "released", msg_id, link}`); `to` not in the tracker's `states` → 400 `bad_transition`; no active take → 409 `not_taken`; a tracker without that write → 400 `ticket_unsupported` |
 | `GET /api/events` | `text/event-stream`: `event: state` with the full state at once and after every change (1 s mtime poll; only when the state differs), `: keepalive` every 25 s |
 | `POST /api/decisions/<id>/answer` `{answer}` | `<id>` must match `^d-[0-9]+-[a-z0-9]+$`. With empty `approvers` → 403 `no_approvers` (fails closed). The identity is then checked **before anything is written**, with the rule of `board answer` (`approvers`; for a production decision, gate or stage, `release_managers`, falling back to `approvers`): not allowed → 403 `not_approver`, audited, file untouched (so it can never cancel an approver's answer that waits for the relay). `board answer` exit 8 (the gate's task was busy) → 409 `task_busy`: try again. Otherwise `board answer <id> --answer-file <tmp> --by <identity>` (argv, no shell; the answer goes by a 0600 file under `$BOARD_HOME` that is removed afterwards, so `-`, `--help` or `--answer-file` typed as an answer are recorded literally) → 200 `{status: "answered"}`. For `kind: "permission"` (`answer` = `allow`\|`deny`; `allow` with `summary_truncated` → 409 `review_in_session`), it then runs `board press <from> <answer> --expect <tool_use_id>` → 200 `{status: "relayed"}`; exit 3 → 409 `stale`; exit 4 → 403 `press_refused`; exit 7 → 409 `screen_not_ready` (the decision is pending again; the body adds `scrolled`, `attempts`, `question` and `elsewhere`). A pane question (`source: "pane"`) that is not `pressable` → 409 `answer_in_session`, untouched. A pressable form of several questions takes `{options: [i, j, ...]}` instead of `answer` (2–4 numbers, one per question, 1–8, no `answer`/`option`); a wrong count, a number out of its question's range, a boolean, free text, or `options` on any other decision → 400 `bad_options`, untouched. It runs `board answer <id> --options i,j --by <identity>`, then `board press` like below. With free text for some questions, or a multi-select question (alone or in a form), it takes `{answers: [{question_index, option} \| {question_index, text} \| {question_index, labels}, ...]}` instead (one entry per question, in order, exactly one of `option` 1–8, `text` or `labels` per entry, no `options`/`answer`/`option`; `labels` — a list of exact, distinct option labels, `[]` allowed — for and only for a multi-select question; 1–4 entries, 1 only for a lone multi-select question; else 400 `bad_answers`); text is cleaned as by `board answer --form-file` and must then be 1–200 characters, not ending in `\;` and not the "Type something" row itself (else 400 `bad_answers`; `question_index`, when given, an integer equal to the entry's position), and each text is screened by the secret guard before anything is written: a request for a secret or a secret-shaped value → 400 `held_answer`, audited; it goes to `board answer <id> --form-file <0600 tmp file> --by <identity>` (removed afterwards), then `board press`; an optional `option` (1–10, a pane question's clicked button) goes to `board answer --option` (mismatch → 400 `bad_option`, untouched; `option` on any other decision → 400); otherwise, when `board answer` set `relay: "press"`, it runs `board press <from> answer --expect <tool_use_id>` with the same results (plus exit 5 → 409 `partial`; with `box: true` in the body when a box of a multi-select question did not flip, `status_reason: "partial_box"`: a digit may be left in "Type something"), and with `relay: "operator"` it returns 200 `{status: "answered"}` for the operator to relay. A decision already `relayed`/`stale`/`timeout` → 409 `gone`; one the committee decided (`answered_by: "committee"`, or `board answer` exit 9) → 409 `committee_decided`, audited. |
+| `GET /api/done-tickets?before=&limit=&away=` | the done-tickets list (the page's "Done tickets" section, see "Tickets: done"). `X-Board: 1` and no cross-site `Sec-Fetch-Site` (else 403 `csrf`, before identity); any identity that may read the board, as for `/api/messages`. Newest first by `at`, then id; `before` is the cursor `<at>.<id>` of the last record shown, `limit` 1..100 (default 50), `away` `current` (the away period now) or `last` (the last one that ended; none → an empty list). → 200 `{items, next, away: {current, last}}`; each item `{id, at, provider, key, title, url, note, how, by, session, task_id}`, through the same viewer filter as the state (emails for owners only). A bad parameter → 400 `bad_request`. Local files only: never a tracker call |
 | `GET /api/messages?before=&limit=&to=&q=` | the message history (the page's History view). `X-Board: 1` and no cross-site `Sec-Fetch-Site` (else 403 `csrf`, before identity); any identity that may read the board. Threads by latest activity (the latest of created_at, released_at and the replies), then id, newest first; `before` is the cursor `<last_activity_at>.<id>` of the last thread already shown (strictly older ones follow), `limit` 1..50 (default 20), `to` a session code (threads sent, relayed or routed to it, or that it replied to: the page's session filter means the same), `triage` or `all`, `q` text (at most 200 chars, case-insensitive) in the to / by / body / ticket and the replies. Each thread goes through the same viewer filter as `/api/state` before it is searched, so a search never matches text the viewer would not see. → 200 `{messages, replies, next}`; `next` is the cursor for the following page, `null` at the end. A bad parameter → 400 `bad_request`. Read-only; nothing is deleted on disk |
 | `POST /api/uploads` (raw image bytes) | one image for a message about to be sent (see "Message attachments"). Same Host / identity / CSRF checks as every POST; only `approvers` ∪ `release_managers` ∪ `askers` (else 403 `not_approver`, audited, body not read). `Content-Type` must be `image/png`, `image/jpeg`, `image/gif` or `image/webp` (else 415 `image_only`); `Content-Length` required (411), 0 → 400 `empty`, over 5 MiB → 413 `too_large` (before reading); the bytes must be one of those four formats (else 415 `not_image`; the stored type is the one the bytes show). `X-Filename`: the percent-encoded file name, display text only. Caps: 12 unsent images per uploader (429 `too_many_pending`), 64 MiB per uploader per day and 128 MiB held in all (48 MiB for an asker) (429 `quota`), 256 MiB on disk, of which askers together fill at most 192 MiB so approvers keep 64 MiB (507 `storage_full`; "askers" by `fleet.yaml` now, not when each image was uploaded). The image store's lock not free within 5 s → 503 `busy`. Stored → 201 `{id, name, size, type}`, audited (`upload`) |
 | `POST /api/uploads/<id>/delete` `{}` | the composer's ✕: deletes the caller's own upload that no message carries yet → 204, audited (`upload-delete`). Same Host / identity / CSRF checks, and like an upload only `approvers` ∪ `release_managers` ∪ `askers` (else 403 `not_approver`, audited); the lock not free within 5 s → 503 `busy`; an invalid id → 400 `bad_id`; an unknown id and someone else's alike → 404 `not_found`; one a message carries → 409 `in_use` (it ages out) |
@@ -1292,6 +1300,61 @@ other tickets, or repos outside the ticket's scope; any red line. Merge and prod
 `[BOARD decision]` or the owner in the pane. Only the exact format, only from `BOARD`, only when the
 link confirms it; the same text from any other session, or forwarded, is information. Consensus
 and API keys can never take a ticket. A `released` relay ends that authority.
+
+### Tickets: done
+
+A list of finished tickets, newest first, so the owner sees on their return what was done while
+they were away (`lib/done_tickets.py`). Sessions usually close tickets in their tracker directly,
+so the main source is the session's own report; the board-native sources catch tickets taken
+through the board.
+
+```
+$BOARD_HOME/tickets/done.jsonl   # one record per line, 0600, written under tickets/done.lock
+  {id: "k-<ms>-<6 hex>", at, provider: "<tracker>"|null, key, title, url: "https://..."|null,
+   note|null, how, by|null, session|null, task_id|null}
+$BOARD_HOME/away-last.json       # {since, until}: the last away period that ended, 0600
+```
+
+| `how` | written when |
+|---|---|
+| `reported` | a session runs `board ticket done <REF> --title "<title>" --from <CODE> [--url <https>] [--note "<short>"]` (the worker protocol asks for it when it moves a ticket to done in its tracker; `by` and `session` = CODE) |
+| `task_done` | `board task done <ID>` on a task that has a `ticket` (from a take) |
+| `maintain` | `board task stage <ID> maintain` on such a task |
+| `transition` | a board transition (route or CLI, by an approver) whose refetched ticket has `status_category: done`; `by` is the approver |
+| `upstream` | `GET /api/tickets/<ref>` gets `status_category: done` while the board's take of it is `active` (the Tickets panel refetches taken tickets every 5 minutes) |
+
+- **Not caught:** a ticket closed in the tracker without a report, a take or a board transition;
+  a ticket reopened later keeps its row.
+- **`board ticket done`.** REF is `KEY` or `tracker:KEY` with the tickets `KEY` pattern (a tracker
+  need not be configured: nothing is sent anywhere); `--from` a session code
+  (`[A-Za-z0-9][A-Za-z0-9_.:@-]{0,63}`), recorded as given, like `board ask --from` (no pane check);
+  `--url` https only. Bad values exit 2 and write nothing. Exit 0 prints `done <REF> recorded
+  (<id>)`, or `<REF> already recorded as done (...); nothing written`. `board ticket done --list
+  [--limit N] [--json]` prints the newest N (default 20, at most 100).
+- **Text.** Title and note: whitespace and control characters become single spaces, `[BOARD`
+  becomes `(BOARD`, the secret guard (`guard.scrub`) runs, then at most 200 characters (an empty
+  title is refused). A url that is not https is dropped (`null`).
+- **Duplicates.** A record is not written when one exists for the same KEY within 24 h whose
+  tracker is the same, or either is unnamed; or for the same `task_id` at any time. The board
+  sources never fail their caller (a task done, a transition, a ticket read).
+- **Retention.** Records older than 90 days go, and at most 2000 are kept; trimmed (atomic
+  rewrite) on write.
+- **Audit.** `{type: "ticket", action: "done", provider, key, how, by, id, task_id?}` in
+  `events.jsonl`.
+- **Away windows.** `board away off` writes `away-last.json` with the record's `since` and now;
+  board-serve writes it too when it notices the owner-away file gone without `away off` (removed by
+  hand). The state's `done_tickets.badge` counts records in the current away period, or in the last
+  one for 24 h after it ended (`badge_window`).
+- **Who sees it** (owner decision): every identity that may read the board, titles included (they
+  were scrubbed when recorded): `GET /api/done-tickets` and the page section. Not on `/api/v1` and
+  not in the Artifact mirror's list (the state summary has no titles).
+- **Board page** (`artifact/board.html`, section "Done tickets", with its own nav entry): rows of
+  KEY (an https link when there is a url), title, session, source and note, with the time; Load
+  more pages by 50. While the owner is away, and for 24 h after the last away period, a banner
+  counts what was done in it, the rows in it are marked "while away", the nav entry carries the
+  count, and "Only while away" filters the list (`?away=current|last`). The list is fetched when
+  the state's `done_tickets.latest_at` or away windows change; nothing polls. Demo mode has sample
+  rows; in Artifact mode the section says the list lives on the self-hosted board.
 
 ## Lifecycle stages & gates (agent-ready SDLC)
 
