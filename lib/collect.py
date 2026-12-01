@@ -52,6 +52,9 @@ Usage: collect.py [--no-notify] [--baseline] [--verbose] [--apply-rc] [--scan-li
   also hold its milestone notification (off unless fleet.yaml pomodoro.notify).
 - Reminders: every run (not with --no-notify or --baseline) fires the owner's due reminders
   (lib/reminders.py, reminders.json): T - lead, T, snoozes; each once, persisted.
+- Release probes (lib/release_probe.py): with --apply-rc (the looping board-collect), when
+  fleet.yaml releases.probes is set and its interval has passed or the page asked for a check
+  (releases/probe-trigger.json), `release_probe.py run` starts in the background under its own lock.
 """
 import fcntl
 import getpass
@@ -78,6 +81,7 @@ import resume  # noqa: E402
 import rc  # noqa: E402
 import pomodoro  # noqa: E402
 import reconcile  # noqa: E402
+import release_probe  # noqa: E402
 import reminders  # noqa: E402
 import resources  # noqa: E402
 import scheduler  # noqa: E402
@@ -879,6 +883,13 @@ def main(argv):
         except Exception as exc:  # noqa: BLE001 - never breaks the collector
             if verbose:
                 print("desk: %s: %s" % (type(exc).__name__, exc))
+    if "--apply-rc" in argv:
+        try:  # release probes (lib/release_probe.py): every interval_minutes or on request, in the background
+            if release_probe.due(home, cfg, now) and release_probe.spawn(home) and verbose:
+                print("release probes: running in the background")
+        except Exception as exc:  # noqa: BLE001 - never breaks the collector
+            if verbose:
+                print("release probes: %s: %s" % (type(exc).__name__, exc))
     if "--no-notify" not in argv:
         for r in notify.tick():
             if verbose and r.get("status") not in (None, "deduped"):

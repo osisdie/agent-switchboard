@@ -142,6 +142,8 @@ start
 echo "state:"
 eq "GET /api/state 200" "$(req GET /api/state)" "200"
 eq "state keys" "$(body 'keys | join(",")')" "account,advice,approvals,approver,asker,asker_route,availability,away_decisions,can_message,consensus,decisions,done_tickets,generated_at,ledger,lessons,local_model,me,messages,messages_older,mode,notify,operator,owner,owner_away,page_version,pomodoro,rc,releases,replies,resources,scheduler,sessions,tasks,writable"
+eq "releases summary keys (counts and times, no names)" "$(body '.releases | keys | join(",")')" "allowlist_sig,environments,latest_at,links_sig,pending,probes,production,repos,total"
+eq "  probes summary keys (counts and times only)" "$(body '.releases.probes | keys | join(",")')" "checked_at,enabled,errors,queued,running"
 eq "page_version is the hash of artifact/board.html" "$(body .page_version)" "$(sha256sum "$REPO/artifact/board.html" | cut -c1-12)"
 pv="$(body .page_version)"
 req GET / >/dev/null
@@ -516,6 +518,14 @@ eq "POST non-JSON refused" "$(post /api/messages 'not json')" "400"
 eq "bad to refused" "$(post /api/messages '{"to":"../x","body":"x"}')" "400"
 eq "to with a trailing newline refused" "$(post /api/messages '{"to":"CP\n","body":"x"}')" "400"
 eq "no message written by refused POSTs" "$(find "$BOARD_HOME/messages" -maxdepth 1 -name '*.json' | wc -l | tr -d ' ')" "1"
+
+# ---------------------------------------------------------------- release probes (POST /api/releases/probe)
+echo "release probes:"
+eq "POST /api/releases/probe cross-origin refused" "$(req POST /api/releases/probe -H 'Content-Type: application/json' -H 'X-Board: 1' -H 'Origin: https://evil.example' --data-binary '{}')" "403"
+eq "POST /api/releases/probe without probes configured: 409" "$(post /api/releases/probe '{}')" "409"
+eq "  error not_configured" "$(body .error)" "not_configured"
+eq "  a body naming a command is refused" "$(post /api/releases/probe '{"repo":"app","argv":["/bin/sh"]}')" "400"
+[ -e "$BOARD_HOME/releases/probe-trigger.json" ] && bad "  nothing queued" || ok "  nothing queued"
 
 # ---------------------------------------------------------------- messages
 echo "messages:"

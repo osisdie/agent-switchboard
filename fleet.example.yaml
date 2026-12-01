@@ -346,6 +346,22 @@ sessions:
 #     commit: "https://git.example.com/org/{path}/-/commit/{commit}"
 #     ticket: "https://tracker.example.com/browse/{key}"
 #   ticket_prefixes: [ABC, OPS]     # keys like ABC-123
+#   # Probes (optional; docs/contract.md "Releases: probes"): the board checks release state itself
+#   # with YOUR commands. Each prints one JSON object:
+#   #   {"repo": "app", "tag": "v1.2.0", "stage": "tagged|promoted",
+#   #    "envs": {"prod": {"tag": "v1.1.0", "stage": "pinned|live"}}, "note": "one line"}
+#   # argv only (no shell), argv[0] an absolute path; env: HOME is your real home (a CLI's login config
+#   # under ~/.config works), PATH=/usr/local/bin:/usr/bin:/bin unless you override it here (write
+#   # absolute directories, e.g. for tools in ~/.local/bin); nothing of the board's is passed.
+#   probes:
+#     interval_minutes: 60          # 10..1440; plus "Check now" on the panel and `board release probe`
+#     timeout_seconds: 30           # 5..120 per command; on timeout its process group is killed
+#                                   # (Linux: also what it left in a session of its own)
+#     command:                      # shared: the repo name is appended as the last argument
+#       argv: [/home/you/bin/release-probe, --quiet]
+#       env: {PATH: "/home/you/.local/bin:/usr/local/bin:/usr/bin:/bin"}
+#     commands:                     # per repo (overrides `command`; nothing appended)
+#       api: {argv: [/home/you/bin/release-probe-api]}
 
 # tickets:
 #   cache_ttl_seconds: 60       # a fetched ticket is served from $BOARD_HOME/tickets/cache this long
