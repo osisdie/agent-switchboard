@@ -1326,14 +1326,18 @@ $BOARD_HOME/away-last.json       # {since, until}: the last away period that end
 - **Not caught:** a ticket closed in the tracker without a report, a take or a board transition;
   a ticket reopened later keeps its row.
 - **`board ticket done`.** REF is `KEY` or `tracker:KEY` with the tickets `KEY` pattern (a tracker
-  need not be configured: nothing is sent anywhere); `--from` a session code
-  (`[A-Za-z0-9][A-Za-z0-9_.:@-]{0,63}`), recorded as given, like `board ask --from` (no pane check);
-  `--url` https only. Bad values exit 2 and write nothing. Exit 0 prints `done <REF> recorded
+  need not be configured: nothing is sent anywhere); `--from` a session of this board (a code in
+  `fleet.yaml` or the snapshot, as for a take; else `unknown_session`, exit 2), with no pane check,
+  like `board ask --from`; `--url` https, without a user or password (no `@` before the path), at
+  most 500 bytes, no spaces or quotes. Bad values exit 2 and write nothing. Exit 0 prints `done <REF> recorded
   (<id>)`, or `<REF> already recorded as done (...); nothing written`. `board ticket done --list
   [--limit N] [--json]` prints the newest N (default 20, at most 100).
-- **Text.** Title and note: whitespace and control characters become single spaces, `[BOARD`
-  becomes `(BOARD`, the secret guard (`guard.scrub`) runs, then at most 200 characters (an empty
-  title is refused). A url that is not https is dropped (`null`).
+- **Text.** Title and note: format characters (Unicode `Cf`: bidi overrides, zero-width) are
+  removed, whitespace and control characters become single spaces, the secret guard
+  (`guard.scrub`) runs, then `messages.defang` (`[BOARD` and its bracket and letter lookalikes,
+  such as a fullwidth `［BOARD`, lose the bracket), then at most 200 characters (an empty title is
+  refused). A url the CLI would refuse is dropped (`null`) when a board source records it; a kept
+  url goes through the secret guard (secret-looking query parameters are redacted).
 - **Duplicates.** A record is not written when one exists for the same KEY within 24 h whose
   tracker is the same, or either is unnamed; or for the same `task_id` at any time. The board
   sources never fail their caller (a task done, a transition, a ticket read).
@@ -1343,8 +1347,13 @@ $BOARD_HOME/away-last.json       # {since, until}: the last away period that end
   `events.jsonl`.
 - **Away windows.** `board away off` writes `away-last.json` with the record's `since` and now;
   board-serve writes it too when it notices the owner-away file gone without `away off` (removed by
-  hand). The state's `done_tickets.badge` counts records in the current away period, or in the last
-  one for 24 h after it ended (`badge_window`).
+  hand; a record without `since` then starts when board-serve first saw it; a failed write is
+  logged and not retried). The state's `done_tickets.badge` counts records in the current away
+  period, or in the last one for 24 h after it ended (`badge_window`). An owner-away record without
+  `since` opens no current window (`away.current: null`); `board away off` then uses the file's
+  mtime as `since`.
+- **Reads.** The whole file is read (retention bounds it); readers reuse it while its inode, size
+  and mtime are unchanged.
 - **Who sees it** (owner decision): every identity that may read the board, titles included (they
   were scrubbed when recorded): `GET /api/done-tickets` and the page section. Not on `/api/v1` and
   not in the Artifact mirror's list (the state summary has no titles).

@@ -33,9 +33,11 @@ usage: board ticket get REF [--refresh] [--json]
               comment (footer "(via agent-switchboard, session CODE)") or the move to the tracker's
               take.transition (in progress) only. Never pass someone else's identity in --by.
   done        record that a ticket was completed (the board's "Done tickets" list): a session that
-              moved REF to done in its tracker runs it with its own code in --from. No tracker call;
-              the title and note are scrubbed and cut to 200 characters, the url must be https. The
-              same KEY again within 24 h is a duplicate: nothing is written, exit 0.
+              moved REF to done in its tracker runs it with its own code in --from (a session of
+              this board, else unknown_session, exit 2). No tracker call; the title and note are
+              scrubbed and cut to 200 characters, the url must be https, without a user or
+              password, at most 500 bytes. The same KEY again within 24 h is a duplicate: nothing
+              is written, exit 0.
               --list: the newest first (default 20, at most 100).
 
 Exit codes: 0 ok, 1 error (upstream, auth, unconfigured, already taken, not taken; doctor: a
@@ -268,11 +270,17 @@ def cmd_done(args):
     (ref,), _, op = parse(args, opts=("--title", "--from", "--url", "--note"))
     if "--title" not in op or "--from" not in op:
         raise Usage()
-    if "--url" in op and not done_tickets.URL_RE.fullmatch(op["--url"].strip()):
-        sys.stderr.write("board ticket: --url must be an https URL\n")
+    why = done_tickets.url_problem(op["--url"]) if "--url" in op else None
+    if why:
+        sys.stderr.write("board ticket: %s\n" % why)
+        return 2
+    home = fleet.ensure_home()
+    if not writes.known_session(home, op["--from"]):
+        sys.stderr.write("board ticket: unknown_session: --from %s is not a session on this board (fleet.yaml or the "
+                         "snapshot)\n" % fleet.safe_text(op["--from"])[:64])
         return 2
     try:
-        rec, dup = done_tickets.record(fleet.ensure_home(), ref, op["--title"], "reported", by=op["--from"], session=op["--from"],
+        rec, dup = done_tickets.record(home, ref, op["--title"], "reported", by=op["--from"], session=op["--from"],
                                        url=op.get("--url"), note=op.get("--note"))
     except done_tickets.Bad as exc:
         sys.stderr.write("board ticket: %s\n" % fleet.safe_text(exc))

@@ -4769,7 +4769,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       : DT.err ? tr('Could not load done tickets: {why}', { why: DT.err }) : '';
     note.hidden = !note.textContent;
     if (usable && !S.demo) {
-      const sum = S.doneSum || {}, sig = JSON.stringify([sum.latest_at || null, sum.away || null]);
+      const sum = S.doneSum || {}, sig = JSON.stringify([sum.latest_at || null, sum.total || 0, sum.away || null]);
       if (sig !== DT.seen && !DT.loading) { DT.seen = sig; DT.away = sum.away || null; dtFetch(false); return; }
     }
     const all = S.demo ? DT.demo : DT.items;
@@ -4781,9 +4781,10 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     const bar = $('#dt-away');
     bar.hidden = !(usable && w);
     if (w) {
+      const one = count === 1, vars = { since: dtWhen(w.since), until: w.until ? dtWhen(w.until) : '', n: count };
       $('#dt-away-text').textContent = w.which === 'current'
-        ? tr('Owner away since {since}: {n} tickets done since then.', { since: dtWhen(w.since), n: count })
-        : tr('While the owner was away ({since} – {until}): {n} tickets done.', { since: dtWhen(w.since), until: dtWhen(w.until), n: count });
+        ? tr(one ? 'Owner away since {since}: {n} ticket done since then.' : 'Owner away since {since}: {n} tickets done since then.', vars)
+        : tr(one ? 'While the owner was away ({since} – {until}): {n} ticket done.' : 'While the owner was away ({since} – {until}): {n} tickets done.', vars);
       $('#dt-only').checked = DT.only;
     }
     const list = $('#dt-list'); list.textContent = '';
@@ -7159,7 +7160,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   // section again on load and whenever another one arrives.
   const SECTIONS = ['decisions', 'consensus', 'lifecycle', 'board', 'resources', 'lessons', 'reminders', 'tickets', 'done-tickets', 'messages', 'approvals'];
   const SEC_KEY = 'switchboard.secFolded';
-  const SEC_BADGE = { decisions: 'nav-dec', consensus: 'nav-cons', lifecycle: 'nav-life', board: 'nav-board', resources: 'nav-res', lessons: 'nav-ls', reminders: 'nav-rm', messages: 'nav-msg', approvals: 'nav-appr' };
+  const SEC_BADGE = { decisions: 'nav-dec', consensus: 'nav-cons', lifecycle: 'nav-life', board: 'nav-board', resources: 'nav-res', lessons: 'nav-ls', reminders: 'nav-rm', 'done-tickets': 'nav-dt', messages: 'nav-msg', approvals: 'nav-appr' };
   const secFolded = (() => {
     let v = null;
     try { v = JSON.parse(localStorage.getItem(SEC_KEY) || 'null'); } catch (e) { v = null; }
@@ -7198,7 +7199,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       b.setAttribute('aria-expanded', folded ? 'false' : 'true');
       b.setAttribute('aria-label', tr(folded ? 'Expand section {name}' : 'Collapse section {name}', { name }));
       b.title = b.getAttribute('aria-label');
-      const badge = SEC_BADGE[id] && document.getElementById(SEC_BADGE[id]);
+      const el = SEC_BADGE[id] && document.getElementById(SEC_BADGE[id]), badge = el && !el.hidden ? el : null;   // a hidden badge (done tickets, nobody away) shows nothing
       sum.textContent = badge ? badge.textContent : '';
       // Board's count turns hot while a session there waits on the owner
       const hot = id === 'board' ? S.sessions.some((x) => colOf(x) === 'needs') : !!badge && badge.classList.contains('hot');
@@ -8063,7 +8064,9 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       "Done tickets live on the self-hosted board. Use board ticket done --list in a terminal, or open the board served by board-serve.": "已完成的工單在自架的看板上。請在終端機執行 board ticket done --list，或開啟 board-serve 提供的看板。",
       "Could not load done tickets: {why}": "無法載入已完成的工單：{why}",
       "Owner away since {since}: {n} tickets done since then.": "主人自 {since} 起不在：之後完成了 {n} 張工單。",
+      "Owner away since {since}: {n} ticket done since then.": "主人自 {since} 起不在：之後完成了 {n} 張工單。",
       "While the owner was away ({since} – {until}): {n} tickets done.": "主人不在期間（{since} – {until}）：完成了 {n} 張工單。",
+      "While the owner was away ({since} – {until}): {n} ticket done.": "主人不在期間（{since} – {until}）：完成了 {n} 張工單。",
       "No tickets done while the owner was away.": "主人不在期間沒有完成的工單。",
       "No done tickets yet.": "還沒有已完成的工單。",
       "A session that closes a ticket runs board ticket done KEY --title \"…\" --from CODE.": "session 關閉工單時，執行 board ticket done KEY --title \"…\" --from CODE。",

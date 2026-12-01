@@ -2599,9 +2599,13 @@ away_set() {
     echo "owner is not away; nothing to do"
     return 0
   fi
+  # The period that just ended, for the board's "done while you were away" (lib/done_tickets.py);
+  # a record without `since` started when the file was last written.
+  local away_since
+  away_since="$(jq -r '.since // empty' <<<"$cur" 2>/dev/null)"
+  [ -n "$away_since" ] || away_since="$(( $(stat -c %Y "$AWAY_FILE" 2>/dev/null || stat -f %m "$AWAY_FILE" 2>/dev/null || echo 0) * 1000 ))"
   rm -f "$AWAY_FILE" || die "cannot remove $AWAY_FILE"
-  # The period that just ended, for the board's "done while you were away" (lib/done_tickets.py)
-  python3 "$REPO/lib/done_tickets.py" away-last "$(jq -r '.since // 0' <<<"$cur" 2>/dev/null || echo 0)" "$now" || true
+  python3 "$REPO/lib/done_tickets.py" away-last "$away_since" "$now" || true
   local returned
   returned="$(consensus_owner_back "$now" "$by")"
   local frozen

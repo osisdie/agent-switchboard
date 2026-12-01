@@ -688,7 +688,8 @@ return what was done while you were away. Every board reader sees it, titles inc
 - **Away.** While the owner is away, and for a day after `board away off`, a banner and a badge
   count the tickets done in that period, and "Only while away" filters the list to it.
 - Titles and notes are scrubbed by the secret guard and cut to 200 characters; links must be
-  https. The same ticket again within 24 h is ignored. Records are kept 90 days (at most 2000).
+  https, with no user or password in them. `--from` must be a session of this board. The same
+  ticket again within 24 h is ignored. Records are kept 90 days (at most 2000).
 
 ### Session actions: Remote Control and compact
 

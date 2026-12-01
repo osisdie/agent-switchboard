@@ -218,13 +218,22 @@ def main():
             page.wait_for_timeout(2000)
             v = view()
             check("viewer: last away banner", v["banner"] and "While the owner was away" in v["banner"]
-                  and "1 tickets done" in v["banner"], v["banner"])
+                  and "1 ticket done." in v["banner"], v["banner"])
             check("viewer: badge 1", v["badge"] == "1", v["badge"])
             page.check("#dt-only")
             page.wait_for_timeout(800)
             check("viewer: only while away (server filter)", view()["keys"] == ["WEB-9"], view()["keys"])
             page.uncheck("#dt-only")
             page.wait_for_timeout(800)
+
+            evil = '<img src=x onerror="window.__dtPwned=1">'
+            r = board(env, "ticket", "done", "WEB-66", "--title", evil, "--from", "WEB", "--note", "<b>bold</b>")
+            check("cli: html-looking title recorded", r.returncode == 0, r.stderr)
+            page.wait_for_timeout(2000)
+            got = page.evaluate("""() => ({ title: document.querySelector('#dt-list .dt-title').textContent,
+              imgs: document.querySelectorAll('#dt-list img, #dt-list b').length, pwned: window.__dtPwned === 1 })""")
+            check("html title renders as text, no element, no handler", got["title"] == evil and got["imgs"] == 0
+                  and not got["pwned"], got)
 
             for i in range(55):
                 board(env, "ticket", "done", "BULK-%d" % i, "--title", "Bulk %d" % i, "--from", "API")
@@ -234,7 +243,7 @@ def main():
             page.click("#dt-more")
             page.wait_for_timeout(800)
             v = view()
-            check("viewer: all 58 after Load more", len(v["keys"]) == 58 and not v["more"], len(v["keys"]))
+            check("viewer: all 59 after Load more", len(v["keys"]) == 59 and not v["more"], len(v["keys"]))
             check("viewer: no overflow", not v["overflow"] and not v["rowOverflow"], v)
             srv.terminate()
             srv.wait(10)

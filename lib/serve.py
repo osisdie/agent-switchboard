@@ -728,13 +728,18 @@ class StateBuilder:
         # guardrails"): whatever reached $BOARD_HOME, no secret value leaves through the page.
         owner_away = away.away_record(self.home)
         if owner_away:
-            self.away_since = owner_away.get("since")
+            # a record without `since` is still away: then the period began when this board first saw it
+            self.away_since = owner_away.get("since") or self.away_since or now_ms()
         elif self.away_since:
             # the owner-away file went away without `board away off` (removed by hand): that
-            # period ended now, unless away off already recorded it
-            if (done_tickets.away_windows(self.home)["last"] or {}).get("since") != self.away_since:
-                done_tickets.write_away_last(self.home, self.away_since, now_ms())
-            self.away_since = None
+            # period ended now, unless away off already recorded it. A failed write is logged and
+            # forgotten, so it never repeats on every rebuild.
+            since, self.away_since = self.away_since, None
+            try:
+                if (done_tickets.away_windows(self.home)["last"] or {}).get("since") != since:
+                    done_tickets.write_away_last(self.home, since, now_ms())
+            except OSError as exc:
+                log("done tickets: away-last.json not written (%s)" % type(exc).__name__)
         return guard.scrub_tree({"sessions": sessions, "decisions": decisions, "tasks": tasks[:50],
                 "approvals": approvals[:100], "messages": messages, "replies": replies,
                 "messages_older": len(threads) - len(window),

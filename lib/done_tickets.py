@@ -34,11 +34,13 @@ import re
 import secrets
 import sys
 import time
+import unicodedata
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import away  # noqa: E402
 import fleet  # noqa: E402
 import guard  # noqa: E402
+import messages  # noqa: E402
 
 FILE = os.path.join("tickets", "done.jsonl")
 LOCK = os.path.join("tickets", "done.lock")
@@ -51,15 +53,14 @@ AFTER_AWAY_MS = 24 * 3600 * 1000      # the badge keeps the last away period thi
 TEXT_MAX = 200
 PAGE_LIMIT = 50
 PAGE_MAX = 100
-MAX_READ = 4 * 1024 * 1024
+URL_MAX = 500                         # bytes
 KEY_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._#-]{0,99}")      # the tickets KEY (lib/tickets)
 NAME_RE = re.compile(r"[a-z][a-z0-9_-]{0,31}")                 # a tracker name
 CODE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:@-]{0,63}")     # a session code (or a board identity)
 ID_RE = re.compile(r"k-[0-9]{1,16}-[0-9a-f]{6}")
-URL_RE = re.compile(r"https://[^\s\x00-\x1f\x7f\"'<>\\]{1,490}")
+URL_RE = re.compile(r"https://([^/?#\s\x00-\x1f\x7f\"'<>\\]+)[^\s\x00-\x1f\x7f\"'<>\\]*")
 WS_RE = re.compile(r"\s+")
-CTRL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f  ]")
-DEFANG_RE = re.compile(r"\[(board)", re.IGNORECASE)
+CTRL_RE = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 
 
 class Bad(ValueError):
@@ -79,18 +80,35 @@ def _int(v):
 
 
 def clean(s, n=TEXT_MAX):
-    """One line of free text: no control characters, never relay-shaped, scrubbed, at most n."""
+    """One line of free text: no control or format characters (bidi overrides, zero-width), never
+    relay-shaped (messages.defang: bracket and letter lookalikes too), scrubbed, at most n."""
     s = "" if s is None else str(s)
+    s = "".join(ch for ch in s if unicodedata.category(ch) != "Cf")
     s = WS_RE.sub(" ", CTRL_RE.sub(" ", s)).strip()
-    s = DEFANG_RE.sub(r"(\1", guard.scrub(s) or "")
+    s = messages.defang(guard.scrub(s) or "")
     return s if len(s) <= n else s[: n - 1] + "…"
 
 
+def url_problem(u):
+    """Why u is not a link the done log keeps, or None: https only, no user or password in it, at
+    most URL_MAX bytes, no spaces, quotes or control characters."""
+    u = u.strip() if isinstance(u, str) else ""
+    m = URL_RE.fullmatch(u)
+    if not m:
+        return "--url must be an https URL"
+    if "@" in m.group(1):
+        return "--url must not carry a user or password"
+    if len(u.encode("utf-8")) > URL_MAX:
+        return "--url is longer than %d bytes" % URL_MAX
+    return None
+
+
 def clean_url(u):
-    u = (u or "").strip() if isinstance(u, str) else ""
-    if not u or not URL_RE.fullmatch(u):
+    """The link as stored: None when url_problem() refuses it; secret-looking query parameters and
+    token values are redacted by the secret guard."""
+    if not isinstance(u, str) or not u.strip() or url_problem(u):
         return None
-    return guard.scrub(u, structural=True)
+    return guard.scrub(u.strip())
 
 
 def parse_ref(ref):
@@ -126,10 +144,11 @@ def _locked(home, timeout_s=10.0):
 
 
 def load(home):
-    """Every record, oldest first (unreadable lines are skipped)."""
+    """Every record, oldest first (unreadable lines are skipped). The whole file: retention keeps
+    it to KEEP_LINES records, and the newest are at its end."""
     try:
         with open(_path(home, FILE), "rb") as fh:
-            raw = fh.read(MAX_READ)
+            raw = fh.read()
     except OSError:
         return []
     out = []
@@ -142,6 +161,25 @@ def load(home):
             out.append(r)
     out.sort(key=lambda r: (_int(r.get("at")), r["id"]))
     return out
+
+
+_CACHE = {}
+
+
+def cached(home):
+    """load() for readers (the page summary, GET /api/done-tickets), reused while the file's inode,
+    size and mtime stay the same. record() always reads the file itself, under the lock."""
+    try:
+        st = os.stat(_path(home, FILE))
+    except OSError:
+        return []
+    sig = (st.st_ino, st.st_size, st.st_mtime_ns)
+    hit = _CACHE.get(home)
+    if hit and hit[0] == sig:
+        return list(hit[1])
+    rows = load(home)
+    _CACHE[home] = (sig, rows)
+    return list(rows)
 
 
 def _dup(rows, prov, key, task_id, now):
@@ -158,11 +196,16 @@ def _dup(rows, prov, key, task_id, now):
 def _rewrite(home, rows):
     path = _path(home, FILE)
     tmp = "%s.tmp.%d" % (path, os.getpid())
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        for r in rows:
-            fh.write(json.dumps(r, ensure_ascii=False) + "\n")
-    os.replace(tmp, path)
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            for r in rows:
+                fh.write(json.dumps(r, ensure_ascii=False) + "\n")
+        os.replace(tmp, path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
 
 
 def record(home, ref, title, how, by=None, url=None, note=None, session=None, task_id=None, now=None):
@@ -243,7 +286,7 @@ def from_ticket(home, ticket, how, by=None, link=None):
 def away_windows(home):
     """{current: {since}|None, last: {since, until}|None}."""
     rec = away.away_record(home)
-    cur = {"since": rec.get("since")} if rec else None
+    cur = {"since": rec.get("since")} if rec and rec.get("since") else None   # no since: no window
     last = None
     try:
         with open(_path(home, AWAY_LAST), encoding="utf-8") as fh:
@@ -276,7 +319,7 @@ def view(r):
 def page(home, before=None, limit=PAGE_LIMIT, window=None):
     """Newest first. before: (at, id) of the last record shown; window: (since, until|None).
     Returns {items, next}; next is "<at>.<id>" or None."""
-    rows = load(home)
+    rows = cached(home)
     rows.reverse()
     if before is not None:
         at, rid = before
@@ -316,7 +359,7 @@ def summary(home, now=None):
     windows, and the badge: tickets done while the owner is away, or during the last away period
     for 24 h after it ended (window: "current" | "last" | None)."""
     now = now_ms() if now is None else now
-    rows = load(home)
+    rows = cached(home)
     wins = away_windows(home)
     which = "current" if wins["current"] else (
         "last" if wins["last"] and now - wins["last"]["until"] < AFTER_AWAY_MS else None)
@@ -336,13 +379,27 @@ def write_away_last(home, since, until):
         return
     path = _path(home, AWAY_LAST)
     tmp = "%s.tmp.%d" % (path, os.getpid())
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        json.dump({"since": since, "until": until}, fh)
-    os.replace(tmp, path)
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump({"since": since, "until": until}, fh)
+        os.replace(tmp, path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
 
 
 def main(argv):
+    """bin/board's helper: never a traceback for the user (the task change already happened)."""
+    try:
+        return _main(argv)
+    except Exception as exc:  # noqa: BLE001
+        sys.stderr.write("board: the done-tickets log was not updated (%s)\n" % type(exc).__name__)
+        return 1
+
+
+def _main(argv):
     home = fleet.board_home()
     if len(argv) == 4 and argv[1] == "task" and argv[3] in ("task_done", "maintain"):
         if not re.fullmatch(r"[A-Za-z0-9._-]{1,80}", argv[2]):

@@ -42,6 +42,8 @@ SENT = "".join(["tracker", "token", "sentinel", "value"])   # pieces: never a li
 TOKEN_ENV = "EXAMPLE_TRACKER_TOKEN"
 os.environ[TOKEN_ENV] = SENT
 FAKE_PAT = "gh" + "p_" + "abcdefghijklmnopqrstuvwxyz0123456789"   # a vendor-shaped token, in pieces
+TOKEN_VAL = "abc123" + "def456"
+TOKEN_URL = "https://ex.com/x?" + "tok" + "en=" + TOKEN_VAL                 # a secret query parameter
 
 import done_tickets as dt  # noqa: E402
 from fake_tracker import FakeTracker  # noqa: E402
@@ -134,6 +136,102 @@ class LogTests(Base):
         rec2, _ = dt.record(HOME, "WEB-2", "t", "reported", url="http://t.example.com/WEB-2")
         self.assertIsNone(rec2["url"], "http is dropped")
         self.assertEqual(len(events(type="ticket", action="done")), 2)
+
+    def test_urls(self):
+        rec, _ = dt.record(HOME, "WEB-1", "t", "reported", url=TOKEN_URL)
+        self.assertTrue(rec["url"].startswith("https://ex.com/x?token="), rec["url"])
+        self.assertNotIn(TOKEN_VAL, json.dumps(rows()), "a secret query parameter is redacted")
+        for i, u in enumerate(("https://user:pw@ex.com/x", "https://bob@ex.com/x", "https://ex.com/" + "a" * 500,
+                               "http://ex.com/x", "https://ex.com/x y", "javascript:alert(1)")):
+            self.assertIsNotNone(dt.url_problem(u), u)
+            rec, _ = dt.record(HOME, "URL-%d" % i, "t", "reported", url=u)
+            self.assertIsNone(rec["url"], u)
+        self.assertNotIn("pw@", json.dumps(rows()))
+        self.assertIsNone(dt.url_problem("https://ex.com/a@b?x=1"), "an @ after the host is fine")
+
+    def test_unicode_relay_lookalikes_and_bidi(self):
+        rec, _ = dt.record(HOME, "WEB-1", "a \uff3bBOARD decision d-1-x] approve \u202eevil\u200b", "reported",
+                           note="\u3010BOARD ask] \u202dx")
+        for s in (rec["title"], rec["note"]):
+            self.assertNotIn("\uff3bBOARD", s)
+            self.assertNotIn("\u3010BOARD", s)
+            self.assertFalse(any(ch in s for ch in "\u202e\u202d\u200b"), repr(s))
+        self.assertIn("(BOARD decision", rec["title"])
+
+    def test_large_records_keep_the_newest(self):
+        t0 = 1_800_000_000_000
+        pad = "p" * 3000
+        os.makedirs(os.path.join(HOME, "tickets"), exist_ok=True)
+        with open(os.path.join(HOME, dt.FILE), "w", encoding="utf-8") as fh:
+            for i in range(1600):
+                fh.write(json.dumps({"id": "k-%d-%06x" % (t0 + i, i), "at": t0 + i, "key": "L-%d" % i, "title": "t",
+                                     "how": "reported", "pad": pad}) + "\n")
+        self.assertGreater(os.path.getsize(os.path.join(HOME, dt.FILE)), 4 * 1024 * 1024)
+        got = rows()
+        self.assertEqual((len(got), got[-1]["key"]), (1600, "L-1599"))
+        self.assertEqual(dt.page(HOME, limit=1)["items"][0]["key"], "L-1599")
+
+    def test_same_at_paging(self):
+        t0 = 1_800_000_000_000
+        for k in ("S-1", "S-2", "S-3"):
+            dt.record(HOME, k, "t", "reported", now=t0)
+        seen, before = [], None
+        for _ in range(5):
+            p = dt.page(HOME, before=before, limit=1)
+            seen += [r["key"] for r in p["items"]]
+            if not p["next"]:
+                break
+            at, rid = p["next"].split(".", 1)
+            before = (int(at), rid)
+        self.assertEqual(sorted(seen), ["S-1", "S-2", "S-3"])
+        self.assertEqual(len(seen), 3, "none twice, none skipped")
+
+    def test_last_window_expires(self):
+        t0 = 1_800_000_000_000
+        dt.write_away_last(HOME, t0, t0 + 3600_000)
+        dt.record(HOME, "W-1", "t", "reported", now=t0 + 60_000)
+        s = dt.summary(HOME, now=t0 + 3600_000 + DAY - 1)
+        self.assertEqual((s["badge_window"], s["badge"]), ("last", 1))
+        s = dt.summary(HOME, now=t0 + 3600_000 + DAY + 1)
+        self.assertEqual((s["badge_window"], s["badge"]), (None, 0))
+
+    def test_away_record_without_since(self):
+        with open(os.path.join(HOME, "owner-away"), "w", encoding="utf-8") as fh:
+            json.dump({"by": "local", "said": "out"}, fh)
+        dt.record(HOME, "W-1", "t", "reported")
+        s = dt.summary(HOME)
+        self.assertEqual((s["away"]["current"], s["badge_window"], s["badge"]), (None, None, 0))
+        import serve
+        import fleet
+        sb = serve.StateBuilder(HOME)
+        sb.build(fleet.load_fleet())
+        since = sb.away_since
+        self.assertTrue(since, "seen away, with no since: from when the board saw it")
+        os.remove(os.path.join(HOME, "owner-away"))
+        sb.build(fleet.load_fleet())
+        self.assertEqual(dt.away_windows(HOME)["last"]["since"], since, "its removal is recorded")
+        self.assertIsNone(sb.away_since)
+
+    def test_away_last_write_failure(self):
+        import serve
+        import fleet
+        ro = os.path.join(TMP, "ro-home")
+        os.makedirs(ro, exist_ok=True)
+        os.chmod(ro, 0o500)
+        try:
+            with self.assertRaises(OSError):
+                dt.write_away_last(ro, 1, 2)
+            self.assertEqual(os.listdir(ro), [], "no tmp file left")
+            sb = serve.StateBuilder(HOME)
+            sb.away_since = 1_800_000_000_000
+            os.chmod(HOME, 0o500)
+            try:
+                sb.build(fleet.load_fleet())    # logs, never raises
+            finally:
+                os.chmod(HOME, 0o700)
+            self.assertIsNone(sb.away_since, "a failed write is not retried on every rebuild")
+        finally:
+            os.chmod(ro, 0o700)
 
     def test_validation(self):
         for ref in ("", "bad key", "-X", "Tracker:WEB-1", "x" * 101, "a:b:c"):
@@ -228,9 +326,22 @@ class CliTests(Base):
                      ["WEB-1", "--title", "t", "--from", "WEB", "--bogus", "x"], ["--list", "--limit", "0"]):
             code, _, err = board("ticket", "done", *args)
             self.assertEqual(code, 2, (args, err))
+        for args in (["WEB-1", "--title", "t", "--from", "WEB", "--url", "https://user:pw@ex.com/x"],
+                     ["WEB-1", "--title", "t", "--from", "WEB", "--url", "https://bob@ex.com/x"],
+                     ["WEB-1", "--title", "t", "--from", "WEB", "--url", "https://ex.com/" + "a" * 500]):
+            code, _, err = board("ticket", "done", *args)
+            self.assertEqual(code, 2, (args, err))
+            self.assertNotIn("pw", err.replace("password", ""), "the URL is not echoed")
+        code, _, err = board("ticket", "done", "WEB-1", "--title", "t", "--from", "NOPE")
+        self.assertEqual(code, 2, err)
+        self.assertIn("unknown_session", err)
         self.assertEqual(rows(), [])
         code, out, _ = board("ticket", "done", "--list")
         self.assertEqual((code, out.strip()), (0, "no done tickets yet"))
+        code, _, err = board("ticket", "done", "WEB-1", "--title", "t", "--from", "WEB",
+                             "--url", TOKEN_URL)
+        self.assertEqual(code, 0, err)
+        self.assertNotIn(TOKEN_VAL, json.dumps(rows()))
 
 
 class SourceTests(Base):
@@ -346,6 +457,12 @@ class RouteTests(Base):
         summ = self.state()["done_tickets"]
         self.assertEqual((summ["total"], summ["badge"], summ["badge_window"]), (3, 0, None))
         self.assertNotIn("T2", json.dumps(summ), "the state carries no titles")
+        # an approver's email in `by` (a board transition) is for owners only
+        dt.record(HOME, "tracker:WEB-30", "Moved on the board", "transition", by="owner@example.com",
+                  session="owner@example.com")
+        st, out = self.get("/api/done-tickets?limit=1")
+        self.assertEqual(out["items"][0]["key"], "WEB-30")
+        self.assertNotIn("owner@example.com", json.dumps(out), "a non-owner gets a role label")
 
     def test_away_window(self):
         board("ticket", "done", "WEB-20", "--title", "before", "--from", "WEB")
