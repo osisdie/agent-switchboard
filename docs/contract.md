@@ -1480,10 +1480,14 @@ releases:
   expansion: write absolute directories). Nothing else is inherited: no `BOARD_*`, token,
   webhook or other variable of the board. On timeout, on too much output, and once the command
   has exited, its process group is killed (the leader's exit is seen with `waitid(WNOWAIT)` and
-  the group killed before the leader is reaped, so a recycled id is never hit). On Linux the
-  runner is a child subreaper (`prctl(PR_SET_CHILD_SUBREAPER)`, best effort), so a process the
-  probe left in a session of its own (`setsid`) is reparented to it and killed and reaped after
-  the probe; elsewhere such a process is not covered. Once the command has exited, its pipes get
+  the group killed before the leader is reaped, so a recycled id is never hit; the reap waits at
+  most 5 s, then gives up and the result is `signal`). On Linux `release_probe.py run` and `board
+  release probe` make their process a child subreaper (`prctl(PR_SET_CHILD_SUBREAPER)`, best
+  effort; a process that only imports the module, such as board-serve or the collector, never is),
+  so a process the probe left in a session of its own (`setsid`) is reparented to it and killed and
+  reaped after the probe, while anything still in the probe's group is waited for; that sweep
+  uses WNOHANG only and gives up after 2 s, so a process stuck in the kernel never holds the run
+  lock. Elsewhere such a process is not covered. Once the command has exited, its pipes get
   1 s more; then they are closed and what was read is used (a leftover holding stdout never turns
   a clean exit into a timeout). stdout is capped at 64 KiB; stderr is read and dropped (it is never
   stored, shown, logged or audited).

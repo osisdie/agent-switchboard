@@ -21,6 +21,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 import urllib.error
 import urllib.request
 
@@ -90,12 +91,52 @@ def alive(pid):
         return True
 
 
-def reap_pid(pid):
-    """Cleanup by recorded pid only."""
-    with contextlib.suppress(OSError):
-        os.kill(pid, signal.SIGKILL)
-    with contextlib.suppress(OSError):
-        os.waitpid(pid, os.WNOHANG)
+def ident(pid):
+    """(pid, starttime) from /proc/<pid>/stat field 22, or None when it is gone."""
+    try:
+        with open("/proc/%d/stat" % pid, encoding="ascii", errors="replace") as fh:
+            return pid, fh.read().rsplit(")", 1)[-1].split()[19]
+    except (OSError, IndexError):
+        return None
+
+
+def recorded(pidf):
+    """The identity of the pid a fake probe wrote, read at once."""
+    return ident(int(slurp(pidf)))
+
+
+def reap_pid(rec):
+    """Cleanup by recorded identity only: SIGKILL only while that same process (same starttime) is
+    alive and is `sleep`; then a short bounded WNOHANG reap, only while it is still that process."""
+    if not rec:
+        return
+    pid = rec[0]
+    if ident(pid) != rec:
+        return                      # gone, or the pid is someone else's now
+    try:
+        with open("/proc/%d/cmdline" % pid, "rb") as fh:
+            cmd = fh.read().split(b"\0")[0]
+    except OSError:
+        cmd = b""
+    if alive(pid) and os.path.basename(cmd) == b"sleep":
+        with contextlib.suppress(OSError):
+            os.kill(pid, signal.SIGKILL)
+    end = time.monotonic() + 1.0
+    while time.monotonic() < end and ident(pid) == rec:
+        try:
+            if os.waitpid(pid, os.WNOHANG)[0] == pid:
+                return
+        except ChildProcessError:
+            return                  # not ours to reap (init has it)
+        time.sleep(0.02)
+
+
+def reap_new_zombies(before):
+    """Reap children of this process that appeared since `before` and are zombies (ours: safe)."""
+    for pid in rp._children() - before:  # noqa: SLF001
+        if ident(pid) and not alive(pid):
+            with contextlib.suppress(OSError):
+                os.waitpid(pid, os.WNOHANG)
 
 
 def write_fleet(probes="", extra=RELEASES, approvers="[owner@example.com]", serve_port=None):
@@ -256,48 +297,80 @@ class RunTests(Base):
         ent = self.run_one("app", timeout=1)
         self.assertLess(time.monotonic() - t0, 10)
         self.assertEqual(ent["error"], "timeout")
-        pid = int(slurp(pidf))
+        rec = None
         try:
+            rec = recorded(pidf)
             time.sleep(0.2)
-            self.assertFalse(alive(pid), "the backgrounded child went with the group")
+            self.assertFalse(rec and alive(rec[0]), "the backgrounded child went with the group")
         finally:
-            reap_pid(pid)
+            reap_pid(rec)
 
     def setsid_probe(self):
         pidf = os.path.join(OUT, "escapee.pid")
         with contextlib.suppress(OSError):
             os.unlink(pidf)
-        s = script("escape", "setsid sh -c 'echo $$ > %s; exec sleep 30' & sleep 0.3; echo '{\"repo\": \"app\"}'" % pidf)
+        s = script("escape", "setsid sh -c 'echo $$ > %s; exec sleep 30' & while [ ! -s %s ]; do sleep 0.05; done; "
+                             "echo '{\"repo\": \"app\"}'" % (pidf, pidf))
         write_fleet(probes_yaml([s], repo="app"))
         return pidf
 
     def test_setsid_escape_is_swept(self):
+        reaper = rp.enable_reaper()     # as main() does for run / probe; this test process stays one
         pidf = self.setsid_probe()
-        t0 = time.monotonic()
-        ent = self.run_one("app", timeout=20)
-        took = time.monotonic() - t0
-        pid = int(slurp(pidf))
-        try:
-            self.assertTrue(ent["ok"], ent)
-            self.assertLess(took, 5, "a clean exit is not a timeout")
-            if rp._subreaper():  # noqa: SLF001 - Linux: reparented here and swept
-                time.sleep(0.2)
-                self.assertFalse(alive(pid), "the setsid process was killed after the probe")
-        finally:
-            reap_pid(pid)
-
-    def test_setsid_escape_without_sweep_still_ends(self):
-        pidf = self.setsid_probe()
-        saved = list(rp._SUBREAPER)  # noqa: SLF001
-        rp._SUBREAPER[:] = [False]  # noqa: SLF001 - as where there is no subreaper
+        rec = None
         try:
             t0 = time.monotonic()
             ent = self.run_one("app", timeout=20)
+            took = time.monotonic() - t0
+            rec = recorded(pidf)
             self.assertTrue(ent["ok"], ent)
-            self.assertLess(time.monotonic() - t0, 5, "the pipes get a 1 s grace, then the result is used")
+            self.assertLess(took, 5, "a clean exit is not a timeout")
+            if reaper:  # Linux: reparented here and swept
+                self.assertFalse(rec and alive(rec[0]), "the setsid process was killed after the probe")
+        finally:
+            reap_pid(rec)
+
+    def test_setsid_escape_without_sweep_still_ends(self):
+        # The test process may already be a subreaper (test_setsid_escape_is_swept ran enable_reaper),
+        # so the escapee can be reparented to it and must be reaped here, by its recorded identity.
+        pidf = self.setsid_probe()
+        saved = list(rp._SUBREAPER)  # noqa: SLF001
+        rp._SUBREAPER[:] = [False]  # noqa: SLF001 - no sweep: as for an importer, or off Linux
+        rec = None
+        try:
+            t0 = time.monotonic()
+            ent = self.run_one("app", timeout=20)
+            took = time.monotonic() - t0
+            rec = recorded(pidf)
+            self.assertTrue(ent["ok"], ent)
+            self.assertLess(took, 5, "the pipes get a 1 s grace, then the result is used")
         finally:
             rp._SUBREAPER[:] = saved  # noqa: SLF001
-            reap_pid(int(slurp(pidf)))
+            reap_pid(rec)
+
+    def test_stuck_child_never_holds_the_run(self):
+        """A leader or a leftover that can not be reaped (D state, simulated: waitpid never
+        reports it) costs at most REAP_S + SWEEP_S, then the probe ends as "signal"."""
+        reaper = rp.enable_reaper()
+        pidf = self.setsid_probe()
+        before = rp._children()  # noqa: SLF001
+        rec = None
+        real = os.waitpid
+        try:
+            with unittest.mock.patch.object(rp, "REAP_S", 0.5), unittest.mock.patch.object(rp, "SWEEP_S", 0.5), \
+                    unittest.mock.patch("os.waitpid", lambda pid, opts: (0, 0)):
+                t0 = time.monotonic()
+                ent = self.run_one("app", timeout=20)
+                took = time.monotonic() - t0
+            rec = recorded(pidf)
+            self.assertEqual((ent["ok"], ent["error"]), (False, "signal"))
+            self.assertLess(took, 4, "bounded: the leader's reap and the sweep give up")
+            if not reaper:
+                self.skipTest("no subreaper here: the sweep part does not run")
+        finally:
+            self.assertIs(os.waitpid, real)
+            reap_pid(rec)
+            reap_new_zombies(before)
 
     def test_output_caps(self):
         s = script("big", "head -c 200000 /dev/zero | tr '\\0' 'x'")

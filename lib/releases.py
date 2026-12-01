@@ -937,7 +937,7 @@ def main(argv):
     if args[0] == "probe":          # checks release state now (lib/release_probe.py)
         import release_probe  # noqa: PLC0415 - imports releases itself
         try:
-            return release_probe.cli(args[1:])
+            return release_probe.main(["release_probe.py", "probe"] + args[1:])   # main: the subreaper too
         except (OSError, Bad) as exc:
             sys.stderr.write("board release probe: %s\n" % fleet.safe_text(exc if isinstance(exc, Bad) else type(exc).__name__))
             return 1

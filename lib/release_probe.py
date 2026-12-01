@@ -16,7 +16,8 @@ fleet.yaml (the operator's own; nothing in this repo knows a host, a tool or a c
 
 A command runs with argv (never a shell), argv[0] an absolute path (never looked up on PATH),
 stdin /dev/null, its own process group (killed as a whole on timeout or once it exits; on Linux
-the runner is a child subreaper, so what it left in a session of its own is killed too), cwd
+`run` and `probe` (main) make their process a child subreaper, so what it left in a session of its
+own is killed too, within 2 s; a module importer never sweeps), cwd
 $BOARD_HOME/releases/probe-work (0700) and a minimal environment: PATH=/usr/local/bin:/usr/bin:/bin,
 HOME (the operator's real home, so a tool's own login config under ~/.config works), LANG and
 LC_ALL C.UTF-8, then the configured `env` literals (which may override PATH or HOME; no BOARD_*
@@ -362,13 +363,16 @@ def _kill(pgid):
         os.killpg(pgid, signal.SIGKILL)
 
 
-_SUBREAPER = []
+_SUBREAPER = []     # [ok] once enable_reaper() ran: only main() (run, probe) calls it
 
 
-def _subreaper():
-    """Linux, best effort: become the child subreaper (prctl PR_SET_CHILD_SUBREAPER), so whatever
-    a probe leaves behind, even in a session of its own (setsid), is reparented to this process and
-    swept after the probe (_sweep). Elsewhere nothing happens; the group kill still applies."""
+def enable_reaper():
+    """Linux, best effort: make this process the child subreaper (prctl PR_SET_CHILD_SUBREAPER), so
+    whatever a probe leaves behind, even in a session of its own (setsid), is reparented here and
+    swept after the probe (_sweep). Called only by main() for `run` and `probe` (short-lived
+    processes of their own); a process that merely imports this module (board-serve, the
+    collector, tests) never becomes a subreaper and never sweeps. Elsewhere nothing happens; the
+    group kill still applies."""
     if _SUBREAPER:
         return _SUBREAPER[0]
     ok = False
@@ -383,9 +387,13 @@ def _subreaper():
     return ok
 
 
-def _children():
-    """The pids whose parent is this process (from /proc; empty where there is none)."""
-    me, out = os.getpid(), set()
+def _reaping():
+    return bool(_SUBREAPER and _SUBREAPER[0])
+
+
+def _procs():
+    """[(pid, ppid, pgrp)] from /proc (empty where there is none)."""
+    out = []
     try:
         names = os.listdir("/proc")
     except OSError:
@@ -399,25 +407,43 @@ def _children():
         except OSError:
             continue
         rest = st.rsplit(")", 1)[-1].split()
-        if len(rest) > 1 and rest[1].isdigit() and int(rest[1]) == me:
-            out.add(int(n))
+        if len(rest) > 2 and rest[1].isdigit() and rest[2].isdigit():
+            out.append((int(n), int(rest[1]), int(rest[2])))
     return out
 
 
-def _sweep(before, rounds=20):
-    """Kill and reap what a probe left behind and was reparented here (children of this process
-    that were not children before it started). Each is our own unreaped child when it is killed,
-    so its pid can not have been recycled. Its own children come to us next: a few rounds."""
-    for _ in range(rounds):
-        left = _children() - before
-        if not left:
-            return
+def _children():
+    """The pids whose parent is this process."""
+    me = os.getpid()
+    return {pid for pid, ppid, _ in _procs() if ppid == me}
+
+
+SWEEP_S = 2.0       # the whole sweep after one probe, then it gives up (a child stuck in D state)
+REAP_S = 5.0        # how long the leader may take to be reaped after its group was killed
+
+
+def _sweep(before, pgid, budget=None):
+    """Kill and reap what a probe left behind: children of this process that were not children
+    before it started (reparented here, setsid included; each is our own unreaped child when it is
+    killed, so its pid can not have been recycled; its own children come to us next), while waiting
+    for any process still in the probe's group to go. Bounded: at most `budget` seconds in all,
+    WNOHANG only, so nothing can hold the run lock forever."""
+    end = time.monotonic() + (SWEEP_S if budget is None else budget)
+    me = os.getpid()
+    while True:
+        procs = _procs()
+        left = {pid for pid, ppid, _ in procs if ppid == me} - before
+        group = [pid for pid, _, pg in procs if pg == pgid and pid not in left]
+        if not left and not group:
+            return True
         for pid in left:
             with contextlib.suppress(OSError):
                 os.kill(pid, signal.SIGKILL)
-        for pid in left:
             with contextlib.suppress(OSError):
-                os.waitpid(pid, 0)
+                os.waitpid(pid, os.WNOHANG)
+        if time.monotonic() >= end:
+            return False
+        time.sleep(0.02)
 
 
 def _exited(proc):
@@ -440,7 +466,7 @@ def execute(home, cmd, timeout_s):
     os.makedirs(work, mode=0o700, exist_ok=True)
     with contextlib.suppress(OSError):
         os.chmod(work, 0o700)
-    reaper = _subreaper()
+    reaper = _reaping()
     before = _children() if reaper else set()
     try:
         proc = subprocess.Popen(cmd["argv"], cwd=work, env=child_env(cmd), stdin=subprocess.DEVNULL,  # noqa: S603
@@ -455,10 +481,13 @@ def execute(home, cmd, timeout_s):
         nonlocal rc, reaped
         if not reaped:
             _kill(proc.pid)
-            rc = proc.wait()
             reaped = True
+            try:
+                rc = proc.wait(timeout=REAP_S)
+            except subprocess.TimeoutExpired:
+                rc = None       # stuck (D state): given up, reported as "signal" (or the timeout)
             if reaper:
-                _sweep(before)
+                _sweep(before, proc.pid)
 
     sel = selectors.DefaultSelector()
     sel.register(proc.stdout, selectors.EVENT_READ, "out")
@@ -806,6 +835,7 @@ def cli(args):
 def main(argv):
     args = argv[1:]
     if args[:1] == ["run"]:          # the collector's background run
+        enable_reaper()
         home = fleet.ensure_home()
         try:
             run(home)
@@ -813,6 +843,7 @@ def main(argv):
             return 1
         return 0
     if args[:1] == ["probe"]:
+        enable_reaper()
         return cli(args[1:])
     print(USAGE)
     return 2
