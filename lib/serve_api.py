@@ -583,6 +583,7 @@ class Api:
         st["sessions"] = S.cards_for(st.get("sessions"), False)
         st["operator"] = S.owner_only_operator(st.get("operator"))     # a key is never an owner
         st.update({"mode": "api", "me": None, "writable": False, "can_message": False, "account": None})
+        st.pop("done_tickets", None)   # the done-tickets list is not on /api/v1 (yet)
         # Q3: an API key is never an approver or release manager, so no ticket text (task titles,
         # sessions' task, ticket relay messages) reaches it: /state, /events, /sessions, /tasks.
         return S.ticket_text_for(st, False)

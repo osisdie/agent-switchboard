@@ -614,6 +614,7 @@ class TicketText(Fresh):
         self.assertEqual(js["ticket"], {"provider": "tracker", "key": "WEB-9"})
         st, _, js = self.req("/api/v1/state", self.all)
         self.assertIn("t-9", [t["id"] for t in js["tasks"]], "the ticket task is there, without its text")
+        self.assertNotIn("done_tickets", js, "the done-tickets summary is not on /api/v1")
         # The event stream's first frame, with a key of its own: the routes above spent this one's
         # burst (20 per key), and one more request would be a 429.
         stream_key = mkkey(",".join(apikeys.SCOPES), DEV, "--rate", "600")[1]
@@ -633,6 +634,7 @@ class TicketText(Fresh):
         frame = buf.decode("utf-8", "replace")
         self.assertIn("event: state", frame)
         self.assertIn("WEB-9", frame)
+        self.assertNotIn('"done_tickets"', frame, "nor on /api/v1/events")
         self.assertClean(frame, "/api/v1/events")
         # Only the views are filtered: the file on disk keeps the text.
         with open(os.path.join(HOME, "tasks", "t-9.json"), encoding="utf-8") as fh:

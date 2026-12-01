@@ -126,6 +126,10 @@ shows the human a board and relays their answers.
 - **I report my own PR state**, so the scheduler sees it: `board task pr <task-id> --url <url>
   --state open|merged|closed [--head <sha>] [--method squash|merge|rebase]` when I open, merge or
   close it, and `board task progress <task-id>` when long work is still moving.
+- **When I move a ticket to done in the tracker**, I also run `board ticket done <KEY> --title
+  "<title>" --from <CODE>` (with `--url <https link>` and `--note "<short>"` when I have them), so
+  the board's "Done tickets" list shows it. The same KEY again within 24 h is ignored, so a repeat
+  is harmless. It records only; it never closes anything on the tracker.
 
 ### When the owner is away (decide by explicit consensus)
 - The owner is away **only while `$BOARD_HOME/owner-away` exists** (`board away status` exits 0).
