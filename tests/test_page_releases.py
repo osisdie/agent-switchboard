@@ -9,6 +9,9 @@ artifact/board.html:
   - demo, phone width (390 px): one stacked card per repo, labels per cell, no horizontal overflow;
     繁體中文 + dark;
   - the claude.ai Artifact: a note that the rows live on the self-hosted board, the gate box stays;
+  - links: the tag, commit and env tags link to the server-built code host links (a click opens
+    the expected example.com URL), ticket keys in the note link to the tracker, nothing links
+    without configuration, and a note with markup stays text;
   - a real bin/board-serve: a plain viewer (not an approver or release manager) sees the empty
     state and the fleet.yaml hint when no environments are configured; `board release` from a
     terminal shows up without a reload; configuring releases.environments adds the columns.
@@ -76,6 +79,12 @@ VIEW_JS = """() => {
     chips: all('#rel-body .rel-chip').map((e) => e.textContent),
     pending: all('#rel-body .rel-pending').map((e) => e.textContent),
     links: all('#rel-body a').map((e) => e.getAttribute('href')),
+    release: all('#rel-body a').filter((e) => !e.matches('.rel-tag, .rel-ticket, .mono')).map((e) => e.getAttribute('href')),
+    tagLinks: all('#rel-body a.rel-tag').map((e) => [e.textContent, e.getAttribute('href'), e.target, e.rel]),
+    commitLinks: all('#rel-body .rel-sub a.mono').map((e) => [e.textContent, e.getAttribute('href')]),
+    ticketLinks: all('#rel-body a.rel-ticket').map((e) => [e.textContent, e.getAttribute('href'), e.target, e.rel]),
+    notes: all('#rel-body .rel-note').map((e) => e.textContent),
+    imgs: all('#releases img').length,
     gateWho: q('#rel-gate-who').textContent,
     gateItems: all('#rel-gate-list li').map((e) => e.textContent),
     gateLinks: all('#rel-gate-list a').map((e) => e.getAttribute('href')),
@@ -107,6 +116,15 @@ CLAUDE_STUB = """(() => {
 
 FLEET = ("approvers: [owner@example.com]\nrelease_managers: [rm@example.com]\nserve:\n  enabled: true\n"
          "  port: %d\nsessions:\n  - code: API\n    cwd: /w\n  - code: WEB\n    cwd: /w\n")
+
+
+LINKED = ("releases:\n  environments: [dev, prod]\n  production: prod\n  repos: [{name: api, path: group/api}]\n"
+          "  ticket_prefixes: [ABC]\n  links:\n"
+          "    tag: 'https://git.example.com/org/{path}/-/tags/{tag}'\n"
+          "    commit: 'https://git.example.com/org/{repo}/-/commit/{commit}'\n"
+          "    ticket: 'https://tracker.example.com/browse/{key}'\n"
+          "tickets:\n  trackers:\n    - name: issues\n      type: http-json\n      base_url: https://issues.example.com\n"
+          "      key_pattern: '^WEB-[0-9]+$'\n      get: {path: '/i/{key}', link: 'https://issues.example.com/i/{key}'}\n")
 
 
 def free_port():
@@ -191,7 +209,11 @@ def main():
             check("demo: table, thead shown", v["table"] and v["theadShown"] and v["rowDisplay"] == "table-row", v)
             check("demo: chips by tag equality", v["chips"] == ["= latest", "= latest", "behind", "= latest", "= latest", "= latest", "= latest"], v["chips"])
             check("demo: pending notes", v["pending"] == ["Pending: release window on Thursday", "Pending: infra ticket open"], v["pending"])
-            check("demo: release link", v["links"] == ["#demo-release-app"], v["links"])
+            check("demo: release link", v["release"] == ["#demo-release-app"], v["release"])
+            check("demo: tag links", [t[:2] for t in v["tagLinks"]] == [["v2.4.0", "#demo-tag-app"], ["v2.3.1", "#demo-tag-app-prod"]], v["tagLinks"])
+            check("demo: commit link", v["commitLinks"] == [["9f1c2ab", "#demo-commit-app"]], v["commitLinks"])
+            check("demo: ticket keys in the note link", [t[:2] for t in v["ticketLinks"]] == [["DEMO-7", "#demo-ticket-7"], ["DEMO-6", "#demo-ticket-6"]], v["ticketLinks"])
+            check("demo: the note text is unchanged", v["notes"][0] == "DEMO-7, DEMO-6: upload fix, settings redirect", v["notes"])
             check("demo: migrations", [c[3] for c in v["cells"]] == ["1", "0", "3"], v["cells"])
             check("demo: no env reported shows a dash", v["cells"][2][5:] == ["—", "—"], v["cells"][2])
             check("demo: note", v["note"] and "board release" in v["note"], v["note"])
@@ -255,6 +277,7 @@ def main():
             v = wait_for(page, lambda v: v["repos"] == ["api"])
             check("viewer: the row arrives without a reload", v["repos"] == ["api"] and "WEB-1 login fix" in v["cells"][0][2], v)
             check("viewer: link kept", v["links"] == ["https://example.com/releases/v1.0.0"], v["links"])
+            check("viewer: no link config, plain tag and commit", v["tagLinks"] == [] and v["ticketLinks"] == [], v)
             r = board(env, "release", "env", "api", "prod", "v1.0.0", "--from", "API")
             check("cli: env refused without environments", r.returncode == 2 and "releases.environments" in r.stderr, r.stderr)
             with open(os.path.join(cfg, "fleet.yaml"), "a", encoding="utf-8") as fh:
@@ -291,6 +314,33 @@ def main():
             check("viewer: recovers on the next state", v["note"] is None and "v1" in v["cells"][0][1], v)
             check("viewer: the release did not cause the retry (still one failure)", fails == [1], fails)
             page.unroute("**/api/releases*")
+
+            print("local board-serve: links from fleet.yaml")
+            with open(os.path.join(cfg, "fleet.yaml"), "w", encoding="utf-8") as fh:
+                fh.write(FLEET % port + LINKED)
+            note = "ABC-12, WEB-3: fix <img src=x onerror=\"window.__pwn=1\"> (ABC-12.) XABC-1"
+            r = board(env, "release", "api", "v1.0.0-rc.5", "--from", "API", "--commit", "abcdef1234", "--note", note)
+            check("cli: linked release recorded", r.returncode == 0, r.stderr)
+            r = board(env, "release", "env", "api", "prod", "v1.0.0-rc.4", "--from", "API", "--note", "waiting on ABC-9")
+            v = wait_for(page, lambda v: len(v["tagLinks"]) == 2 and len(v["ticketLinks"]) >= 3)
+            check("links: tag hrefs from the server", [t[:2] for t in v["tagLinks"]] == [
+                ["v1.0.0-rc.5", "https://git.example.com/org/group/api/-/tags/v1.0.0-rc.5"],
+                ["v1.0.0-rc.4", "https://git.example.com/org/group/api/-/tags/v1.0.0-rc.4"]], v["tagLinks"])
+            check("links: new tab, noopener noreferrer", all(t[2] == "_blank" and t[3] == "noopener noreferrer" for t in v["tagLinks"] + v["ticketLinks"]), v)
+            check("links: commit", v["commitLinks"] == [["abcdef1", "https://git.example.com/org/api/-/commit/abcdef1234"]], v["commitLinks"])
+            check("links: ticket keys", [t[:2] for t in v["ticketLinks"]] == [
+                ["ABC-12", "https://tracker.example.com/browse/ABC-12"], ["WEB-3", "https://issues.example.com/i/WEB-3"],
+                ["ABC-12", "https://tracker.example.com/browse/ABC-12"], ["ABC-9", "https://tracker.example.com/browse/ABC-9"]], v["ticketLinks"])
+            check("links: the note stays text (no <img>, no handler ran)", v["imgs"] == 0 and "<img src=x" in v["notes"][0]
+                  and page.evaluate("() => window.__pwn") is None, v)
+            check("links: the note reads the same", v["notes"][0].startswith("ABC-12, WEB-3: fix <img") and v["notes"][0].endswith("(ABC-12.) XABC-1"), v["notes"])
+            check("links: the pending note keeps its prefix", v["pending"] == ["Pending: waiting on ABC-9"], v["pending"])
+            page.context.route("https://git.example.com/**", lambda route: route.fulfill(status=200, content_type="text/plain", body="ok"))
+            with page.expect_popup() as pop:
+                page.click("#rel-body a.rel-tag")
+            check("links: a click opens the tag page", pop.value.url == "https://git.example.com/org/group/api/-/tags/v1.0.0-rc.5", pop.value.url)
+            pop.value.close()
+            check("links: no overflow", not v["overflow"] and not v["rowOverflow"], v)
 
             browser.close()
     finally:

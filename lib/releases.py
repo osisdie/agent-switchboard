@@ -11,7 +11,9 @@ $BOARD_HOME/releases/releases.jsonl (0600), one record per line, written under r
 The newest release record of a repo is its latest release; the newest env record of a repo and an
 environment is what runs there. Environments come from fleet.yaml (`releases.environments`, in
 column order); `releases.repos` is an optional allowlist; `releases.production` names the
-environment the page shows the production gate beside.
+environment the page shows the production gate beside. Optional `releases.links` templates (and `repos`
+entries {name, path, links}, `ticket_prefixes`, the tickets trackers' links) give GET /api/releases
+server-built links to the code host and the tracker (with_links; docs "Releases: links").
 
 Every record goes through the done-tickets rules (lib/done_tickets.py): the note is one line, no
 control or format characters, never relay-shaped, scrubbed by the secret guard and cut to 200
@@ -28,16 +30,19 @@ CLI (bin/board):
 import contextlib
 import fcntl
 import hashlib
+import hmac
 import json
 import os
 import re
 import secrets
 import sys
 import time
+import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import done_tickets  # noqa: E402
 import fleet  # noqa: E402
+import guard  # noqa: E402
 
 FILE = os.path.join("releases", "releases.jsonl")
 LOCK = os.path.join("releases", "releases.lock")
@@ -91,7 +96,15 @@ def config(cfg=None):
     envs = names(r.get("environments"), ENV_RE, MAX_ENVS)
     prod = r.get("production")
     prod = prod if isinstance(prod, str) and prod in envs else None
-    return {"environments": envs, "repos": names(r.get("repos"), REPO_RE, MAX_REPOS), "production": prod}
+    # repos: names, or mappings {name, path?, links?} (the code host path and per-repo link
+    # templates, see links_config); either way an entry is part of the allowlist
+    items = r.get("repos") if isinstance(r.get("repos"), list) else []
+    repos = names([x.get("name") if isinstance(x, dict) else x for x in items], REPO_RE, MAX_REPOS)
+    extra = {}
+    for x in items:
+        if isinstance(x, dict) and x.get("name") in repos and x["name"] not in extra:
+            extra[x["name"]] = {k: x.get(k) for k in ("path", "links") if x.get(k) is not None}
+    return {"environments": envs, "repos": repos, "production": prod, "repo_extra": extra}
 
 
 def check_repo(repo, conf):
@@ -384,8 +397,10 @@ def summary(home, cfg=None):
     """For the page state (no notes, tags or links): the newest record's time, how many there
     are, the configuration (environments, production, and allowlist_sig: a short hash of the repo
     allowlist, never its names, as the summary also reaches the anonymous Artifact mirror; a change
-    to any of them makes the page fetch again), how many repos are shown and how many of their
-    repo+environment pairs have something pending."""
+    to any of them makes the page fetch again), links_sig (a short hash of the link configuration,
+    see links_sig), how many repos are shown and how many of their repo+environment pairs have
+    something pending."""
+    cfg = cfg if cfg is not None else fleet.load_fleet()
     conf = config(cfg)
     rows = cached(home)
     newest = _newest(rows)
@@ -394,12 +409,366 @@ def summary(home, cfg=None):
                   if k[0] == "env" and k[1] in shown and k[2] in conf["environments"] and r.get("note"))
     return {"latest_at": _int(rows[-1].get("at")) if rows else None, "total": len(rows),
             "repos": len(shown), "environments": conf["environments"], "production": conf["production"],
-            "allowlist_sig": allowlist_sig(conf["repos"]), "pending": pending}
+            "allowlist_sig": allowlist_sig(home, conf["repos"]), "links_sig": links_sig(home, links_config(cfg)),
+            "pending": pending}
 
 
-def allowlist_sig(repos):
-    """sha256 of the comma-joined allowlist, first 12 hex characters; None without one."""
-    return hashlib.sha256(",".join(repos).encode("utf-8")).hexdigest()[:12] if repos else None
+SIG_KEY = os.path.join("releases", "sig.key")
+_SIG_KEYS = {}
+
+
+def sig_key(home):
+    """The random salt behind allowlist_sig and links_sig: $BOARD_HOME/releases/sig.key (0600, 32
+    random bytes as hex), made once (a full temp file, then a hard link, so a racing writer's key is
+    kept) and never a symlink; an existing key readable by others is chmod-ed to 0600. Unreadable or
+    unwritable: a per-process random salt, with one warning (the page then fetches once more after a
+    restart, nothing else)."""
+    if home in _SIG_KEYS:
+        return _SIG_KEYS[home]
+    path = os.path.join(home, SIG_KEY)
+
+    def read():
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        with os.fdopen(fd, "rb") as fh:
+            if os.fstat(fh.fileno()).st_mode & 0o077:
+                try:
+                    os.fchmod(fh.fileno(), 0o600)
+                except OSError:
+                    _once("board: $BOARD_HOME/releases/sig.key is readable by others and could not be made 0600")
+            v = fh.read(129).strip()
+        if not re.fullmatch(rb"[0-9a-f]{64}", v):
+            raise ValueError("not a key")
+        return bytes.fromhex(v.decode())
+
+    key = None
+    try:
+        key = read()
+    except FileNotFoundError:
+        try:
+            os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+            tmp = "%s.tmp.%d.%s" % (path, os.getpid(), secrets.token_hex(4))
+            try:
+                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                with os.fdopen(fd, "w") as fh:
+                    fh.write(secrets.token_hex(32) + "\n")
+                try:
+                    os.link(tmp, path)
+                except FileExistsError:
+                    pass
+            finally:
+                with contextlib.suppress(OSError):
+                    os.unlink(tmp)          # also after a failed write (ENOSPC): no temp file left
+            key = read()
+        except (OSError, ValueError):
+            key = None
+    except (OSError, ValueError):
+        key = None
+    if key is None:
+        _once("board: $BOARD_HOME/releases/sig.key is not usable; release signatures use a per-process salt")
+    _SIG_KEYS[home] = key or secrets.token_bytes(32)
+    return _SIG_KEYS[home]
+
+
+def _sig(home, what, data):
+    """HMAC-SHA256 of data under the board's salt, first 12 hex characters: it changes when the
+    configuration changes, and a guess of the configuration cannot be checked against it."""
+    return hmac.new(sig_key(home), (what + "\0" + data).encode("utf-8"), hashlib.sha256).hexdigest()[:12]
+
+
+def allowlist_sig(home, repos):
+    """The keyed hash (_sig) of the comma-joined allowlist; None without one."""
+    return _sig(home, "allowlist", ",".join(repos)) if repos else None
+
+
+# ------------------------------------------------------------------ links
+# Links to the code host and the tracker, built by the server only, from fleet.yaml templates
+# (docs/contract.md, "Releases: links"). The page never sees a template; the state summary, /api/v1
+# and the Artifact mirror never see a link (links_sig is a hash).
+LINK_KINDS = {"tag": ("tag", {"repo", "path", "tag"}), "commit": ("commit", {"repo", "path", "commit"})}
+TICKET_PLACEHOLDERS = {"key"}
+AUTHORITY_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.-]{0,252}[A-Za-z0-9])?(?::[0-9]{1,5})?")
+BRACE_RE = re.compile(r"\{[^{}]*\}")
+PATH_RE = re.compile(r"[A-Za-z0-9_.~-]{1,100}(?:/[A-Za-z0-9_.~-]{1,100}){0,9}")
+PREFIX_RE = re.compile(r"[A-Z][A-Z0-9_]{0,15}")
+PREFIXES_MAX = 50
+TOKEN_MAX = 32                                                # longer tokens are never matched
+TOKEN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._#-]*")    # a ticket key candidate in a note (a run over 100: none)
+TOKEN_TRAIL = "._#-"                                          # "ABC-1." at the end of a sentence
+TICKET_LINKS_MAX = 20
+# A tracker key_pattern reused for release notes must have this shape: optional ^, PREFIX or
+# (PREFIX|...) / (?:PREFIX|...), "-", digits as [0-9] or \d with +, *, {m}, {m,} or {m,n} (n <= 16),
+# optional $.
+# The board then matches its own rebuilt pattern, never the tracker's regex.
+SIMPLE_KEY_RE = re.compile(r"\^?(?:([A-Z][A-Z0-9_]{0,15})|\((?:\?:)?([A-Z][A-Z0-9_]{0,15}(?:\|[A-Z][A-Z0-9_]{0,15}){0,49})\))"
+                           r"-(?:\[0-9\]|\\d)(\+|\*|\{([0-9]{1,2})(?:,([0-9]{0,2}))?\})\$?")
+SAMPLE = {"repo": "app", "path": "group/app", "tag": "v1.0.0", "commit": "0123456789abcdef", "key": "ABC-123", "id": "ABC-123"}
+_WARNED = set()
+
+
+def _warn(what, why, verb="ignored"):
+    """One stderr line per problem per process (board-serve rebuilds the state often); never the
+    template or pattern itself."""
+    _once("board: fleet.yaml %s %s: %s" % (what, verb, why))
+
+
+def _once(msg):
+    if msg not in _WARNED:
+        _WARNED.add(msg)
+        sys.stderr.write(msg + "\n")
+
+
+def template_problem(t, allowed, required):
+    """Why t is not a usable link template, or None: https, a plain host[:port] (no user, no @ or %,
+    no placeholder), only the allowed {placeholders} and no other brace, the required one present,
+    at most URL_MAX bytes, and a filled sample passes done_tickets.url_problem."""
+    if not isinstance(t, str) or not t:
+        return "not a string"
+    if len(t.encode("utf-8")) > done_tickets.URL_MAX:
+        return "longer than %d bytes" % done_tickets.URL_MAX
+    if not t.startswith("https://"):
+        return "not https"
+    auth = re.split(r"[/?#]", t[8:], maxsplit=1)[0]
+    if "@" in auth or "%" in auth:
+        return "a user, @ or % before the path"
+    if not AUTHORITY_RE.fullmatch(auth):
+        return "the host is not a plain host[:port] (no placeholder there)"
+    found = BRACE_RE.findall(t)
+    names = {b[1:-1] for b in found}
+    if BRACE_RE.sub("", t).count("{") or BRACE_RE.sub("", t).count("}"):
+        return "a stray brace"
+    bad = sorted(n for n in names if n not in allowed)
+    if bad:
+        return "%s (known: %s)" % (_name(bad[0], "unknown placeholder {%s}", "an unknown placeholder"),
+                                   ", ".join("{%s}" % a for a in sorted(allowed)))
+    if required not in names:
+        return "no {%s}" % required
+    u = fill(t, SAMPLE)
+    why = done_tickets.url_problem(u)
+    if why:
+        return "the filled link: " + why
+    if guard.scrub(u) != u:
+        return "the secret guard would redact it"
+    return None
+
+
+def _name(n, shown, hidden):
+    """A placeholder or key name in a warning only when it is a plain [a-z_]{1,16} word: the
+    rest of a template (a host, a path) never reaches the log."""
+    return shown % n if isinstance(n, str) and re.fullmatch(r"[a-z_]{1,16}", n) else hidden
+
+
+def _seg(v):
+    return urllib.parse.quote(str(v), safe="")
+
+
+def fill(t, ctx):
+    """Substitute each placeholder, percent-encoded per path segment: {path} keeps its "/"
+    separators and encodes each segment; any other value is one segment ("/", "?", "#", "%",
+    spaces encoded; letters, digits and - . _ ~ stay readable)."""
+    def one(m):
+        name = m.group(1)
+        v = ctx.get(name)
+        if v is None:
+            raise KeyError(name)
+        return "/".join(_seg(p) for p in str(v).split("/")) if name == "path" else _seg(v)
+    return re.sub(r"\{([a-z_][a-z0-9_]*)\}", one, t)
+
+
+def make_link(t, ctx):
+    """A filled template, or None: a missing value, or a result url_problem refuses (over 500
+    bytes, ...); a kept link goes through the secret guard, like a reported url."""
+    if not t:
+        return None
+    try:
+        u = fill(t, ctx)
+    except KeyError:
+        return None
+    return None if done_tickets.url_problem(u) else guard.scrub(u)
+
+
+def _templates(spec, where, kinds):
+    out = {}
+    spec = spec if isinstance(spec, dict) else {}
+    for k in sorted(spec, key=str):     # YAML keys may be ints
+        if k not in kinds:
+            _warn(where, _name(k, "unknown link %s", "an unknown link") + " (known: %s)" % ", ".join(sorted(kinds)))
+            continue
+        need, allowed = kinds[k]
+        why = template_problem(spec[k], allowed, need)
+        if why:
+            _warn("%s.%s" % (where, k), why)
+        else:
+            out[k] = spec[k]
+    return out
+
+
+def prefixes_pattern(prefixes):
+    """releases.ticket_prefixes [ABC, OPS] -> the compiled ^(?:ABC|OPS)-[0-9]{1,9}$, or (None,
+    reason). Each prefix is [A-Z][A-Z0-9_]{0,15}, at most 50; there is no free-form regex."""
+    if not isinstance(prefixes, list) or not prefixes:
+        return None, "not a list of prefixes"
+    if len(prefixes) > PREFIXES_MAX:
+        return None, "more than %d prefixes" % PREFIXES_MAX
+    if not all(isinstance(p, str) and PREFIX_RE.fullmatch(p) for p in prefixes):
+        return None, "a prefix is not [A-Z][A-Z0-9_]{0,15}"
+    return re.compile(r"^(?:%s)-[0-9]{1,9}$" % "|".join(re.escape(p) for p in dict.fromkeys(prefixes))), None
+
+
+def simple_key_pattern(pat):
+    """A tracker key_pattern of the simple shape PREFIX-[0-9]+ (see SIMPLE_KEY_RE) -> the board's
+    own bounded pattern ^(?:PREFIX|...)-[0-9]{m,n}$ (n at most 16), or None for anything else."""
+    m = SIMPLE_KEY_RE.fullmatch(pat) if isinstance(pat, str) and len(pat) <= 1000 else None
+    if not m:
+        return None
+    one, many, q, lo, hi = m.groups()
+    names = [one] if one else many.split("|")
+    if q in ("+", "*"):
+        lo, hi = (1 if q == "+" else 0), 16
+    else:
+        lo = int(lo)
+        hi = lo if hi is None else 16 if hi == "" else int(hi)    # {m}, {m,} (open: 16), {m,n}
+    lo = max(lo, 1)
+    if hi > 16 or lo > hi:                                          # also {0} and {0,0}: no digits
+        return None
+    return re.compile(r"^(?:%s)-[0-9]{%d,%d}$" % ("|".join(re.escape(n) for n in dict.fromkeys(names)), lo, hi))
+
+
+def _trackers(cfg):
+    """The ticket trackers' (pattern, link template) from fleet.yaml `tickets.trackers`, read
+    directly (no token, no request, no provider object). A tracker counts when its key_pattern has
+    the simple PREFIX-[0-9]+ shape (the board matches its own rebuilt pattern, simple_key_pattern)
+    and its get.link passes template_problem with {key} (or {id} when there is no resolve step:
+    then id is the key). A tracker whose link needs a resolved {id} is skipped quietly."""
+    t = cfg.get("tickets") if isinstance(cfg.get("tickets"), dict) else {}
+    out = []
+    for i, tr in enumerate(t.get("trackers") if isinstance(t.get("trackers"), list) else []):
+        if not isinstance(tr, dict):
+            continue
+        g = tr.get("get") if isinstance(tr.get("get"), dict) else {}
+        link, pat = g.get("link"), tr.get("key_pattern")
+        if not isinstance(link, str) or not isinstance(pat, str):
+            continue
+        where = "tickets.trackers[%d]" % i
+        if tr.get("resolve") and "{id}" in link:
+            _warn(where, "needs resolve", verb="not reused for release notes")
+            continue
+        rx = simple_key_pattern(pat)
+        if rx is None:
+            _warn(where, "its key_pattern is not a simple PREFIX-[0-9]+ shape", verb="not reused for release notes")
+            continue
+        why = template_problem(link, {"key", "id"}, "id" if "{id}" in link and "{key}" not in link else "key")
+        if why:
+            _warn(where + ".get.link", why, verb="not reused for release notes")
+            continue
+        out.append((rx, link))
+    return out
+
+
+def links_config(cfg=None):
+    """The validated link configuration: links {tag, commit} (global templates), repos {name: {path,
+    links}}, trackers [(rebuilt key pattern, link template)] and fallback (the pattern built from
+    releases.ticket_prefixes, releases.links.ticket) or None. Bad entries are dropped with one warning each."""
+    cfg = cfg if cfg is not None else fleet.load_fleet()
+    conf = config(cfg)
+    r = cfg.get("releases") if isinstance(cfg.get("releases"), dict) else {}
+    spec = r.get("links") if isinstance(r.get("links"), dict) else {}
+    glob = _templates({k: v for k, v in spec.items() if k != "ticket"}, "releases.links", LINK_KINDS)
+    repos = {}
+    for name, x in conf["repo_extra"].items():
+        path = x.get("path")
+        if path is not None and not (isinstance(path, str) and PATH_RE.fullmatch(path)
+                                     and not any(p in (".", "..") for p in path.split("/"))):
+            _warn("releases.repos[%s].path" % name, "not a host path (segments of letters, digits and _ . ~ -; no . or ..)")
+            path = None
+        own = _templates(x.get("links"), "releases.repos[%s].links" % name, LINK_KINDS)
+        if path or own:
+            repos[name] = {"path": path, "links": own}
+    fallback = None
+    if spec.get("ticket") is not None or r.get("ticket_prefixes") is not None:
+        why = template_problem(spec.get("ticket"), TICKET_PLACEHOLDERS, "key") if spec.get("ticket") is not None else "no releases.links.ticket"
+        rx, pwhy = prefixes_pattern(r.get("ticket_prefixes")) if r.get("ticket_prefixes") is not None else (None, "no releases.ticket_prefixes")
+        if why:
+            _warn("releases.links.ticket", why)
+        elif pwhy:
+            _warn("releases.ticket_prefixes", pwhy)
+        else:
+            fallback = (rx, spec["ticket"])
+    return {"links": glob, "repos": repos, "trackers": _trackers(cfg), "fallback": fallback}
+
+
+def links_sig(home, lc):
+    """The keyed hash (_sig) of the link configuration (None without any), for the state summary:
+    a change makes the page fetch the rows again; it never carries a template, host or name, and a
+    guessed configuration cannot be checked against it."""
+    if not (lc["links"] or lc["repos"] or lc["trackers"] or lc["fallback"]):
+        return None
+    return _sig(home, "links", links_doc(lc))
+
+
+def links_doc(lc):
+    """The link configuration as canonical JSON text (what links_sig signs)."""
+    doc = {"links": lc["links"], "repos": lc["repos"], "trackers": [[p.pattern, t] for p, t in lc["trackers"]],
+           "fallback": [lc["fallback"][0].pattern, lc["fallback"][1]] if lc["fallback"] else None}
+    return json.dumps(doc, sort_keys=True)
+
+
+def ticket_keys(note, lc):
+    """[(key, url)] for ticket keys in a note, in order, each key once, at most 20. A token is a
+    run of letters, digits and . _ # - (trailing . _ # - dropped when that matches); it is a key
+    when a tracker's key_pattern fullmatches it (two trackers with different links: skipped, as the
+    tickets routing refuses an ambiguous key), else when the releases.ticket_prefixes pattern does.
+    A token over 32 characters is never matched; every pattern here is the board's own bounded one."""
+    out, seen = [], set()
+    if not isinstance(note, str) or not (lc["trackers"] or lc["fallback"]):
+        return out
+    for m in TOKEN_RE.finditer(note):
+        tok = m.group(0)
+        for key in dict.fromkeys((tok, tok.rstrip(TOKEN_TRAIL))):
+            if not key or len(key) > TOKEN_MAX or key in seen or not done_tickets.KEY_RE.fullmatch(key):
+                continue
+            hits = {t for p, t in lc["trackers"] if p.fullmatch(key)}
+            if not hits and lc["fallback"] and lc["fallback"][0].fullmatch(key):
+                hits = {lc["fallback"][1]}
+            if not hits:
+                continue
+            seen.add(key)
+            url = make_link(hits.pop(), {"key": key, "id": key}) if len(hits) == 1 else None
+            if url:
+                out.append((key, url))
+            break
+        if len(out) >= TICKET_LINKS_MAX:
+            break
+    return out
+
+
+def _row_links(repo, rec, lc):
+    ex = lc["repos"].get(repo) or {}
+    tpl = dict(lc["links"], **ex.get("links", {}))
+    ctx = {"repo": repo, "path": ex.get("path") or repo, "tag": rec.get("tag"), "commit": rec.get("commit")}
+    return {"tag": make_link(tpl.get("tag"), ctx), "commit": make_link(tpl.get("commit"), ctx) if rec.get("commit") else None}
+
+
+def _tickets_of(rec, lc):
+    return [{"key": k, "url": u} for k, u in ticket_keys(rec.get("note"), lc)]
+
+
+def with_links(out, cfg=None):
+    """GET /api/releases: add the server-built links to current() rows ({latest: {links: {tag,
+    commit}, ticket_links}, envs: {e: {links: {tag}, ticket_links}}}) or history() items (links,
+    ticket_links). Every value is a url or null; ticket_links a list of {key, url}."""
+    lc = links_config(cfg)
+    for row in out.get("repos") or []:
+        if row.get("latest"):
+            row["latest"]["links"] = _row_links(row["repo"], row["latest"], lc)
+            row["latest"]["ticket_links"] = _tickets_of(row["latest"], lc)
+        for e in (row.get("envs") or {}).values():
+            e["links"] = {"tag": _row_links(row["repo"], e, lc)["tag"]}
+            e["ticket_links"] = _tickets_of(e, lc)
+    for it in out.get("items") or []:
+        lk = _row_links(it["repo"], it, lc)
+        it["links"] = lk if it.get("kind") == "release" else {"tag": lk["tag"]}
+        it["ticket_links"] = _tickets_of(it, lc)
+    return out
 
 
 # ------------------------------------------------------------------ CLI

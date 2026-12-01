@@ -156,9 +156,13 @@ Map hook events to states like this:
   "current"|"last"|null, badge}`. No titles: the list itself is `GET /api/done-tickets`. Not on
   `/api/v1`.
 - **`releases`** (board-serve's `/api/state` and SSE; see "Releases"): `{latest_at, total, repos
-  (how many rows are shown), environments, production, allowlist_sig, pending}`; `allowlist_sig` is the first 12 hex
-  characters of the sha256 of the comma-joined `releases.repos` names (`null` without an
-  allowlist), never the names: the summary also reaches the anonymous Artifact mirror. A change to
+  (how many rows are shown), environments, production, allowlist_sig, links_sig, pending}`; `allowlist_sig` is the first 12 hex
+  characters of an HMAC-SHA256 of the comma-joined `releases.repos` names (`null` without an
+  allowlist), never the names: the summary also reaches the anonymous Artifact mirror. `links_sig`
+  is the same keyed hash of the validated link configuration (see "Releases: links"; `null`
+  without any), never a template, host, path or name. The HMAC key is a random salt made once in
+  `$BOARD_HOME/releases/sig.key` (0600, never followed as a symlink; unusable → a per-process
+  random salt), so a guessed configuration cannot be checked against a signature. A change to
   the configuration alone changes the summary, so the page fetches again. No notes, tags or links: the rows are `GET /api/releases`.
   Not on `/api/v1`.
 - **`resources`** is only the digest of `resources.json`: it changes when a level changes, never
@@ -862,7 +866,7 @@ $BOARD_HOME/
 | `GET /api/events` | `text/event-stream`: `event: state` with the full state at once and after every change (1 s mtime poll; only when the state differs), `: keepalive` every 25 s |
 | `POST /api/decisions/<id>/answer` `{answer}` | `<id>` must match `^d-[0-9]+-[a-z0-9]+$`. With empty `approvers` → 403 `no_approvers` (fails closed). The identity is then checked **before anything is written**, with the rule of `board answer` (`approvers`; for a production decision, gate or stage, `release_managers`, falling back to `approvers`): not allowed → 403 `not_approver`, audited, file untouched (so it can never cancel an approver's answer that waits for the relay). `board answer` exit 8 (the gate's task was busy) → 409 `task_busy`: try again. Otherwise `board answer <id> --answer-file <tmp> --by <identity>` (argv, no shell; the answer goes by a 0600 file under `$BOARD_HOME` that is removed afterwards, so `-`, `--help` or `--answer-file` typed as an answer are recorded literally) → 200 `{status: "answered"}`. For `kind: "permission"` (`answer` = `allow`\|`deny`; `allow` with `summary_truncated` → 409 `review_in_session`), it then runs `board press <from> <answer> --expect <tool_use_id>` → 200 `{status: "relayed"}`; exit 3 → 409 `stale`; exit 4 → 403 `press_refused`; exit 7 → 409 `screen_not_ready` (the decision is pending again; the body adds `scrolled`, `attempts`, `question` and `elsewhere`). A pane question (`source: "pane"`) that is not `pressable` → 409 `answer_in_session`, untouched. A pressable form of several questions takes `{options: [i, j, ...]}` instead of `answer` (2–4 numbers, one per question, 1–8, no `answer`/`option`); a wrong count, a number out of its question's range, a boolean, free text, or `options` on any other decision → 400 `bad_options`, untouched. It runs `board answer <id> --options i,j --by <identity>`, then `board press` like below. With free text for some questions, or a multi-select question (alone or in a form), it takes `{answers: [{question_index, option} \| {question_index, text} \| {question_index, labels}, ...]}` instead (one entry per question, in order, exactly one of `option` 1–8, `text` or `labels` per entry, no `options`/`answer`/`option`; `labels` — a list of exact, distinct option labels, `[]` allowed — for and only for a multi-select question; 1–4 entries, 1 only for a lone multi-select question; else 400 `bad_answers`); text is cleaned as by `board answer --form-file` and must then be 1–200 characters, not ending in `\;` and not the "Type something" row itself (else 400 `bad_answers`; `question_index`, when given, an integer equal to the entry's position), and each text is screened by the secret guard before anything is written: a request for a secret or a secret-shaped value → 400 `held_answer`, audited; it goes to `board answer <id> --form-file <0600 tmp file> --by <identity>` (removed afterwards), then `board press`; an optional `option` (1–10, a pane question's clicked button) goes to `board answer --option` (mismatch → 400 `bad_option`, untouched; `option` on any other decision → 400); otherwise, when `board answer` set `relay: "press"`, it runs `board press <from> answer --expect <tool_use_id>` with the same results (plus exit 5 → 409 `partial`; with `box: true` in the body when a box of a multi-select question did not flip, `status_reason: "partial_box"`: a digit may be left in "Type something"), and with `relay: "operator"` it returns 200 `{status: "answered"}` for the operator to relay. A decision already `relayed`/`stale`/`timeout` → 409 `gone`; one the committee decided (`answered_by: "committee"`, or `board answer` exit 9) → 409 `committee_decided`, audited. |
 | `GET /api/done-tickets?before=&limit=&away=` | the done-tickets list (the page's "Done tickets" section, see "Tickets: done"). `X-Board: 1` and no cross-site `Sec-Fetch-Site` (else 403 `csrf`, before identity); any identity that may read the board, as for `/api/messages`. Newest first by `at`, then id; `before` is the cursor `<at>.<id>` of the last record shown, `limit` 1..100 (default 50), `away` `current` (the away period now) or `last` (the last one that ended; none → an empty list). → 200 `{items, next, away: {current, last}}`; each item `{id, at, provider, key, title, url, note, how, by, session, task_id}`, through the same viewer filter as the state (emails for owners only). A bad parameter → 400 `bad_request`. Local files only: never a tracker call |
-| `GET /api/releases[?history=1&before=&limit=]` | the Releases panel (see "Releases"). `X-Board: 1` and no cross-site `Sec-Fetch-Site` (else 403 `csrf`, before identity); any identity that may read the board. Without `history` → 200 `{environments, production, repos: [{repo, latest: {id, at, tag, commit, note, url, migrations, by}\|null, envs: {<env>: {id, at, tag, note, by}}}]}` (with a `releases.repos` allowlist exactly those repos, in its order, even without records; without one every repo by name; only configured environments: other records stay on disk, hidden). With `history=1` → 200 `{items, next}`, every record newest first; `before` is the cursor `<at>.<id>`, `limit` 1..100 (default 50). Through the same viewer filter as the state. A bad parameter (or `before`/`limit` without `history=1`) → 400 `bad_request`. Read-only: there is no write route; local files only, never git, CI or a tracker |
+| `GET /api/releases[?history=1&before=&limit=]` | the Releases panel (see "Releases"). `X-Board: 1` and no cross-site `Sec-Fetch-Site` (else 403 `csrf`, before identity); any identity that may read the board. Without `history` → 200 `{environments, production, repos: [{repo, latest: {id, at, tag, commit, note, url, migrations, by, links: {tag, commit}, ticket_links: [{key, url}]}\|null, envs: {<env>: {id, at, tag, note, by, links: {tag}, ticket_links}}}]}` (with a `releases.repos` allowlist exactly those repos, in its order, even without records; without one every repo by name; only configured environments: other records stay on disk, hidden). With `history=1` → 200 `{items, next}`, every record newest first (each with `links` and `ticket_links` too); `before` is the cursor `<at>.<id>`, `limit` 1..100 (default 50). Through the same viewer filter as the state. A bad parameter (or `before`/`limit` without `history=1`) → 400 `bad_request`. Every link is built by the server from `fleet.yaml` templates (see "Releases: links"), `null` or absent from the list when there is none. Read-only: there is no write route; local files only, never git, CI or a tracker |
 | `GET /api/messages?before=&limit=&to=&q=` | the message history (the page's History view). `X-Board: 1` and no cross-site `Sec-Fetch-Site` (else 403 `csrf`, before identity); any identity that may read the board. Threads by latest activity (the latest of created_at, released_at and the replies), then id, newest first; `before` is the cursor `<last_activity_at>.<id>` of the last thread already shown (strictly older ones follow), `limit` 1..50 (default 20), `to` a session code (threads sent, relayed or routed to it, or that it replied to: the page's session filter means the same), `triage` or `all`, `q` text (at most 200 chars, case-insensitive) in the to / by / body / ticket and the replies. Each thread goes through the same viewer filter as `/api/state` before it is searched, so a search never matches text the viewer would not see. → 200 `{messages, replies, next}`; `next` is the cursor for the following page, `null` at the end. A bad parameter → 400 `bad_request`. Read-only; nothing is deleted on disk |
 | `POST /api/uploads` (raw image bytes) | one image for a message about to be sent (see "Message attachments"). Same Host / identity / CSRF checks as every POST; only `approvers` ∪ `release_managers` ∪ `askers` (else 403 `not_approver`, audited, body not read). `Content-Type` must be `image/png`, `image/jpeg`, `image/gif` or `image/webp` (else 415 `image_only`); `Content-Length` required (411), 0 → 400 `empty`, over 5 MiB → 413 `too_large` (before reading); the bytes must be one of those four formats (else 415 `not_image`; the stored type is the one the bytes show). `X-Filename`: the percent-encoded file name, display text only. Caps: 12 unsent images per uploader (429 `too_many_pending`), 64 MiB per uploader per day and 128 MiB held in all (48 MiB for an asker) (429 `quota`), 256 MiB on disk, of which askers together fill at most 192 MiB so approvers keep 64 MiB (507 `storage_full`; "askers" by `fleet.yaml` now, not when each image was uploaded). The image store's lock not free within 5 s → 503 `busy`. Stored → 201 `{id, name, size, type}`, audited (`upload`) |
 | `POST /api/uploads/<id>/delete` `{}` | the composer's ✕: deletes the caller's own upload that no message carries yet → 204, audited (`upload-delete`). Same Host / identity / CSRF checks, and like an upload only `approvers` ∪ `release_managers` ∪ `askers` (else 403 `not_approver`, audited); the lock not free within 5 s → 503 `busy`; an invalid id → 400 `bad_id`; an unknown id and someone else's alike → 404 `not_found`; one a message carries → 409 `in_use` (it ages out) |
@@ -1391,7 +1395,8 @@ $BOARD_HOME/releases/releases.jsonl   # one record per line, 0600, written under
   marks the column the production gate sits beside; `repos` is an optional allowlist (empty: any
   well-formed name). With an allowlist only those repos may report and only those rows are shown;
   records of other repos (reported before it was set) stay on disk, hidden, and age out. Names come
-  from configuration only, never from code.
+  from configuration only, never from code. An entry may be a mapping `{name, path?, links?}` (see
+  "Releases: links"); it is in the allowlist all the same.
 - **`board release <repo> <tag> --from <CODE> [--commit <sha>] [--note "…"] [--url <https>]
   [--migrations N]`**: repo `[a-z][a-z0-9_.-]{0,63}` (not `env`; in `releases.repos` when it is
   set), tag `[A-Za-z0-9][A-Za-z0-9._+-]{0,79}`, commit 7–40 hex digits (stored lowercase),
@@ -1435,6 +1440,66 @@ $BOARD_HOME/releases/releases.jsonl   # one record per line, 0600, written under
   environments it shows a hint naming `releases.environments`. The rows are fetched when the
   state's `releases` summary changes; nothing polls. Demo mode has sample rows; in Artifact mode the
   section says the rows live on the self-hosted board (the gate box stays).
+
+### Releases: links
+
+Optional links from the panel to the code host (the tag, the commit, the tag running in each
+environment) and from ticket keys in a note to the tracker. Every URL comes from the operator's
+`fleet.yaml`; nothing in the code knows a host.
+
+```yaml
+releases:
+  repos:                          # names, or {name, path?, links?}; either form is the allowlist
+    - api
+    - {name: app, path: "group/sub/app"}          # {path} when the host path is not the name
+    - {name: web, links: {commit: "https://code.example.com/{path}/commit/{commit}"}}
+  links:
+    tag: "https://git.example.com/org/{path}/-/tags/{tag}"        # {repo} {path} {tag}
+    commit: "https://git.example.com/org/{path}/-/commit/{commit}" # {repo} {path} {commit}
+    ticket: "https://tracker.example.com/browse/{key}"            # {key}, with ticket_prefixes
+  ticket_prefixes: [ABC, OPS]     # keys ABC-1 … OPS-123456789
+```
+
+- **Templates** are checked when the config is read, and a bad one is dropped with one stderr
+  line per process (naming the key and the reason, never the template); nothing crashes. A
+  template must be `https://`, with a plain `host[:port]` (no user, no `@` or `%` before the path,
+  no placeholder in the host), only the placeholders listed for it (`tag` needs `{tag}`,
+  `commit` `{commit}`, `ticket` `{key}`) and no other brace, at most 500 bytes, and a filled
+  sample must pass the done-tickets `url_problem` and come out of the secret guard unchanged (else
+  "the secret guard would redact it"). A warning names an unknown placeholder or link only when it
+  is a plain `[a-z_]{1,16}` word ("an unknown placeholder" otherwise). `{repo}` is the repo name; `{path}` is the
+  repo's `path` (segments of letters, digits and `_ . ~ -`, at most 10, no `.` or `..`; a bad one
+  is dropped and the name used), else the name. A repo's own `links` replace the global one of the
+  same kind.
+- **Encoding.** Each value is percent-encoded as one path segment (`/ ? # %`, spaces and `+`
+  encoded; letters, digits and `- . _ ~` kept, so `v1.0.0-rc.5` stays readable); `{path}` keeps its
+  `/` and encodes each segment. A filled link that `url_problem` refuses (over 500 bytes, …) is
+  `null`; a kept one goes through the secret guard, like a reported url.
+- **Ticket keys.** The note is split into tokens (runs of letters, digits and `. _ # -`; a
+  trailing `. _ # -` is dropped when that matches); a token over 32 characters is never matched.
+  No operator regex ever runs on a note: the board matches only patterns it builds itself.
+  - **Trackers first.** Release-note linking reads `tickets.trackers` specs directly (no provider,
+    token or request). A tracker is reused only when its `key_pattern` has the simple shape
+    `[^]PREFIX-DIGITS[$]` or `[^](PREFIX|…)-DIGITS[$]` (also `(?:…)`), PREFIX `[A-Z][A-Z0-9_]{0,15}`,
+    DIGITS `[0-9]` or `\d` with `+`, `*` or `{m[,n]}` (n ≤ 16); the board then matches
+    `^(?:PREFIX|…)-[0-9]{m,n}$` (`+`/`*` → `{1,16}`). Any other shape is skipped with one warning
+    that names no pattern. Its `get.link` must pass the template rules with `{key}` (or `{id}`,
+    then the key); a tracker with `resolve` whose link needs `{id}` is skipped ("not reused for
+    release notes (needs resolve)"). The ambiguity rule here only treats **different links** as
+    ambiguous: a key two reused trackers match with different links is not linked (two trackers
+    with the same link are not ambiguous here, unlike the tickets routing).
+  - **Else `releases.ticket_prefixes`** with `releases.links.ticket` (both needed): each prefix
+    `[A-Z][A-Z0-9_]{0,15}`, at most 50; the board builds `^(?:P1|P2)-[0-9]{1,9}$` (escaped). There
+    is no free-form pattern.
+  - Each key once, in order, at most 20 per note.
+- **Where they go.** Only `GET /api/releases` carries links (`links`, `ticket_links`, see the route
+  table), built after the notes were cleaned and scrubbed with the rest of the answer. The page never
+  fills a template: the tag, the short commit and the environment tags become links
+  (`target=_blank`, `rel="noopener noreferrer"`) when the server sent one, else plain text; the note
+  is split into the same tokens and only the server's keys become links (text nodes, never HTML).
+  The record's own `--url` stays the "Release page" link. The state summary, `/api/v1` and the
+  Artifact mirror carry no link, host or path: only `links_sig`. `board release --list` prints no
+  links.
 
 ## Lifecycle stages & gates (agent-ready SDLC)
 

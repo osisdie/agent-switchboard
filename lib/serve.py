@@ -1410,7 +1410,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def releases_get(self, ident, via):
         """GET /api/releases[?history=1&before=&limit=]: the Releases panel (lib/releases.py). Any
         identity that may read the board, like GET /api/done-tickets; notes were scrubbed when they
-        were recorded, and the same viewer filter applies. Local files only: it never tags, deploys
+        were recorded, and the same viewer filter applies. Links to the code host and the tracker
+        are built here from fleet.yaml templates (releases.with_links), then scrubbed with the rest. Local files only: it never tags, deploys
         or approves anything, and never calls git, CI or a tracker."""
         qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query, keep_blank_values=True)
         try:
@@ -1420,6 +1421,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         cfg = fleet.load_fleet()
         home = self.server.home
         out = releases.history(home, before, limit) if hist else releases.current(home, cfg)
+        out = releases.with_links(out, cfg)     # server-built links only: the page never fills a template
         return self.send_json(200, self.viewer_mask(guard.scrub_tree(out), ident, via, cfg))
 
     def pomodoro_day(self):

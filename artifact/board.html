@@ -1061,6 +1061,7 @@ table.rel-table { border-collapse: collapse; width: 100%; font-size: 13px; backg
 .rel-table .rel-repo { font-family: var(--f-mono); font-weight: 600; overflow-wrap: normal; word-break: keep-all; }
 .rel-table tbody td:first-child { overflow-wrap: normal; }
 .rel-tag { font-family: var(--f-mono); font-weight: 600; white-space: nowrap; }
+a.rel-tag, .rel-sub a.mono, a.rel-ticket { text-decoration: underline; text-underline-offset: 2px; }
 .rel-sub { display: block; color: var(--muted); font-size: 12px; }
 .rel-sub > * + * { margin-left: 8px; }
 .rel-sub .mono { font-family: var(--f-mono); }
@@ -4905,15 +4906,48 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   }
   const relShort = (c) => str(c).slice(0, 7);
   function relCell(label, ...kids) { return h('td', { dataset: { label } }, h('div', null, ...kids)); }
+  // Links come from the server only (GET /api/releases builds them from fleet.yaml templates); the
+  // page never fills a template. Without a link the text stays plain, as before.
+  const relLinks = (x) => (x && x.links && typeof x.links === 'object' ? x.links : {});
+  function relText(cls, text, url, title) {
+    const u = safeUrl(url);
+    return u ? h('a', { class: cls, href: u, target: '_blank', rel: 'noopener noreferrer', text, title: title || null })
+      : h('span', { class: cls, text, title: title || null });
+  }
+  // The note as text nodes, with the server's ticket keys as links: the note is split into the same
+  // tokens the server matched (lib/releases.py ticket_keys), never parsed as HTML.
+  function relNote(note, links) {
+    const map = new Map(objs(links).map((x) => [str(x.key), safeUrl(x.url)]).filter((x) => x[0] && x[1]));
+    const text = str(note), out = [];
+    if (!map.size) return [text];
+    const re = /[A-Za-z0-9][A-Za-z0-9._#-]*/g;
+    let at = 0, m;
+    while ((m = re.exec(text))) {
+      const tok = m[0], bare = tok.replace(/[._#-]+$/, '');
+      const key = map.has(tok) ? tok : map.has(bare) ? bare : null;
+      if (!key) continue;
+      if (m.index > at) out.push(text.slice(at, m.index));
+      out.push(h('a', { class: 'rel-ticket', href: map.get(key), target: '_blank', rel: 'noopener noreferrer', text: key }));
+      at = m.index + key.length;
+    }
+    if (at < text.length) out.push(text.slice(at));
+    return out;
+  }
+  // "Pending: {what}" in the viewer's language, with {what} as nodes (ticket links kept)
+  function relPending(note, links) {
+    const mark = '\u0001', parts = tr('Pending: {what}', { what: mark }).split(mark);
+    return h('span', { class: 'rel-pending' }, parts[0], ...relNote(note, links), parts.slice(1).join(''));
+  }
   function relRow(r, envs, prod) {
     const L = r.latest && typeof r.latest === 'object' ? r.latest : null;
     const url = L ? safeUrl(L.url) : null;
+    const LL = relLinks(L);
     const cells = [
       relCell(tr('Repo'), h('span', { class: 'rel-repo', text: str(r.repo) })),
-      relCell(tr('Latest'), L ? h('span', { class: 'rel-tag', text: str(L.tag) }) : h('span', { class: 'muted', text: tr('no release reported') }),
-        L ? h('span', { class: 'rel-sub' }, L.commit ? h('span', { class: 'mono', text: relShort(L.commit), title: str(L.commit) }) : null,
+      relCell(tr('Latest'), L ? relText('rel-tag', str(L.tag), LL.tag) : h('span', { class: 'muted', text: tr('no release reported') }),
+        L ? h('span', { class: 'rel-sub' }, L.commit ? relText('mono', relShort(L.commit), LL.commit, str(L.commit)) : null,
           timeEl(L.at), L.by ? h('span', { text: str(L.by) }) : null) : null),
-      relCell(tr('Summary'), L && L.note ? h('span', { text: str(L.note) }) : (L ? h('span', { class: 'muted', text: '—' }) : null),
+      relCell(tr('Summary'), L && L.note ? h('span', { class: 'rel-note' }, ...relNote(L.note, L.ticket_links)) : (L ? h('span', { class: 'muted', text: '—' }) : null),
         url ? h('span', { class: 'rel-sub' }, h('a', { href: url, target: '_blank', rel: 'noopener noreferrer', text: tr('Release page') })) : null),
       relCell(tr('Migrations'), h('span', { text: L && Number.isFinite(L.migrations) ? String(L.migrations) : '—' })),
     ];
@@ -4922,10 +4956,10 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       const label = e + (e === prod ? ' · ' + tr('production') : '');
       if (!x) { cells.push(relCell(label, h('span', { class: 'muted', text: '—' }))); continue; }
       const same = L && str(x.tag) === str(L.tag);
-      cells.push(relCell(label, h('span', { class: 'rel-tag', text: str(x.tag) }),
+      cells.push(relCell(label, relText('rel-tag', str(x.tag), relLinks(x).tag),
         L ? h('span', { class: 'rel-chip ' + (same ? 'same' : 'behind'), text: tr(same ? '= latest' : 'behind') }) : null,
         h('span', { class: 'rel-sub' }, timeEl(x.at), x.by ? h('span', { text: str(x.by) }) : null),
-        x.note ? h('span', { class: 'rel-pending', text: tr('Pending: {what}', { what: str(x.note) }) }) : null));
+        x.note ? relPending(x.note, x.ticket_links) : null));
     }
     return h('tr', { dataset: { repo: str(r.repo) } }, ...cells);
   }
@@ -4979,7 +5013,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     const badge = $('#nav-rel'); badge.textContent = String(waiting); badge.hidden = !waiting;
     const usable = relUsable();
     if (usable && !S.demo) {
-      const sum = S.relSum || {}, sig = JSON.stringify([sum.latest_at || null, sum.total || 0, sum.environments || null, sum.production || null, sum.allowlist_sig || null]);
+      const sum = S.relSum || {}, sig = JSON.stringify([sum.latest_at || null, sum.total || 0, sum.environments || null, sum.production || null, sum.allowlist_sig || null, sum.links_sig || null]);
       if (sig !== RL.seen && !RL.loading) { RL.seen = sig; relFetch(); }
     }
     const note = $('#rel-note');
@@ -5009,9 +5043,10 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   function demoReleases(now) {
     const min = 60000, hr = 60 * min;
     RL.demo = { environments: ['dev', 'staging', 'prod'], production: 'prod', repos: [
-      { repo: 'app', latest: { id: 'r-3-demo', at: now - 3 * hr, tag: 'v2.4.0', commit: '9f1c2ab7d3e0', note: 'DEMO-7, DEMO-6: upload fix, settings redirect', url: '#demo-release-app', migrations: 1, by: 'WEB' },
+      { repo: 'app', latest: { id: 'r-3-demo', at: now - 3 * hr, tag: 'v2.4.0', commit: '9f1c2ab7d3e0', note: 'DEMO-7, DEMO-6: upload fix, settings redirect', url: '#demo-release-app', migrations: 1, by: 'WEB',
+        links: { tag: '#demo-tag-app', commit: '#demo-commit-app' }, ticket_links: [{ key: 'DEMO-7', url: '#demo-ticket-7' }, { key: 'DEMO-6', url: '#demo-ticket-6' }] },
         envs: { dev: { at: now - 3 * hr, tag: 'v2.4.0', note: null, by: 'WEB' }, staging: { at: now - 2 * hr, tag: 'v2.4.0', note: null, by: 'QA' },
-          prod: { at: now - 30 * hr, tag: 'v2.3.1', note: 'release window on Thursday', by: 'OPS' } } },
+          prod: { at: now - 30 * hr, tag: 'v2.3.1', note: 'release window on Thursday', by: 'OPS', links: { tag: '#demo-tag-app-prod' } } } },
       { repo: 'api', latest: { id: 'r-2-demo', at: now - 26 * hr, tag: 'v1.8.2', commit: '4be0aa91c7', note: 'DEMO-3: split the deploy pipeline', url: null, migrations: 0, by: 'CP' },
         envs: { dev: { at: now - 26 * hr, tag: 'v1.8.2', note: null, by: 'CP' }, staging: { at: now - 25 * hr, tag: 'v1.8.2', note: null, by: 'CP' },
           prod: { at: now - 20 * hr, tag: 'v1.8.2', note: null, by: 'OPS' } } },
