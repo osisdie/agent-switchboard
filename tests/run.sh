@@ -1854,22 +1854,49 @@ eq "idle_prompt -> done" "$(st .state)" "done"
 # lead's session_id) is not the lead's turn ending: the lead's state is left as a SubagentStop leaves it.
 hook "{\"session_id\":\"$SID\",\"hook_event_name\":\"UserPromptSubmit\"}"
 hook "{\"session_id\":\"$SID\",\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Agent\",\"tool_use_id\":\"tu_ag\",\"tool_input\":{\"description\":\"review\"}}"
-stop0="$(st .last_stop_at)"
+stop0="$(st .last_stop_at)"; pre0="$(st '[.recent_pre[].tool_use_id] | join(",")')"
+case "$pre0" in *tu_ag) ok "the subagent tool use is in flight" ;; *) bad "the subagent tool use is in flight" "$pre0" ;; esac
 hook "{\"session_id\":\"$SID\",\"hook_event_name\":\"Stop\",\"agent_id\":\"a-1\",\"agent_type\":\"reviewer\"}"
 eq "Stop with agent_id keeps the lead working" "$(st .state)" "working"
 eq "Stop with agent_id keeps last_stop_at" "$(st .last_stop_at)" "$stop0"
-eq "Stop with agent_id keeps recent_pre" "$(st '[.recent_pre[].tool_use_id] | join(",")')" "tu_ag"
+eq "Stop with agent_id keeps recent_pre" "$(st '[.recent_pre[].tool_use_id] | join(",")')" "$pre0"
 eq "Stop with agent_id keeps last_event" "$(st .last_event)" "PreToolUse"
 eq "Stop with agent_id: the event line keeps its name" "$(tail -n 1 "$BOARD_HOME/events.jsonl" | jq -r '"\(.event) \(.state)"')" "Stop working"
 hook "{\"session_id\":\"$SID\",\"hook_event_name\":\"StopFailure\",\"agent_id\":\"a-1\",\"error\":\"overloaded_error\"}"
 eq "StopFailure with agent_id keeps the lead working" "$(st '"\(.state) \(.last_event) \(.last_stop_at)"')" "working PreToolUse $stop0"
 hook "{\"session_id\":\"$SID\",\"hook_event_name\":\"SubagentStop\",\"agent_id\":\"a-1\",\"agent_type\":\"reviewer\"}"
-eq "SubagentStop leaves the lead state" "$(st '"\(.state) \(.last_event) \(.last_stop_at) \([.recent_pre[].tool_use_id] | join(","))"')" "working PreToolUse $stop0 tu_ag"
+eq "SubagentStop leaves the lead state" "$(st '"\(.state) \(.last_event) \(.last_stop_at) \([.recent_pre[].tool_use_id] | join(","))"')" "working PreToolUse $stop0 $pre0"
+# A prompt on screen survives an agent's Stop: still needs-you, the same pending and decision.
+hook "{\"session_id\":\"$SID\",\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Bash\",\"tool_use_id\":\"tu_x\",\"tool_input\":{\"command\":\"make deploy\"}}"
+hook "{\"session_id\":\"$SID\",\"hook_event_name\":\"PermissionRequest\",\"tool_name\":\"Bash\",\"tool_use_id\":\"tu_x\",\"tool_input\":{\"command\":\"make deploy\"}}"
+pdec="$(st .pending.decision_id)"; pn="$(ndec)"
+[ -n "$pdec" ] && [ "$pdec" != null ] && ok "PermissionRequest creates a decision" || bad "PermissionRequest creates a decision"
+hook "{\"session_id\":\"$SID\",\"hook_event_name\":\"Stop\",\"agent_id\":\"a-1\"}"
+eq "Stop with agent_id keeps needs-you and pending" "$(st '"\(.state) \(.pending.tool_use_id)"')" "needs-you tu_x"
+eq "Stop with agent_id keeps the decision" "$(st .pending.decision_id)" "$pdec"
+eq "Stop with agent_id creates no decision" "$(ndec)" "$pn"
+# a numeric agent_id counts too
+hook "{\"session_id\":\"$SID\",\"hook_event_name\":\"Stop\",\"agent_id\":7}"
+eq "Stop with a numeric agent_id keeps needs-you" "$(st '"\(.state) \(.pending.tool_use_id) \(.last_stop_at)"')" "needs-you tu_x $stop0"
+hook "{\"session_id\":\"$SID\",\"hook_event_name\":\"PostToolUse\",\"tool_name\":\"Bash\",\"tool_use_id\":\"tu_x\",\"tool_input\":{\"command\":\"make deploy\"}}"
 # agent_type alone is not a subagent: a session started with an agent definition sends it on its own Stop.
 hook "{\"session_id\":\"$SID\",\"hook_event_name\":\"Stop\",\"agent_type\":\"reviewer\"}"
 eq "Stop with agent_type only -> done" "$(st .state)" "done"
 eq "Stop with agent_type only sets last_stop_at" "$(st "(.last_stop_at | type) == \"number\" and .last_stop_at != ($stop0)")" "true"
 eq "Stop with agent_type only clears recent_pre" "$(st '.recent_pre | length')" "0"
+# an empty agent_id is no agent: with agent_type it is the lead's Stop
+hook "{\"session_id\":\"$SID\",\"hook_event_name\":\"UserPromptSubmit\"}"
+hook "{\"session_id\":\"$SID\",\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Read\",\"tool_use_id\":\"tu_y\",\"tool_input\":{\"file_path\":\"/w/a\"}}"
+hook "{\"session_id\":\"$SID\",\"hook_event_name\":\"Stop\",\"agent_id\":\"\",\"agent_type\":\"reviewer\"}"
+eq "Stop with an empty agent_id and agent_type -> done" "$(st '"\(.state) \(.last_event) \(.recent_pre | length)"')" "done Stop 0"
+# A session whose first event is an agent's Stop records that event name, not SubagentStop.
+SIDA="aaaaaaaa-0000-0000-0000-0000000000a1"
+printf '%s' "{\"session_id\":\"$SIDA\",\"hook_event_name\":\"Stop\",\"agent_id\":\"a-1\"}" | "$HOOK"
+eq "first event an agent Stop: last_event Stop" "$(jq -r '"\(.last_event) \(.state) \(.last_stop_at)"' "$BOARD_HOME/state/$SIDA.json")" "Stop rest null"
+SIDB="aaaaaaaa-0000-0000-0000-0000000000b1"
+printf '%s' "{\"session_id\":\"$SIDB\",\"hook_event_name\":\"SubagentStop\",\"agent_id\":\"a-1\"}" | "$HOOK"
+eq "first event a SubagentStop: last_event SubagentStop" "$(jq -r .last_event "$BOARD_HOME/state/$SIDB.json")" "SubagentStop"
+rm -f "$BOARD_HOME/state/$SIDA.json" "$BOARD_HOME/state/$SIDB.json"
 hook "{\"session_id\":\"$SID\",\"hook_event_name\":\"Stop\"}"
 eq "Stop -> done" "$(st .state)" "done"
 hook "{\"session_id\":\"$SID\",\"hook_event_name\":\"SessionEnd\",\"reason\":\"exit\"}"
@@ -2023,6 +2050,13 @@ eq "non-limit StopFailure is not a limit" "$(jq -r 'has("cleared_at")' "$lim")" 
 "$REPO/bin/board" limit --clear >/dev/null
 hook "$(jq -cn --arg s "$SID" '{session_id: $s, hook_event_name: "StopFailure", error: "usage limit reached \u001b]0;x\u0007 resets 9am"}')"
 case "$(cat "$lim")$("$REPO/bin/board" limit)" in *$'\e'*|*$'\a'*) bad "limit note strips control characters" ;; *) ok "limit note strips control characters" ;; esac
+"$REPO/bin/board" limit --clear >/dev/null
+# A subagent's StopFailure with limit text still records the limit (it is account-wide); the lead
+# keeps working.
+hook "{\"session_id\":\"$SID\",\"hook_event_name\":\"UserPromptSubmit\"}"
+hook "{\"session_id\":\"$SID\",\"hook_event_name\":\"StopFailure\",\"agent_id\":\"a-2\",\"error\":\"rate_limit\",\"error_details\":\"5-hour limit reached · resets 11:30pm (UTC)\"}"
+eq "subagent StopFailure with limit text records the limit" "$(jq -r '"\(has("cleared_at")) \(.kind)"' "$lim")" "false 5h"
+eq "subagent StopFailure keeps the lead working" "$(st .state)" "working"
 "$REPO/bin/board" limit --clear >/dev/null
 eq "limit.json is 0600" "$(stat -c %a "$lim")" "600"
 eq "alerts.json is 0600" "$(stat -c %a "$BOARD_HOME/alerts.json")" "600"

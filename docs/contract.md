@@ -87,10 +87,10 @@ Map hook events to states like this:
 |---|---|
 | `UserPromptSubmit`, `PreToolUse`, `PostToolUse` | working |
 | `PermissionRequest`, Notification `permission_prompt` | needs-you, with `pending` set |
-| Notification `idle_prompt`, the lead's `Stop` (no `agent_id`) | done |
+| Notification `idle_prompt`, the lead's `Stop` / `StopFailure` (no `agent_id`) | done |
 | `SessionEnd` | offline |
 | `SessionStart` | rest |
-| `SubagentStop`, or a `Stop` / `StopFailure` with `agent_id` | unchanged (background work only; `last_event`, `pending`, `recent_pre` and `last_stop_at` keep their values) |
+| `SubagentStop`, or a `Stop` / `StopFailure` with `agent_id` | unchanged (`last_event`, `pending`, `recent_pre`, `last_stop_at` kept; a Stop/SubagentStop may update background work, a StopFailure may record a usage limit) |
 
 A `Stop` / `StopFailure` that carries `agent_id` fired inside a subagent or an in-process teammate
 (which may share the lead's `session_id`), not at the end of the lead's turn; its `events.jsonl`

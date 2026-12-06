@@ -477,7 +477,8 @@ class HookRulesTests(Base):
     def test_agent_id_stop_only_upserts(self):
         post("Agent", {"description": "helper", "name": "helper"}, {"status": "teammate_spawned", "agent_id": "helper@team"})
         self.lead_stop([{"id": "b1", "type": "shell", "status": "running", "command": "sleep 9"}])
-        stop_at = state()["bg_stop_at"]
+        stop_at, last_stop = state()["bg_stop_at"], state()["last_stop_at"]
+        hook({"session_id": "s-1", "hook_event_name": "UserPromptSubmit"})   # the lead works again
         # a Stop with agent_id (and an agent_type) that lists none of the lead's work and its own new task
         self.lead_stop([{"id": "t8", "type": "shell", "status": "running", "command": "sleep 4"}], [],
                        agent_id="helper@team", agent_type="reviewer")
@@ -486,7 +487,8 @@ class HookRulesTests(Base):
                          ("running", "running", "running"), "never replaces; its own item does not end")
         self.assertNotIn("unlisted_since", b["b1"])
         self.assertEqual((state()["bg_source"], state()["bg_stop_at"]), ("stop", stop_at))
-        self.assertEqual(state()["state"], "done", "the lead's own Stop set done; the agent Stop left it")
+        self.assertEqual((state()["state"], state()["last_stop_at"]), ("working", last_stop),
+                         "the agent Stop does not end the lead's turn")
 
     def test_teammate_idle_stop_keeps_it(self):
         post("Agent", {"description": "helper", "name": "helper"}, {"status": "teammate_spawned", "agent_id": "helper@team"})

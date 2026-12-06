@@ -488,7 +488,7 @@ update() {
           cwd: ($in.cwd // $o.cwd // null),
           tmux_pane: (if $pane != "" then $pane else ($o.tmux_pane // null) end),
           state: $t.state,
-          last_event: (if $ev == "SubagentStop" then ($o.last_event // $ev) else $ev end),
+          last_event: (if $ev == "SubagentStop" then ($o.last_event // $ev0) else $ev end),
           notification_type: (if $ev == "Notification" then $nt else ($o.notification_type // null) end),
           pending: $pending,
           recent_pre: $recent2,
