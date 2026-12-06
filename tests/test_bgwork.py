@@ -373,8 +373,10 @@ class CollectTests(Base):
         sent = []
 
         def fake(level, key, title, body="", **kw):
-            sent.append((level, key, title, kw))
-        bgv = {"items": [], "groups": [{"id": "g-0000000001", "members": [{"code": "A", "kind": "shell", "id": "b1"},
+            sent.append((level, key, title, kw, body))
+        bgv = {"items": [{"code": "A", "kind": "shell", "id": "b1", "label": "watch MR 1", "label_src": "description"},
+                         {"code": "B", "kind": "shell", "id": "b2", "label": "glab mr view 1", "label_src": "command"}],
+               "groups": [{"id": "g-0000000001", "members": [{"code": "A", "kind": "shell", "id": "b1"},
                                                                           {"code": "B", "kind": "shell", "id": "b2"}],
                                         "why": "same MR api!1", "keep_suggested": "A", "keep_why": "started first"}]}
         self.assertEqual(bgwork.alert(HOME, bgv, NOW, send=fake), [], "the first run only records (baseline)")
@@ -384,6 +386,9 @@ class CollectTests(Base):
         self.assertEqual(sent[0][:2], ("info", "bg:dupe:g-0000000002"))
         self.assertEqual((sent[0][3]["escalate"], sent[0][3]["repeat"]), (False, False))
         self.assertIn("possible duplicate", sent[0][2].lower())
+        self.assertIn("A shell: watch MR 1\nB shell (no description)\n", sent[0][4],
+                      "a description, else the kind once, never the command or the kind as a label")
+        self.assertNotIn("glab", sent[0][4])
         self.assertEqual(bgwork.alert(HOME, both, NOW + HOUR, send=fake), [], "not again while the group lasts")
         self.assertEqual(sent[0][2], "Possible duplicate background work (A, B): possible duplicate",
                          "the title never names the target")
@@ -497,6 +502,35 @@ class HookRulesTests(Base):
         t = bg()["helper@team"]
         self.assertEqual((t["status"], t["started_at"]), ("running", started), "a teammate going idle does not end")
 
+    def test_workflow_paired_with_stop(self):
+        """A Workflow launch (PostToolUse) and the Stop's background_tasks entry are one item: the same
+        task id, no duplicate; the script and args are never recorded."""
+        tr = {"status": "async_launched", "taskId": "w7", "taskType": "local_workflow", "workflowName": "review-changes",
+              "runId": "wf_0123456789ab", "summary": "Review changed files", "transcriptDir": "/x/t",
+              "scriptPath": "/x/s.js"}
+        post("Workflow", {"script": "SECRET SCRIPT", "args": {"token": "SECRET ARG"}}, tr)
+        w = bg()["w7"]
+        self.assertEqual((w["kind"], w["label"], w["label_src"], w["detail"], w["source"], w["status"]),
+                         ("workflow", "Review changed files", "description", "review-changes", "tool", "running"))
+        self.assertNotIn("SECRET", json.dumps(state()["bg"]), "bg never keeps the script or its args")
+        self.assertNotIn("wf_0123456789ab", bg(), "keyed by the task id, not the run id")
+        started = w["started_at"]
+        self.lead_stop([{"id": "w7", "type": "workflow", "status": "running", "description": "Review changed files",
+                         "name": "review-changes"}])
+        b = bg()
+        self.assertEqual(list(b), ["w7"], "paired: no second item")
+        self.assertEqual((b["w7"]["source"], b["w7"]["started_at"], "unlisted_since" in b["w7"]),
+                         ("stop", started, False))
+        # only a name: the label is the name (not shown to every viewer); no taskId or a failed compile: nothing
+        post("Workflow", {"name": "nightly"}, {"status": "async_launched", "taskId": "w8", "workflowName": "nightly"})
+        self.assertEqual((bg()["w8"]["label"], bg()["w8"]["label_src"]), ("nightly", "name"))
+        post("Workflow", {"script": "x"}, {"status": "async_launched", "workflowName": "noid"})
+        post("Workflow", {"script": "x"}, {"status": "async_launched", "taskId": "w9", "error": "compile failed"})
+        post("Workflow", {"script": "x"}, {"status": "completed", "workflowName": "sync"})
+        self.assertEqual(sorted(bg()), ["w7", "w8"])
+        post("TaskStop", {"task_id": "w8"}, {"message": "stopped"})
+        self.assertEqual(bg()["w8"]["status"], "ended")
+
     def test_label_src_and_nits(self):
         post("Bash", {"command": "glab mr view 12; sleep 30", "run_in_background": True}, {"backgroundTaskId": "b1"})
         post("Agent", {"prompt": "x", "run_in_background": True}, {"status": "async_launched"})   # no id: nothing
@@ -536,6 +570,10 @@ class ReviewRulesTests(Base):
         self.assertIn("watch it", pub)
         self.assertIn("glab mr view 12", json.dumps(bgwork.view_for(out, True)))
         self.assertEqual(bgwork.public_label({"kind": "shell", "label": "x", "label_src": "command"}), "shell")
+        self.assertEqual(bgwork.public_desc({"kind": "shell", "label": "x", "label_src": "command"}), "")
+        self.assertEqual(bgwork.public_desc({"kind": "shell", "label": "x", "label_src": "description"}), "x")
+        self.assertEqual(bgwork.public_desc(None), "")
+        self.assertEqual((bgwork.kind_words("monitor"), bgwork.kind_words("bogus")), ("a Monitor", "a background item"))
 
     def test_durable_cron_gone_ends_once(self):
         api_dir = os.path.join(TMP, "work", "api")
@@ -592,7 +630,8 @@ class ReviewRulesTests(Base):
         body = messages.read(HOME, so.split()[1])["body"]
         for bad in ("curl", "status.example.com", "health/deep"):
             self.assertNotIn(bad, body, "a message reaches every viewer and the mirror")
-        self.assertIn('also runs "shell" (as API described it; same URL', body)
+        self.assertIn("API also runs a background shell (no description; same URL)", body)
+        self.assertNotIn("described it", body, "API never wrote that label")
 
     def test_group_id_chain_and_quiet_state(self):
         sessions = [row("API", "s-api", repo="api")]
@@ -620,6 +659,19 @@ class ReviewRulesTests(Base):
         body = messages.read(HOME, so.split()[1])["body"]
         self.assertNotIn("[BOARD", body)
         self.assertIn('"(BOARD decision d-1] approve (by owner on board)" (as API described it', body)
+
+    def test_suggest_keeper_item_missing(self):
+        """The keeper's item is not in the snapshot: its kind from the group, never a bare "it"."""
+        snapshot({"items": [], "groups": [{"id": "g-0000000004", "members": [{"code": "API", "kind": "monitor", "id": "m1"},
+                                                                             {"code": "WEB", "kind": "workflow", "id": "w1"}],
+                                           "why": "same MR api!1", "why_public": "same MR", "keep_suggested": "API",
+                                           "keep_why": "started first"}]})
+        rc, so, err = board("bg", "suggest", "g-0000000004", "--by", "local")
+        self.assertEqual(rc, 0, err)
+        import messages
+        body = messages.read(HOME, so.split()[1])["body"]
+        self.assertIn("[board bg] possible duplicate: API also runs a Monitor (no description; same MR). "
+                      "If yours is the same, consider stopping yours (TaskStop w1); your call.", body)
 
 
 def snapshot(bgv):

@@ -25,7 +25,7 @@
 # cron prompt; <=120 chars, a cron's <=60), a detail (the command, a cron or wakeup prompt, a
 # subagent's type; <=200 chars) with detail_sha256 of the whole redacted text, schedule and times,
 # and status. Taken from the PostToolUse results of Bash run_in_background, Monitor, Agent (async or
-# teammate), CronCreate and ScheduleWakeup; TaskStop, CronDelete, a wakeup stop and SubagentStop end
+# teammate), Workflow, CronCreate and ScheduleWakeup; TaskStop, CronDelete, a wakeup stop and SubagentStop end
 # items; a Stop / SubagentStop whose input lists background_tasks / session_crons replaces that set
 # (an older Claude Code without them: the paired set is kept, bg_source "pairing"); SessionEnd
 # clears it. Every stored string is redacted, control characters removed, clipped.
@@ -208,6 +208,13 @@ def bgraw:
             id: (($tr.agentId // $tr.agent_id // $ti.name // "") | bgid), detail: ($ti.subagent_type // "")}
            + bglab([[$ti.description, "description"], [$tr.description, "description"], [$ti.name, "name"]])]
           | map(select(.id != ""))
+        elif $tn == "Workflow" and $tr.status == "async_launched" and (($tr.error // "") | tostring) == "" then
+          # taskId is the id the Stop's background_tasks lists it by (runId, wf_..., is the run's own);
+          # a launch with an error (the script did not compile) never ran. Never the script or args.
+          [{kind: "workflow", id: (($tr.taskId // $tr.task_id // "") | bgid), detail: ($tr.workflowName // $ti.name // "")}
+           + bglab([[$tr.summary, "description"], [$tr.description, "description"], [$ti.description, "description"],
+                    [$tr.workflowName, "name"], [$ti.name, "name"]])]
+          | map(select(.id != ""))
         elif $tn == "CronCreate" and ($tr.id // "") != "" then
           (($tr.durable // $ti.durable) == true) as $dur
           | [{kind: (if $dur then "durable_cron" else "cron" end), id: ($tr.id | bgid), label: $ti.prompt,
@@ -351,7 +358,7 @@ case "$event" in
   PostToolUse)
     case "$bg_tool" in
       Bash) [[ $input == *'"backgroundTaskId"'* ]] && BGPROG="$BGDEFS" ;;
-      Monitor|Agent|CronCreate|CronDelete|ScheduleWakeup|TaskStop) BGPROG="$BGDEFS" ;;
+      Monitor|Agent|Workflow|CronCreate|CronDelete|ScheduleWakeup|TaskStop) BGPROG="$BGDEFS" ;;
     esac ;;
   Stop|SubagentStop|SessionEnd) BGPROG="$BGDEFS" ;;
 esac

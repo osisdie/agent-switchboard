@@ -228,6 +228,7 @@ def main():
             check("viewer: no command or prompt", v["details"] == [] and "glab mr view 12" not in page.evaluate("document.body.innerText"), v["details"])
             check("viewer: a prompt label gives way to the kind", "daily notes" not in page.evaluate("document.body.innerText")
                   and "session cron" in page.evaluate("document.body.innerText"))
+            check("viewer: a hidden label says so, not the kind twice", "(no description)" in v["rows"], v["rows"])
             check("viewer: note says approvers only", v["note"] and "Only approvers" in v["note"], v["note"])
             check("viewer: no suggest button", v["buttons"] == 0, v)
             check("viewer: card chips", sorted(v["chips"]) == ["1 in background · possible duplicate", "2 in background · possible duplicate"], v["chips"])

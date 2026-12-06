@@ -91,6 +91,13 @@ STOP_HOW = {"cron": "CronDelete {id}", "durable_cron": "CronDelete {id}", "wakeu
 # label and why were written by a session: defanged and quoted as such, never as the owner's words
 SUGGEST_TEXT = ("[board bg] possible duplicate: {keep} also runs \"{label}\" (as {keep} described it; "
                 "{why}). If yours is the same, consider stopping yours ({how}); your call.")
+# the same without a description: the kind is ours, not the session's words, so it is not quoted
+SUGGEST_TEXT_BARE = ("[board bg] possible duplicate: {keep} also runs {what} (no description; "
+                     "{why}). If yours is the same, consider stopping yours ({how}); your call.")
+# a kind in a sentence ("KEEP also runs a background shell"), as the page names it (BG_KIND)
+KIND_WORDS = {"shell": "a background shell", "monitor": "a Monitor", "agent": "a background agent",
+              "teammate": "a teammate", "workflow": "a workflow", "cron": "a session cron",
+              "wakeup": "a wakeup", "durable_cron": "a durable cron"}
 
 
 def now_ms():
@@ -665,8 +672,7 @@ def alert(home, bg, now=None, seed=False, send=None):
             continue
         codes = sorted({m["code"] for m in g["members"]})
         # what every viewer may see: alerts reach channels outside the board
-        labels = ["%s %s: %s" % (m["code"], m["kind"], public_label(items.get((m["code"], m["id"])) or {"kind": m["kind"]}))
-                  for m in g["members"]][:6]
+        labels = [alert_line(m, items.get((m["code"], m["id"]))) for m in g["members"]][:6]
         body = "%s\nSuggested keeper: %s (%s). Nothing was stopped; see Background work on the board." % (
             "\n".join(labels), g["keep_suggested"], g["keep_why"])
         send("info", "bg:dupe:%s" % gid, "Possible duplicate background work (%s): %s" % (
@@ -686,10 +692,29 @@ ITEM_KEYS = ("code", "session_id", "kind", "id", "label", "label_src", "detail",
 PRIVATE = ("detail", "targets")
 
 
+def public_desc(i):
+    """An item's description for every viewer, else "": a label taken from the command, the prompt
+    or a name is not one."""
+    i = i if isinstance(i, dict) else {}
+    return str(i.get("label") or "") if i.get("label_src") == "description" else ""
+
+
 def public_label(i):
     """An item's label for every viewer: only a description; a label taken from the command, the
     prompt or a name gives way to the kind ("shell")."""
-    return i.get("label") if i.get("label_src") == "description" and i.get("label") else str(i.get("kind") or "item")
+    return public_desc(i) or str((i if isinstance(i, dict) else {}).get("kind") or "item")
+
+
+def kind_words(kind):
+    """A kind in a sentence: "a background shell"; an unknown kind "a background item"."""
+    return KIND_WORDS.get(kind, "a background item")
+
+
+def alert_line(m, item):
+    """One member in an alert body, with what every viewer sees: "API shell: watch MR 12", or
+    "API shell (no description)" rather than repeating the kind as if it were a label."""
+    desc = public_desc(item)
+    return "%s %s: %s" % (m["code"], m["kind"], desc) if desc else "%s %s (no description)" % (m["code"], m["kind"])
 
 
 def board_view(bg):
@@ -836,7 +861,7 @@ def suggest(home, gid, keep, by, bg=None):
     """Board messages to the other members of group `gid`: KEEP runs the same, consider stopping
     yours. Returns {keep, sent: [{to, id, status}], skipped: [code], error?}. Never stops anything.
     A board message is seen by every board viewer and the mirror, so it carries only what every viewer
-    sees (public_label, why_public; the recipient runs `board bg` for the details), still defanged
+    sees (public_desc, why_public; the recipient runs `board bg` for the details), still defanged
     (messages.defang) and quoted, so it never reads as a board relay line. Every message is built and checked before the first is sent;
     a refusal while sending (messages.MessageError) stops there and is returned as `error`."""
     import messages  # noqa: PLC0415
@@ -849,8 +874,9 @@ def suggest(home, gid, keep, by, bg=None):
     if keep not in codes:
         raise BadKeep("--keep must be one of: %s" % ", ".join(sorted(set(codes))))
     items = {(i.get("code"), i.get("id")): i for i in bg.get("items") or [] if isinstance(i, dict)}
-    kept = next((items.get((m["code"], m["id"])) for m in g["members"] if m["code"] == keep), None) or {}
-    label = messages.defang(public_label(kept) if kept else "it")
+    kept_m = next(m for m in g["members"] if m["code"] == keep)
+    kept = items.get((kept_m["code"], kept_m["id"])) or {}
+    desc = messages.defang(public_desc(kept))
     why = messages.defang(g.get("why_public") or "possible duplicate")
     others = sorted({c for c in codes if c != keep})
     if not others:   # the same session runs it twice
@@ -858,12 +884,16 @@ def suggest(home, gid, keep, by, bg=None):
     out = {"keep": keep, "sent": [], "skipped": []}
     todo = []
     for to in others:
-        mine = [m for m in g["members"] if m["code"] == to and not (to == keep and m["id"] == kept.get("id"))]
+        mine = [m for m in g["members"] if m["code"] == to and not (to == keep and m["id"] == kept_m["id"])]
         how = " / ".join(STOP_HOW.get(m["kind"], "TaskStop {id}").format(id=m["id"]) for m in mine) or "TaskStop <id>"
         if not CODE_RE.fullmatch(to) or fleet.is_reserved(to):
             out["skipped"].append(to)
             continue
-        body = SUGGEST_TEXT.format(keep=keep, label=label, why=why, how=how)[:messages.MAX_MESSAGE]
+        if desc:
+            body = SUGGEST_TEXT.format(keep=keep, label=desc, why=why, how=how)
+        else:   # no description: name the kind in plain words, not as a quoted label KEEP never wrote
+            body = SUGGEST_TEXT_BARE.format(keep=keep, what=kind_words(kept.get("kind") or kept_m.get("kind")), why=why, how=how)
+        body = body[:messages.MAX_MESSAGE]
         todo.append((to, body))
     for to, body in todo:
         try:
