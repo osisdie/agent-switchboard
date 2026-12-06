@@ -13,26 +13,35 @@ Thanks for helping. Keep changes small and focused, and keep the repo generic.
 
 ## Tests
 
+`.github/workflows/ci.yml` is the list of record, so this file does not repeat it: the `tests`
+job runs every suite, one step each (`tests/run.sh` and the other `tests/test_*.sh`, and the
+`tests/test_*.py` suites); the `gitleaks`, `shellcheck` and `readme-sync` jobs run the rest. A new
+suite gets its own step there.
+
+Run the suites your change touches, each on its own:
+
 ```bash
-export BOARD_HOME="$(mktemp -d)"
-tests/run.sh -v && tests/test_notify.sh -v && tests/test_notify_controls.sh -v && tests/test_serve.sh -v && tests/test_away.sh -v
-python3 tests/test_resources.py -v
-python3 tests/test_guard.py -v
-python3 tests/test_cards.py -v
-python3 tests/test_rc.py -v
-python3 tests/test_press_tall.py -v
-python3 tests/test_press_form.py -v
-python3 tests/test_pomodoro.py -v
-python3 tests/test_scheduler.py -v
-python3 tests/test_tickets.py -v
-python3 tests/test_tickets_take.py -v
-python3 tests/test_reminders.py -v
-python3 scripts/check-readme-sync.py
+export BOARD_HOME="$(mktemp -d)" ALERT_DESKTOP=0
+tests/run.sh -v                    # the hook, collector and CLI
+tests/test_serve.sh -v             # a shell suite
+python3 tests/test_bgwork.py -v    # a Python suite
+python3 scripts/check-readme-sync.py README.md README.zh-TW.md
 ```
 
-The commands above are the ones CI runs (plus gitleaks and shellcheck). Page and site
-checks (`tests/test_page_*.py`, `tests/test_site.py`) need python playwright and skip
-without it; they are not run in CI.
+Every suite CI runs, in CI's order (stops at the first failure):
+
+```bash
+sed -n 's/^ *run: \(\(python3 \)\{0,1\}tests\/.*\)$/\1/p' .github/workflows/ci.yml |
+  while read -r cmd; do sh -c "$cmd" || break; done
+```
+
+- Keep `TMPDIR` short (for example a directory under `/tmp`): the tmux tests put sockets there,
+  and a long socket path fails.
+- Some steps set an env var such as `ROLES_REQUIRE_CRYPTO=1` or `APIKEYS_REQUIRE_GITLEAKS=1`, so a
+  missing dependency fails there instead of skipping those cases; see the step's `env:`.
+- Page and site checks (`tests/test_page_*.py`, `tests/test_site.py`) need python playwright and
+  skip without it. CI does not install it: the one it lists (`test_page_bgwork.py`) skips there,
+  so run the page checks for the parts you change locally.
 
 Shell scripts must pass `shellcheck -s bash` (CI checks the files listed in
 `.github/workflows/ci.yml`; add new scripts to that list).
