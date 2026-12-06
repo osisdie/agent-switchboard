@@ -2284,7 +2284,7 @@ eq "dry-run leaves settings untouched" "$(jq -c . "$CLAUDE_SETTINGS")" '{"model"
 grep -q '^    +.*board-hook.sh' "$T/dry.txt" && ok "dry-run prints diff" || bad "dry-run prints diff"
 BIN_DIR="$T/localbin" "$REPO/scripts/install.sh" >/dev/null
 eq "existing hook kept" "$(jq -r '.hooks.Stop[0].hooks[0].command' "$CLAUDE_SETTINGS")" "/other/hook.sh"
-eq "hook added to 10 events" "$(jq '[.hooks[][] | select(.hooks[].command | test("board-hook"))] | length' "$CLAUDE_SETTINGS")" "10"
+eq "hook added to 11 events (SubagentStop too)" "$(jq '[.hooks[][] | select(.hooks[].command | test("board-hook"))] | length' "$CLAUDE_SETTINGS")" "11"
 ls "$T"/settings.json.bak-* >/dev/null 2>&1 && ok "backup made" || bad "backup made"
 before="$(cat "$CLAUDE_SETTINGS")"
 BIN_DIR="$T/localbin" "$REPO/scripts/install.sh" >/dev/null

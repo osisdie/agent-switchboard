@@ -141,7 +141,7 @@ start
 # ---------------------------------------------------------------- state
 echo "state:"
 eq "GET /api/state 200" "$(req GET /api/state)" "200"
-eq "state keys" "$(body 'keys | join(",")')" "account,advice,approvals,approver,asker,asker_route,availability,away_decisions,can_message,consensus,decisions,done_tickets,generated_at,ledger,lessons,local_model,me,messages,messages_older,mode,notify,operator,owner,owner_away,page_version,pomodoro,rc,releases,replies,resources,scheduler,sessions,tasks,writable"
+eq "state keys" "$(body 'keys | join(",")')" "account,advice,approvals,approver,asker,asker_route,availability,away_decisions,bg,can_message,consensus,decisions,done_tickets,generated_at,ledger,lessons,local_model,me,messages,messages_older,mode,notify,operator,owner,owner_away,page_version,pomodoro,rc,releases,replies,resources,scheduler,sessions,tasks,writable"
 eq "releases summary keys (counts and times, no names)" "$(body '.releases | keys | join(",")')" "allowlist_sig,environments,latest_at,links_sig,pending,probes,production,repos,total"
 eq "  probes summary keys (counts and times only)" "$(body '.releases.probes | keys | join(",")')" "checked_at,enabled,errors,queued,running"
 eq "page_version is the hash of artifact/board.html" "$(body .page_version)" "$(sha256sum "$REPO/artifact/board.html" | cut -c1-12)"

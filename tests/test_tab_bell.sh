@@ -195,8 +195,8 @@ grep -q 'tab bell' <<<"$out" && bad "--tab-bell --uninstall: no tab bell hint" "
 rm -f "$CLAUDE_SETTINGS"
 "$REPO/scripts/install.sh" --tab-bell > /dev/null
 eq "missing settings.json: created with the tab bell" "$(nbell)" "4"
-eq "missing settings.json: board-hook on 10 events" \
-  "$(jq '[.hooks[][] | select(.hooks[].command | test("board-hook\\.sh"))] | length' "$CLAUDE_SETTINGS")" "10"
+eq "missing settings.json: board-hook on 11 events (SubagentStop too)" \
+  "$(jq '[.hooks[][] | select(.hooks[].command | test("board-hook\\.sh"))] | length' "$CLAUDE_SETTINGS")" "11"
 
 echo
 echo "passed: $pass  failed: $fail"

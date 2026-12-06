@@ -157,9 +157,9 @@ scripts/setup-dev.sh           # only if you'll commit to this repo: pre-commit 
 
 `install.sh` backs up `~/.claude/settings.json` to `settings.json.bak-<date>`, then:
 
-- adds `hooks/board-hook.sh` for **10 events** (`UserPromptSubmit`, `PreToolUse`, `PostToolUse`,
-  `PostToolUseFailure`, `PermissionRequest`, `Notification`, `Stop`, `StopFailure`, `SessionStart`,
-  `SessionEnd`), keeping every existing hook;
+- adds `hooks/board-hook.sh` for **11 events** (`UserPromptSubmit`, `PreToolUse`, `PostToolUse`,
+  `PostToolUseFailure`, `PermissionRequest`, `Notification`, `Stop`, `StopFailure`, `SubagentStop`,
+  `SessionStart`, `SessionEnd`), keeping every existing hook;
 - wraps your `statusLine` command with the usage-meter tap (see
   [Usage meter](#usage-meter-see-the-limit-coming)), saving the previous `statusLine` to
   `$BOARD_HOME/statusline.prev.json`;
@@ -744,6 +744,47 @@ nothing in it tags, deploys or approves.
   https with no user or password; `--from` must be a session of this board. The same report again
   within 24 h is ignored. Records are kept 180 days (at most 2000), and the newest record of every
   row is always kept.
+
+### Background work
+
+Sessions start background work that keeps running between turns: background shells, Monitors,
+background agents and teammates, workflows, session crons, `/loop` wakeups and durable crons. Two
+sessions often end up watching the same MR or polling the same pipeline. The board collects what
+every session runs in one place and flags **possible duplicates**, so the sessions can agree on who
+keeps it. It never stops another session's task.
+
+- **Where it comes from.** The hook keeps a short list per session (at most 40 items): the results
+  of `Bash` with `run_in_background`, `Monitor`, background `Agent` calls, `CronCreate`,
+  `ScheduleWakeup`, and the `background_tasks` / `session_crons` lists Claude Code passes to the
+  `Stop` and `SubagentStop` hooks. `TaskStop`, `CronDelete`, a wakeup stop and `SessionEnd` end
+  items. Durable crons come from `<project>/.claude/scheduled_tasks.json` under each session's
+  directory. An older Claude Code without those Stop fields still works from the tool results
+  alone. Every stored command or prompt is redacted, stripped of control characters and clipped.
+- **Possible duplicates.** Each item's label and command are read for targets: an MR or PR number
+  (with its repo), a pipeline, a URL (host and path), a file under `tail -f`, a `rollout status`,
+  else a fingerprint of the command with sleep intervals and quoted text removed. Items that share a
+  target form a group, in the same session too; recurring crons whose prompts share most of their
+  words form one as well. Each group says why, and suggests a keeper: the session responsible for
+  the target's repo (its `cwd` in `fleet.yaml`, or the repo it works in), else the one that started
+  first. One `info` notification goes out per new group, never again while the group lasts.
+- **On the board.** A "Background work" section lists the groups first, then each session's items
+  (kind, label, schedule, status); session cards show how many items run in the background. The
+  command or prompt behind an item (and a label taken from it, and which MR or URL a group shares)
+  is shown to approvers only; everyone else sees the kind and "same URL". An approver can press **Suggest who
+  keeps it**: each other member gets a normal board message ("… consider stopping yours …; your
+  call"). Nothing is stopped for them.
+- **In a terminal.** `board bg [CODE] [--dupes] [--json] [--all]` lists it. Before a session starts
+  a poll, a watch or a loop, it runs `board bg check "<what>"`; if someone already runs it, it asks
+  them instead (the worker protocol says so). `board bg suggest GROUP [--keep CODE] --by <you>`
+  sends the same messages as the button.
+- **Liveness.** Items of a session whose process is gone end (durable crons stay). A Monitor past
+  its timeout, a wakeup or one-shot cron 10 minutes past its time, and a session cron past its
+  maximum age end. An item only a tool result saw that the session's own Stop no longer lists is
+  shown as unconfirmed (never grouped) and ends soon after; anything not seen for 24 h is marked
+  stale. Ended items stay visible for 10 minutes.
+
+The list is not on `/api/v1`; the Artifact mirror and the notifications carry only what every
+viewer sees, never the commands or prompts.
 
 ### Session actions: Remote Control and compact
 
