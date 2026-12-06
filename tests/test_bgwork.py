@@ -474,6 +474,20 @@ class HookRulesTests(Base):
         self.assertEqual(state()["bg_source"], "stop")
         self.assertEqual(state()["state"], "done")
 
+    def test_agent_id_stop_only_upserts(self):
+        post("Agent", {"description": "helper", "name": "helper"}, {"status": "teammate_spawned", "agent_id": "helper@team"})
+        self.lead_stop([{"id": "b1", "type": "shell", "status": "running", "command": "sleep 9"}])
+        stop_at = state()["bg_stop_at"]
+        # a Stop with agent_id (and an agent_type) that lists none of the lead's work and its own new task
+        self.lead_stop([{"id": "t8", "type": "shell", "status": "running", "command": "sleep 4"}], [],
+                       agent_id="helper@team", agent_type="reviewer")
+        b = bg()
+        self.assertEqual((b["b1"]["status"], b["t8"]["status"], b["helper@team"]["status"]),
+                         ("running", "running", "running"), "never replaces; its own item does not end")
+        self.assertNotIn("unlisted_since", b["b1"])
+        self.assertEqual((state()["bg_source"], state()["bg_stop_at"]), ("stop", stop_at))
+        self.assertEqual(state()["state"], "done", "the lead's own Stop set done; the agent Stop left it")
+
     def test_teammate_idle_stop_keeps_it(self):
         post("Agent", {"description": "helper", "name": "helper"}, {"status": "teammate_spawned", "agent_id": "helper@team"})
         started = bg()["helper@team"]["started_at"]
