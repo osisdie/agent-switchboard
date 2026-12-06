@@ -769,7 +769,8 @@ keeps it. It never stops another session's task.
   first. One `info` notification goes out per new group, never again while the group lasts.
 - **On the board.** A "Background work" section lists the groups first, then each session's items
   (kind, label, schedule, status); session cards show how many items run in the background. The
-  command or prompt behind an item is shown to approvers only. An approver can press **Suggest who
+  command or prompt behind an item (and a label taken from it, and which MR or URL a group shares)
+  is shown to approvers only; everyone else sees the kind and "same URL". An approver can press **Suggest who
   keeps it**: each other member gets a normal board message ("… consider stopping yours …; your
   call"). Nothing is stopped for them.
 - **In a terminal.** `board bg [CODE] [--dupes] [--json] [--all]` lists it. Before a session starts
@@ -778,10 +779,12 @@ keeps it. It never stops another session's task.
   sends the same messages as the button.
 - **Liveness.** Items of a session whose process is gone end (durable crons stay). A Monitor past
   its timeout, a wakeup or one-shot cron 10 minutes past its time, and a session cron past its
-  maximum age end; anything not confirmed for 24 h is marked stale. Ended items stay visible for
-  10 minutes.
+  maximum age end. An item only a tool result saw that the session's own Stop no longer lists is
+  shown as unconfirmed (never grouped) and ends soon after; anything not seen for 24 h is marked
+  stale. Ended items stay visible for 10 minutes.
 
-The list is not on `/api/v1`, and the Artifact mirror never carries the commands or prompts.
+The list is not on `/api/v1`; the Artifact mirror and the notifications carry only what every
+viewer sees, never the commands or prompts.
 
 ### Session actions: Remote Control and compact
 

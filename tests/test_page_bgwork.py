@@ -110,19 +110,19 @@ def write_fleet(cfg, port, approvers):
 def snapshot(home):
     now = int(time.time() * 1000)
     bgv = {"items": [
-        {"code": "API", "session_id": "s-api", "kind": "shell", "id": "b1", "label": "watch MR 12",
+        {"code": "API", "session_id": "s-api", "kind": "shell", "id": "b1", "label": "watch MR 12", "label_src": "description",
          "detail": "glab mr view 12 --repo grp/api; sleep 30", "status": "running", "source": "stop",
          "started_at": now - 600000, "targets": ["mr:api!12"], "group": "g-0123456789"},
-        {"code": "WEB", "session_id": "s-web", "kind": "monitor", "id": "m1", "label": "MR 12 pipeline",
+        {"code": "WEB", "session_id": "s-web", "kind": "monitor", "id": "m1", "label": "MR 12 pipeline", "label_src": "description",
          "detail": "glab mr view 12 -R grp/api", "status": "running", "source": "tool",
          "started_at": now - 1200000, "targets": ["mr:api!12"], "group": "g-0123456789"},
-        {"code": "WEB", "session_id": "s-web", "kind": "cron", "id": "c1", "label": "daily notes",
+        {"code": "WEB", "session_id": "s-web", "kind": "cron", "id": "c1", "label": "daily notes", "label_src": "prompt",
          "detail": "write the daily notes", "schedule": "0 9 * * *", "recurring": True, "status": "scheduled",
          "source": "stop", "started_at": now - 3600000, "targets": [], "group": None}],
         "groups": [{"id": "g-0123456789", "members": [{"code": "WEB", "kind": "monitor", "id": "m1"},
                                                       {"code": "API", "kind": "shell", "id": "b1"}],
-                    "why": "same MR api!12", "targets": ["mr:api!12"],
-                    "cause": {"kind": "target", "target": "MR api!12", "more": 0, "same_session": False,
+                    "why": "same MR api!12", "why_public": "same MR", "targets": ["mr:api!12"],
+                    "cause": {"kind": "target", "target": "MR api!12", "target_kind": "mr", "more": 0, "same_session": False,
                               "keep": {"reason": "repo", "repo": "api"}},
                     "keep_suggested": "API", "keep_why": "API is responsible for api"}]}
     sessions = [{"code": c, "aliases": [c], "state": "working", "status": "busy", "session_id": "s-" + c.lower(),
@@ -224,8 +224,10 @@ def main():
             page.goto(base + "/")
             page.wait_for_timeout(1500)
             v = view()
-            check("viewer: panel, group, rows", v["section"] and v["groups"] == ["same MR api!12"] and len(v["rows"]) == 3, v)
+            check("viewer: panel, group, rows", v["section"] and v["groups"] == ["same MR"] and len(v["rows"]) == 3, v)
             check("viewer: no command or prompt", v["details"] == [] and "glab mr view 12" not in page.evaluate("document.body.innerText"), v["details"])
+            check("viewer: a prompt label gives way to the kind", "daily notes" not in page.evaluate("document.body.innerText")
+                  and "session cron" in page.evaluate("document.body.innerText"))
             check("viewer: note says approvers only", v["note"] and "Only approvers" in v["note"], v["note"])
             check("viewer: no suggest button", v["buttons"] == 0, v)
             check("viewer: card chips", sorted(v["chips"]) == ["1 in background · possible duplicate", "2 in background · possible duplicate"], v["chips"])
@@ -249,7 +251,7 @@ def main():
                 if isinstance(m, dict) and m.get("to"):
                     msgs.append(m)
             check("approver: a board message to WEB", len(msgs) == 1 and msgs[0]["to"] == "WEB"
-                  and "[board bg] possible duplicate: API also runs watch MR 12" in msgs[0]["body"]
+                  and '[board bg] possible duplicate: API also runs "watch MR 12"' in msgs[0]["body"]
                   and msgs[0]["by"] == "board:local", msgs)
             check("approver: no overflow", not v["overflow"] and not v["rowOverflow"], v)
 

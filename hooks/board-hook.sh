@@ -175,44 +175,55 @@ def bgtime: if type == "number" then (if . < 100000000000 then . * 1000 else . e
             elif type == "string" then (try (sub("\\.[0-9]+"; "") | fromdateiso8601 * 1000) catch null)
             else null end;
 def bgo: if type == "object" then . else {} end;
+# label + label_src: where the label came from (description|name|command|prompt). Only a
+# description is shown to every viewer; the others are the command or prompt (lib/bgwork.py view_for).
+def bglab($pairs): ([ $pairs[] | select((.[0] // "") | tostring | test("\\S")) ] | first // null) as $p
+  | if $p == null then {label: null, label_src: null} else {label: $p[0], label_src: $p[1]} end;
 # The items an event names, before clipping: kind, id, label, detail and the times it carries.
 def bgraw:
   (.hook_event_name // "") as $ev | (.tool_name // "") as $tn
   | (.tool_input | bgo) as $ti | (.tool_response | bgo) as $tr
   | if $ev == "PostToolUse" then
       ( if $tn == "Bash" and ($tr.backgroundTaskId // "") != "" then
-          [{kind: "shell", id: ($tr.backgroundTaskId | bgid), label: ($ti.description // $ti.command), detail: $ti.command}]
+          [{kind: "shell", id: ($tr.backgroundTaskId | bgid), detail: $ti.command}
+           + bglab([[$ti.description, "description"], [$ti.command, "command"]])]
         elif $tn == "Monitor" and ($tr.taskId // "") != "" then
-          [{kind: "monitor", id: ($tr.taskId | bgid), label: ($ti.description // $ti.command // $ti.ws),
+          [{kind: "monitor", id: ($tr.taskId | bgid),
             detail: ($ti.command // $ti.ws), timeout_ms: (($tr.timeoutMs // $ti.timeout_ms) | bgnum),
-            persistent: (($tr.persistent // $ti.persistent) == true)}]
+            persistent: (($tr.persistent // $ti.persistent) == true)}
+           + bglab([[$ti.description, "description"], [$ti.command, "command"], [$ti.ws, "command"]])]
         elif $tn == "Agent" and ($tr.status == "async_launched" or $tr.status == "teammate_spawned") then
           [{kind: (if $tr.status == "teammate_spawned" then "teammate" else "agent" end),
-            id: (($tr.agentId // $tr.agent_id // $ti.name // "") | bgid),
-            label: ($ti.description // $tr.description // $ti.name), detail: ($ti.subagent_type // "")}]
+            id: (($tr.agentId // $tr.agent_id // $ti.name // "") | bgid), detail: ($ti.subagent_type // "")}
+           + bglab([[$ti.description, "description"], [$tr.description, "description"], [$ti.name, "name"]])]
+          | map(select(.id != ""))
         elif $tn == "CronCreate" and ($tr.id // "") != "" then
           (($tr.durable // $ti.durable) == true) as $dur
           | [{kind: (if $dur then "durable_cron" else "cron" end), id: ($tr.id | bgid), label: $ti.prompt,
-              detail: $ti.prompt, schedule: ($ti.cron // $tr.humanSchedule), recurring: (($tr.recurring // $ti.recurring) != false),
+              label_src: "prompt", detail: $ti.prompt, schedule: ($ti.cron // $tr.humanSchedule), recurring: (($tr.recurring // $ti.recurring) != false),
               durable: $dur, next_at: ($tr.nextFireAt | bgtime), max_age_ms: ($tr.maxAgeMs | bgnum)}]
         elif $tn == "ScheduleWakeup" and $ti.stop != true and $tr.stopped != true then
+          # one wakeup per session: each tick moves next_at, the id (and started_at) stay
           ($tr.scheduledFor | bgtime) as $at
-          | [{kind: "wakeup", id: ("w-" + (($at // "") | tostring)), label: ($ti.reason // $ti.prompt),
-              detail: $ti.prompt, next_at: $at, recurring: true}]
+          | [{kind: "wakeup", id: "wakeup", detail: $ti.prompt, next_at: $at, recurring: true}
+             + bglab([[$ti.reason, "description"], [$ti.prompt, "prompt"]])]
         else [] end )
     elif $ev == "Stop" or $ev == "SubagentStop" then
       ( if (.background_tasks | type) == "array" then
+          # only what still runs: a finished task (any other status) is left out, so bgreplace ends it
           [ .background_tasks[0:60][] | select(type == "object") | (.type // "") as $ty
             | select($ty == "shell" or $ty == "monitor" or $ty == "subagent" or $ty == "workflow")
+            | select((.status // "running") == "running")
             | (.id | bgid) as $id | select($id != "")
             | {kind: (if $ty == "subagent" then (if ($id | contains("@")) then "teammate" else "agent" end) else $ty end),
-               id: $id, label: (.description // .name // .command),
+               id: $id,
                detail: (if $ty == "subagent" then (.agent_type // "") elif $ty == "workflow" then (.name // "")
-                        else (.command // "") end)} ]
+                        else (.command // "") end)}
+              + bglab([[.description, "description"], [.name, "name"], [.command, "command"]]) ]
         else [] end )
       + ( if (.session_crons | type) == "array" then
             [ .session_crons[0:60][] | select(type == "object") | (.id | bgid) as $id | select($id != "")
-              | {kind: "cron", id: $id, label: .prompt, detail: .prompt, schedule: .schedule,
+              | {kind: "cron", id: $id, label: .prompt, label_src: "prompt", detail: .prompt, schedule: .schedule,
                  recurring: (.recurring != false)} ]
           else [] end )
     else [] end;
@@ -220,6 +231,7 @@ def bgraw:
 def bgitem($sha):
   (.label | bgs) as $l | (.detail | bgs) as $d
   | { kind, id, label: $l[0:(if .kind == "cron" or .kind == "durable_cron" then 60 else 120 end)],
+      label_src: (if $l == "" then null else (.label_src // null) end),
       detail: $d[0:200], detail_len: ($d | length), detail_sha256: ($sha[.id] // null),
       schedule: (if .schedule == null then null else (.schedule | bgs | .[0:60]) end),
       recurring, durable, next_at, timeout_ms, persistent, max_age_ms }
@@ -237,15 +249,18 @@ def bgupsert($new; $now):
   reduce $new[] as $n (.;
     if any(.[]; .id == $n.id) then map(if .id == $n.id then bgmerge(.; $n; $now; "tool") else . end)
     else . + [$n | bgfresh($now; "tool")] end);
-# A Stop's list is the truth for the kinds it covers: listed items are confirmed; an item it no
-# longer lists ended, unless only a tool result ever saw it (the collector ends those after 6 h).
+def bgendid($a; $now): if $a == "" then . else map(if .id == $a then bgend($now) else . end) end;
+# The lead's Stop list is the truth for the kinds it covers: listed items are confirmed; an item it
+# no longer lists ended. An item only a tool result saw is first marked unlisted_since (shown as
+# unconfirmed, never grouped) and ended by the next such Stop that still leaves it out (or by the
+# collector after 15 minutes).
 def bgreplace($listed; $kinds; $now):
   . as $old
   | ($listed | map({(.id): .}) | add // {}) as $L
   | [ $old[] | . as $x
       | if $L[$x.id] != null then bgmerge($x; $L[$x.id]; $now; "stop")
         elif ($kinds | index($x.kind)) == null or $x.status == "ended" then $x
-        elif $x.source == "tool" then $x + {unlisted_since: ($x.unlisted_since // $now)}
+        elif $x.source == "tool" and $x.unlisted_since == null then $x + {unlisted_since: $now}
         else $x | bgend($now) end ]
   + [ $listed[] | select(. as $n | any($old[]; .id == $n.id) | not) | bgfresh($now; "stop") ];
 def bgprune($now):
@@ -264,7 +279,7 @@ def bgupdate($o; $now; $shas):
   | if $ev == "SessionEnd" then {bg: []}
     elif $ev == "PostToolUse" then
       ( if $tn == "TaskStop" then
-          (($tr.task_id // $ti.task_id // "") | tostring) as $t
+          (($tr.task_id // $ti.task_id // $ti.shell_id // "") | tostring) as $t
           | if $t == "" then {} else
               {bg: ([ $old[] | if .id == $t or (.id | startswith($t + "@")) or (.kind == "teammate" and .label == $t)
                                then bgend($now) else . end ] | bgprune($now))} end
@@ -272,23 +287,29 @@ def bgupdate($o; $now; $shas):
           (($ti.id // $tr.id // "") | tostring) as $t
           | if $t == "" then {} else {bg: ([ $old[] | if .id == $t then bgend($now) else . end ] | bgprune($now))} end
         elif $tn == "ScheduleWakeup" then
-          {bg: ([ $old[] | if .kind == "wakeup" then bgend($now) else . end ] | bgupsert($raw; $now) | bgprune($now))}
+          # the stable "wakeup" item moves on; a stop (no item) ends it; an older per-tick id ends too
+          {bg: ([ $old[] | if .kind == "wakeup" and (.id != "wakeup" or ($raw | length) == 0) then bgend($now) else . end ]
+                | bgupsert($raw; $now) | bgprune($now))}
         elif ($raw | length) > 0 then {bg: ($old | bgupsert($raw; $now) | bgprune($now))}
         else {} end )
     elif $ev == "Stop" or $ev == "SubagentStop" then
       ((($in.background_tasks | type) == "array")) as $hb
       | ((($in.session_crons | type) == "array")) as $hc
+      | (($in.agent_id // "") | bgid) as $aid
+      # only the lead's own Stop (no agent_id / agent_type) replaces; a subagent's or an in-process
+      # teammate's Stop (which may carry the lead's session_id) only confirms what it lists
+      | ($ev == "Stop" and $aid == "" and (($in.agent_type // "") | tostring) == "") as $lead
       | ( $old
-          | if $hb then bgreplace([ $raw[] | select(.kind | test("cron|wakeup") | not) ];
-                                  ["shell", "monitor", "agent", "teammate", "workflow"]; $now) else . end
-          | if $hc then bgreplace([ $raw[] | select(.kind == "cron") ]; ["cron"]; $now) else . end
+          | if $lead then
+              (if $hb then bgreplace([ $raw[] | select(.kind | test("cron|wakeup") | not) ];
+                                     ["shell", "monitor", "agent", "teammate", "workflow"]; $now) else . end)
+              | (if $hc then bgreplace([ $raw[] | select(.kind == "cron") ]; ["cron"]; $now) else . end)
+            else bgupsert([ $raw[] | select(.id != $aid) ]; $now) end
           # a subagent is still listed as running at its own SubagentStop
-          | if $ev == "SubagentStop" and (($in.agent_id // "") | tostring) != "" then
-              (($in.agent_id | tostring)) as $a | map(if .id == $a then bgend($now) else . end)
-            else . end
+          | bgendid($aid; $now)
           | bgprune($now) ) as $bg
       | {bg: $bg}
-        + (if $hb then {bg_source: "stop", bg_stop_at: $now} elif $ev == "Stop" then {bg_source: "pairing"} else {} end)
+        + (if $lead and $hb then {bg_source: "stop", bg_stop_at: $now} elif $lead then {bg_source: "pairing"} else {} end)
     else {} end;
 JQ
 tool_re='"tool_name"[[:space:]]*:[[:space:]]*"([A-Za-z]+)"'
@@ -296,6 +317,8 @@ bg_tool=""
 [[ $input =~ $tool_re ]] && bg_tool="${BASH_REMATCH[1]}"
 bg_shas=""
 bg_hash() {
+  # Reads the state file without the lock update() takes: a stale read only costs a re-hash (the
+  # hash is skipped when the stored detail already has one), never a wrong state.
   local old="/dev/null" k txt h
   [ -s "$state_file" ] && old="$state_file"
   while IFS=$'\t' read -r k txt; do
@@ -313,7 +336,11 @@ bg_re='"(background_tasks|session_crons)"[[:space:]]*:[[:space:]]*\[[[:space:]]*
 # shellcheck disable=SC2016  # a jq program, not shell
 BGPROG='def bgupdate($o; $now; $shas): {};'
 case "$event" in
-  PostToolUse) case "$bg_tool" in Bash|Monitor|Agent|CronCreate|CronDelete|ScheduleWakeup|TaskStop) BGPROG="$BGDEFS" ;; esac ;;
+  PostToolUse)
+    case "$bg_tool" in
+      Bash) [[ $input == *'"backgroundTaskId"'* ]] && BGPROG="$BGDEFS" ;;
+      Monitor|Agent|CronCreate|CronDelete|ScheduleWakeup|TaskStop) BGPROG="$BGDEFS" ;;
+    esac ;;
   Stop|SubagentStop|SessionEnd) BGPROG="$BGDEFS" ;;
 esac
 case "$event" in

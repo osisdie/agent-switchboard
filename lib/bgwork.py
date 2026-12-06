@@ -11,26 +11,35 @@ Sources:
     (deduplicated by id; the owner from createdBySessionId).
 
 Collector (lib/collect.py, inside try/except): collect() returns the snapshot's `bg`:
-  {items: [{code, session_id, kind, id, label, detail, schedule, recurring, durable, started_at,
-            next_at, expires_at, last_seen, status, source, targets, group, ended_at?}],
-   groups: [{id, members: [{code, kind, id}], why, cause, targets, keep_suggested, keep_why}]}
-  (why / keep_why: English text; cause: the same as fields for the page to word: {kind:
-   target|command|prompt, target?, pct?, more, same_session, keep: {reason: repo|first, repo?}})
+  {items: [{code, session_id, kind, id, label, label_src, detail, schedule, recurring, durable,
+            started_at, next_at, expires_at, last_seen, status, source, unconfirmed?, targets, group,
+            ended_at?}],
+   groups: [{id, members: [{code, kind, id}], why, why_public, cause, targets, keep_suggested, keep_why}]}
+  (why / keep_why: English text; why_public: the same without the target itself ("same URL");
+   cause: the same as fields for the page to word: {kind: target|command|prompt, target?,
+   target_kind?, pct?, more, same_session, keep: {reason: repo|first, repo?}})
+  label_src: where the label came from: description|name|command|prompt. Only approvers see the
+  detail, the targets, a group's target, and a label that is not a description (view_for); the
+  mirror and the alerts get what every viewer gets.
   kind: shell|monitor|agent|teammate|workflow|cron|wakeup|durable_cron;
   status: running|scheduled|stale|ended; source: stop|tool|file.
   last_seen is rounded down to 10 minutes, so the snapshot does not change on every Stop.
+A group keeps its id while its members overlap the group seen before (bg-state.json "groups").
 alert() sends one info notification (lib/notify.py) per new duplicate group, never again while the
-group lasts; the first run only takes a baseline. Nothing here ever stops a task.
+group lasts (a group absent for less than 30 minutes still lasts); the first run only takes a
+baseline. Nothing here ever stops a task.
 
 Liveness: a session whose process is gone: its items end (shown 10 more minutes), durable crons
 stay; a Monitor past started + timeout (not persistent) ends; a wakeup or one-shot cron 10 minutes
-past next_at ends; a session cron past started + maxAge ends; an item only a tool result saw and the
-session's Stops (which do list background_tasks) have not listed for 6 h ends; >24 h unconfirmed
-is stale.
+past next_at ends; a session cron past started + maxAge ends; an item only a tool result saw that the
+session's Stop no longer lists (unlisted_since) is "unconfirmed" (never grouped or alerted) and
+ends after 15 minutes (the hook ends it at the next such Stop); a durable cron gone from its file
+ends when it was first missed; >24 h without being seen is stale.
 
 Duplicates: explainable targets from the redacted label + detail: mr:<repo>!N, pr:<repo>#N,
 pipeline:<host>/<id>, url:<host><path>, file:<path> (tail -f), deploy:<ns>/<name> (rollout
-status), else cmd:<sha1 of repo + normalized command> for shells and Monitors. Items that share a
+status), else cmd:<sha1 of repo + normalized command (the detail; the label only without one)>
+for shells and Monitors. Items that share a
 target form a group (union-find, the same session too: "same session"); recurring crons/wakeups
 whose prompts share >= 60% of their words (Jaccard) too ("similar prompt"). Suggested keeper: the
 member session responsible for the target's repo (fleet.yaml cwd, or the repo the live session
@@ -41,6 +50,8 @@ CLI (bin/board bg):
   bgwork.py check "TEXT"                   running items whose targets match TEXT
   bgwork.py suggest GROUP [--keep CODE] --by WHO
                                            a board message to each other member (never stops anything)
+                                           exit 1 no such group, 2 usage, 3 --keep not a member,
+                                           4 a message refused, 5 --by not a usable sender id
 Env: BOARD_HOME, BOARD_NOW_MS (tests: a fake clock).
 """
 import hashlib
@@ -58,11 +69,13 @@ KINDS = ("shell", "monitor", "agent", "teammate", "workflow", "cron", "wakeup", 
 TASK_KINDS = ("shell", "monitor", "agent", "teammate", "workflow")
 STATUSES = ("running", "scheduled", "stale", "ended")
 SOURCES = ("stop", "tool", "file")
+LABEL_SRCS = ("description", "name", "command", "prompt")
 STATE_FILE = "bg-state.json"
 MIN = 60 * 1000
 ENDED_KEEP_MS = 10 * MIN
 ROUND_MS = 10 * MIN
-UNLISTED_MS = 6 * 60 * MIN
+UNLISTED_MS = 15 * MIN
+ABSENT_MS = 30 * MIN
 STALE_MS = 24 * 60 * MIN
 MAX_ITEMS = 300
 MAX_GROUPS = 60
@@ -74,8 +87,9 @@ GROUP_RE = re.compile(r"g-[0-9a-f]{10}")
 CODE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:@+-]{0,79}")
 STOP_HOW = {"cron": "CronDelete {id}", "durable_cron": "CronDelete {id}", "wakeup": "ScheduleWakeup stop: true"}
-SUGGEST_TEXT = ("[board bg] possible duplicate: {keep} also runs {label} ({why}). If yours is the same, "
-                "consider stopping yours ({how}); your call.")
+# label and why were written by a session: defanged and quoted as such, never as the owner's words
+SUGGEST_TEXT = ("[board bg] possible duplicate: {keep} also runs \"{label}\" (as {keep} described it; "
+                "{why}). If yours is the same, consider stopping yours ({how}); your call.")
 
 
 def now_ms():
@@ -168,8 +182,9 @@ def normalize_cmd(text):
     return re.sub(r"\s+", "", t)
 
 
-def targets_of(text, repo, kind=None, clipped=False, sha=None):
-    """Explainable targets of one item's (redacted) label + detail."""
+def targets_of(text, repo, kind=None, clipped=False, sha=None, cmd_text=None):
+    """Explainable targets of one item's (redacted) label + detail; the command fingerprint from
+    cmd_text (the detail alone) when given, so the same command under another description matches."""
     text = text or ""
     repo = _repo_name(repo)
     out = set()
@@ -221,7 +236,7 @@ def targets_of(text, repo, kind=None, clipped=False, sha=None):
     for name in ARGO_RE.findall(no_urls):
         out.add("deploy:argocd/%s" % name)
     if not out and kind in ("shell", "monitor"):
-        norm = normalize_cmd(text)
+        norm = normalize_cmd(text if cmd_text is None else cmd_text)
         if norm:
             key = "%s|%s%s" % (repo, norm, ("|" + sha) if clipped and sha else "")
             out.add("cmd:%s" % hashlib.sha1(key.encode("utf-8")).hexdigest()[:12])
@@ -259,6 +274,14 @@ def target_text(t):
     return t
 
 
+TARGET_WORD = {"mr": "MR", "pr": "PR", "pipeline": "pipeline", "url": "URL", "file": "file", "deploy": "rollout"}
+
+
+def target_public(t):
+    """A target as every viewer may see it: only its kind ("URL"), never which one."""
+    return TARGET_WORD.get(t.partition(":")[0], "target")
+
+
 def words(text):
     return set(w for w in WORD_RE.findall((text or "").lower()) if len(w) >= 2)
 
@@ -293,7 +316,9 @@ def _item(raw, code, sid, now, gone_at, bg_source):
         return None
     started = _int(raw.get("started_at"))
     rec = {"code": code, "session_id": sid, "kind": kind, "id": iid,
-           "label": _label(raw.get("label")), "detail": _clean(raw.get("detail"), DETAIL_MAX),
+           "label": _label(raw.get("label")),
+           "label_src": raw.get("label_src") if raw.get("label_src") in LABEL_SRCS else None,
+           "detail": _clean(raw.get("detail"), DETAIL_MAX),
            "schedule": _clean(raw.get("schedule"), 60) or None,
            "recurring": raw.get("recurring") is True if kind in ("cron", "durable_cron", "wakeup") else None,
            "durable": kind == "durable_cron", "started_at": started, "next_at": _int(raw.get("next_at")),
@@ -320,12 +345,14 @@ def _item(raw, code, sid, now, gone_at, bg_source):
         elif kind in ("wakeup", "cron") and not (kind == "cron" and rec["recurring"]) and rec["next_at"] \
                 and rec["next_at"] + ENDED_KEEP_MS < now:
             end(rec["next_at"] + ENDED_KEEP_MS)
-        elif rec["source"] == "tool" and unlisted and bg_source == "stop" and now - unlisted > UNLISTED_MS:
+        elif rec["source"] == "tool" and unlisted and now - unlisted > UNLISTED_MS:
             end(unlisted + UNLISTED_MS)
         elif rec["last_seen"] and now - rec["last_seen"] > STALE_MS:
             rec["status"] = "stale"
         elif rec["status"] == "stale":
             rec["status"] = "scheduled" if kind in ("cron", "wakeup", "durable_cron") else "running"
+        if rec["status"] != "ended" and rec["source"] == "tool" and unlisted:
+            rec["unconfirmed"] = True   # the session's Stop no longer lists it: never grouped
     if rec["status"] == "ended" and (rec["ended_at"] or 0) + ENDED_KEEP_MS < now:
         return None
     return rec
@@ -350,7 +377,7 @@ def durable_crons(dirs, sid_code, cwd_code, now):
             recurring = t.get("recurring") is not False
             owner = sid_code.get(t.get("createdBySessionId")) or cwd_code.get(d) or "?"
             rec = {"code": owner, "session_id": t.get("createdBySessionId") if isinstance(t.get("createdBySessionId"), str) else None,
-                   "kind": "durable_cron", "id": t["id"], "label": _label(_clean(t.get("prompt"), 60)),
+                   "kind": "durable_cron", "id": t["id"], "label": _label(_clean(t.get("prompt"), 60)), "label_src": "prompt",
                    "detail": _clean(t.get("prompt"), DETAIL_MAX), "schedule": _clean(t.get("cron"), 60) or None,
                    "recurring": recurring, "durable": True, "started_at": created, "next_at": None,
                    "expires_at": (created + max_age) if created and max_age and recurring else None,
@@ -383,7 +410,7 @@ def repo_owners(cfg, sessions):
 
 def group_items(items, owners):
     """Union-find over shared targets (and the Jaccard rule for recurring crons/wakeups)."""
-    live = [i for i, it in enumerate(items) if it["status"] in ("running", "scheduled")]
+    live = [i for i, it in enumerate(items) if it["status"] in ("running", "scheduled") and not it.get("unconfirmed")]
     parent = {i: i for i in live}
 
     def find(x):
@@ -426,20 +453,26 @@ def group_items(items, owners):
             order = ("mr", "pr", "pipeline", "deploy", "file", "url", "cmd")
             key_t = sorted(shared, key=lambda t: (order.index(t.split(":")[0]) if t.split(":")[0] in order else 9, t))[0]
             key = key_t
-            cause = {"kind": "command"} if key_t.startswith("cmd:") else {"kind": "target", "target": target_text(key_t)}
+            if key_t.startswith("cmd:"):
+                cause = {"kind": "command"}
+                why = why_public = "the same command"
+            else:
+                cause = {"kind": "target", "target": target_text(key_t), "target_kind": key_t.split(":")[0]}
+                why, why_public = "same " + target_text(key_t), "same " + target_public(key_t)
             cause["more"] = len(shared) - 1
-            why = "same " + target_text(key_t) if not key_t.startswith("cmd:") else "the same command"
             if len(shared) > 1:
                 why += " (+%d more)" % (len(shared) - 1)
+                why_public += " (+%d more)" % (len(shared) - 1)
         else:
             best = max([v for (a, b), v in sim.items() if a in mset and b in mset] or [0])
             key = "prompt:" + min(hashlib.sha1(" ".join(sorted(wset[i])).encode()).hexdigest() for i in members)
             cause = {"kind": "prompt", "pct": int(best * 100), "more": 0}
-            why = "similar prompt (%d%% shared words)" % int(best * 100)
+            why = why_public = "similar prompt (%d%% shared words)" % int(best * 100)
         codes = {code_of(items[i]["code"]) for i in members}
         cause["same_session"] = len(codes) == 1
         if len(codes) == 1:
             why += " · same session"
+            why_public += " · same session"
         gid = "g-" + hashlib.sha1(key.encode("utf-8")).hexdigest()[:10]
         # the keeper: the member session responsible for the target's repo, else the first started
         repos = [target_repo(t) for t in shared if target_repo(t)]
@@ -459,7 +492,7 @@ def group_items(items, owners):
         mem = [{"code": items[i]["code"], "kind": items[i]["kind"], "id": items[i]["id"]} for i in first]
         for i in members:
             items[i]["group"] = gid
-        groups.append({"id": gid, "members": mem, "why": why, "cause": cause, "targets": shared,
+        groups.append({"id": gid, "members": mem, "why": why, "why_public": why_public, "cause": cause, "targets": shared,
                        "keep_suggested": keep, "keep_why": keep_why})
     groups.sort(key=lambda g: g["id"])
     return groups[:MAX_GROUPS]
@@ -509,6 +542,8 @@ def collect(cfg, home, sessions, now=None):
             cwd_code.setdefault(s["cwd"], s["code"])
     dirs = set(cwd_code) | {k.get("cwd") for k in known.values() if isinstance(k, dict) and isinstance(k.get("cwd"), str)}
     files, read_dirs = durable_crons(dirs, sid_code, cwd_code, now)
+    gone = st.get("gone_crons") if isinstance(st.get("gone_crons"), dict) else {}
+    still = {}
     merged = []
     for rec in items:
         if rec["kind"] == "durable_cron":
@@ -518,8 +553,14 @@ def collect(cfg, home, sessions, now=None):
                 f["started_at"] = rec["started_at"] or f["started_at"]
                 rec = dict(f, _repo=rec.get("_repo"))
             elif rec.get("_cwd") in read_dirs and rec["status"] != "ended":
-                rec["status"], rec["ended_at"] = "ended", now   # gone from its project's file
+                # gone from its project's file: ended when it was first missed, so it is pruned
+                at = _int(gone.get(rec["id"])) or now
+                still[rec["id"]] = at
+                if at + ENDED_KEEP_MS < now:
+                    continue
+                rec["status"], rec["ended_at"] = "ended", at
         merged.append(rec)
+    st["gone_crons"] = still
     for f in files.values():
         k = next((v for v in known.values() if isinstance(v, dict) and v.get("code") == f["code"]), {})
         f["_repo"] = k.get("repo") or _repo_name(f["_dir"])
@@ -527,20 +568,53 @@ def collect(cfg, home, sessions, now=None):
     items = merged
     for it in items:
         it["targets"] = targets_of("%s %s" % (it["label"], it["detail"]), it.get("_repo"), it["kind"],
-                                   it.get("_clipped"), it.get("_sha"))
+                                   it.get("_clipped"), it.get("_sha"), cmd_text=it["detail"] or it["label"])
         it["group"] = None
         if it["last_seen"]:
             it["last_seen"] -= it["last_seen"] % ROUND_MS
     items.sort(key=lambda i: (i["status"] == "ended", i["code"], i["started_at"] or 0, i["id"]))
     items = items[:MAX_ITEMS]
-    groups = group_items(items, repo_owners(cfg, sessions))
+    groups = keep_ids(st, group_items(items, repo_owners(cfg, sessions)), items, now)
     for it in items:
         for k in [k for k in it if k.startswith("_")]:
             it.pop(k)
         if it["ended_at"] is None:
             it.pop("ended_at")
+        if it["label_src"] is None:
+            it.pop("label_src")
     save_state(home, st, old)
     return {"items": items, "groups": groups}
+
+
+def keep_ids(st, groups, items, now):
+    """A group keeps the id it had while its members overlap that group's (bg-state.json "groups",
+    kept 30 minutes after a group was last seen), so a member joining or leaving is no new group."""
+    prev = st.get("groups") if isinstance(st.get("groups"), dict) else {}
+    prev = {g: v for g, v in prev.items() if GROUP_RE.fullmatch(g) and isinstance(v, dict)
+            and isinstance(v.get("members"), list) and (_int(v.get("seen")) or 0) + ABSENT_MS >= now}
+    own = {g["id"] for g in groups}
+    taken, rename = set(), {}
+    # a group whose own id is still known claims it first; another may take over an old id only
+    # when no group of this run has that id
+    for g in sorted(groups, key=lambda g: (g["id"] not in prev, g["id"])):
+        mk = {"%s|%s" % (m["code"], m["id"]) for m in g["members"]}
+        cands = [(pg != g["id"], -len(mk.intersection(v["members"])), pg) for pg, v in prev.items()
+                 if pg not in taken and (pg == g["id"] or (pg not in own and mk.intersection(v["members"])))]
+        gid = min(cands)[2] if cands else g["id"]
+        if gid in taken:
+            gid = g["id"]
+        taken.add(gid)
+        if gid != g["id"]:
+            rename[g["id"]] = gid
+        prev[gid] = {"members": sorted(mk), "seen": now}
+    for g in groups:
+        g["id"] = rename.get(g["id"], g["id"])
+    for it in items:
+        if it.get("group") in rename:
+            it["group"] = rename[it["group"]]
+    st["groups"] = prev
+    groups.sort(key=lambda g: g["id"])
+    return groups
 
 
 # ------------------------------------------------------------------ alerts
@@ -561,12 +635,21 @@ def alert(home, bg, now=None, seed=False, send=None):
     items = {(i.get("code"), i.get("id")): i for i in bg.get("items") or [] if isinstance(i, dict)}
     import notify  # noqa: PLC0415
     send = send or notify.send
+    absent = st.get("absent") if isinstance(st.get("absent"), dict) else {}
+    absent = {g: v for g, v in absent.items() if g in alerted}
     for gid in [g for g in alerted if g not in groups]:
+        since = absent.setdefault(gid, now)
+        if not isinstance(since, int) or now - since < ABSENT_MS:
+            continue    # flapping: still the same group for 30 minutes
         alerted.pop(gid)
+        absent.pop(gid)
         try:
             notify.resolve("bg:dupe:%s" % gid, now)
         except Exception:  # noqa: BLE001 - an alert never breaks the collector
             pass
+    for gid in groups:
+        absent.pop(gid, None)
+    st["absent"] = absent
     out = []
     for gid, g in sorted(groups.items()):
         if gid in alerted:
@@ -575,11 +658,13 @@ def alert(home, bg, now=None, seed=False, send=None):
         if first or seed:
             continue
         codes = sorted({m["code"] for m in g["members"]})
-        labels = ["%s %s: %s" % (m["code"], m["kind"], (items.get((m["code"], m["id"])) or {}).get("label") or m["id"])
+        # what every viewer may see: alerts reach channels outside the board
+        labels = ["%s %s: %s" % (m["code"], m["kind"], public_label(items.get((m["code"], m["id"])) or {"kind": m["kind"]}))
                   for m in g["members"]][:6]
         body = "%s\nSuggested keeper: %s (%s). Nothing was stopped; see Background work on the board." % (
             "\n".join(labels), g["keep_suggested"], g["keep_why"])
-        send("info", "bg:dupe:%s" % gid, "Possible duplicate background work (%s): %s" % (", ".join(codes), g["why"]),
+        send("info", "bg:dupe:%s" % gid, "Possible duplicate background work (%s): %s" % (
+            ", ".join(codes), g.get("why_public") or "possible duplicate"),
              body=body, escalate=False, repeat=False)
         out.append(gid)
     st["alerted"] = alerted
@@ -589,9 +674,16 @@ def alert(home, bg, now=None, seed=False, send=None):
 
 # ------------------------------------------------------------------ board views
 
-ITEM_KEYS = ("code", "session_id", "kind", "id", "label", "detail", "schedule", "recurring", "durable", "started_at",
-             "next_at", "expires_at", "last_seen", "status", "source", "targets", "group", "ended_at")
+ITEM_KEYS = ("code", "session_id", "kind", "id", "label", "label_src", "detail", "schedule", "recurring", "durable",
+             "started_at", "next_at", "expires_at", "last_seen", "status", "source", "unconfirmed", "targets", "group",
+             "ended_at")
 PRIVATE = ("detail", "targets")
+
+
+def public_label(i):
+    """An item's label for every viewer: only a description; a label taken from the command, the
+    prompt or a name gives way to the kind ("shell")."""
+    return i.get("label") if i.get("label_src") == "description" and i.get("label") else str(i.get("kind") or "item")
 
 
 def board_view(bg):
@@ -605,17 +697,27 @@ def board_view(bg):
 
 
 def view_for(bg, approver):
-    """Per viewer: the detail (redacted command or prompt) and the targets only for approvers;
-    everyone else sees kind, label, schedule and status, and `private: "hidden"`. New dicts."""
+    """Per viewer: the detail (redacted command or prompt), the targets, a label that is not a
+    description and a group's target only for approvers; everyone else (the mirror too) sees kind,
+    a description label, schedule and status, `private: "hidden"`, and a group's target by its kind
+    ("same URL"). New dicts."""
     bg = bg if isinstance(bg, dict) else {"items": [], "groups": []}
     if approver:
         return dict(bg, detail_visible=True)
     items = []
     for i in bg.get("items") or []:
         i = {k: v for k, v in i.items() if k not in PRIVATE}
+        if i.get("label_src") != "description":
+            i["label"] = ""
         i["private"] = "hidden"
         items.append(i)
-    groups = [{k: v for k, v in g.items() if k != "targets"} for g in bg.get("groups") or []]
+    groups = []
+    for g in bg.get("groups") or []:
+        pub = {k: v for k, v in g.items() if k not in ("targets", "why_public")}
+        pub["why"] = g.get("why_public") or "possible duplicate"
+        if isinstance(g.get("cause"), dict):
+            pub["cause"] = {k: v for k, v in g["cause"].items() if k != "target"}
+        groups.append(pub)
     return {"items": items, "groups": groups, "detail_visible": False}
 
 
@@ -718,7 +820,10 @@ def cmd_check(home, args):
 
 def suggest(home, gid, keep, by, bg=None):
     """Board messages to the other members of group `gid`: KEEP runs the same, consider stopping
-    yours. Returns {keep, sent: [{to, id, status}], skipped: [code]}. Never stops anything."""
+    yours. Returns {keep, sent: [{to, id, status}], skipped: [code], error?}. Never stops anything.
+    The label and the why were written by a session: defanged (messages.defang) and quoted, so they
+    never read as a board relay line. Every message is built and checked before the first is sent;
+    a refusal while sending (messages.MessageError) stops there and is returned as `error`."""
     import messages  # noqa: PLC0415
     bg = bg if bg is not None else snapshot_bg(home)
     g = next((x for x in bg.get("groups") or [] if isinstance(x, dict) and x.get("id") == gid), None)
@@ -730,19 +835,27 @@ def suggest(home, gid, keep, by, bg=None):
         raise ValueError("--keep must be one of: %s" % ", ".join(sorted(set(codes))))
     items = {(i.get("code"), i.get("id")): i for i in bg.get("items") or [] if isinstance(i, dict)}
     kept = next((items.get((m["code"], m["id"])) for m in g["members"] if m["code"] == keep), None) or {}
-    label = kept.get("label") or kept.get("kind") or "it"
+    label = messages.defang(kept.get("label") or kept.get("kind") or "it")
+    why = messages.defang(g.get("why") or "same target")
     others = sorted({c for c in codes if c != keep})
     if not others:   # the same session runs it twice
         others = [keep]
     out = {"keep": keep, "sent": [], "skipped": []}
+    todo = []
     for to in others:
         mine = [m for m in g["members"] if m["code"] == to and not (to == keep and m["id"] == kept.get("id"))]
         how = " / ".join(STOP_HOW.get(m["kind"], "TaskStop {id}").format(id=m["id"]) for m in mine) or "TaskStop <id>"
         if not CODE_RE.fullmatch(to) or fleet.is_reserved(to):
             out["skipped"].append(to)
             continue
-        body = SUGGEST_TEXT.format(keep=keep, label=label, why=g.get("why") or "same target", how=how)
-        rec = messages.create(home, to, body, by)
+        body = SUGGEST_TEXT.format(keep=keep, label=label, why=why, how=how)[:messages.MAX_MESSAGE]
+        todo.append((to, body))
+    for to, body in todo:
+        try:
+            rec = messages.create(home, to, body, by)
+        except messages.MessageError as exc:
+            out["error"] = "%s: %s" % (exc.code, exc.detail)
+            break
         out["sent"].append({"to": to, "id": rec["id"], "status": rec["status"]})
     try:
         with open(os.path.join(home, "events.jsonl"), "a", encoding="utf-8") as fh:
@@ -769,10 +882,13 @@ def cmd_suggest(home, args):
         else:
             gid = None
             break
-    if not gid or not GROUP_RE.fullmatch(gid) or not by or not messages.BY_RE.fullmatch(by) \
+    if not gid or not GROUP_RE.fullmatch(gid) or not by \
             or (keep is not None and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_./-]{0,128}", keep)):
         sys.stderr.write("usage: board bg suggest GROUP [--keep CODE] --by WHO\n")
         return 2
+    if not messages.BY_RE.fullmatch(by):
+        sys.stderr.write("board bg: --by is not a usable sender id\n")
+        return 5
     try:
         out = suggest(home, gid, keep, by)
     except LookupError as exc:
@@ -780,11 +896,14 @@ def cmd_suggest(home, args):
         return 1
     except ValueError as exc:
         sys.stderr.write("board bg: %s\n" % exc)
-        return 2
+        return 3
     for s in out["sent"]:
         print("sent %s to %s (%s)" % (s["id"], s["to"], s["status"]))
     for c in out["skipped"]:
         print("skipped %s (not a session code a message can go to)" % c)
+    if out.get("error"):
+        sys.stderr.write("board bg: message refused (%s); nothing more was sent\n" % out["error"])
+        return 4
     if not out["sent"] and not out["skipped"]:
         print("nobody else to tell")
     return 0

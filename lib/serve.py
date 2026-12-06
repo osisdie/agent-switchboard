@@ -1480,7 +1480,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.audit(ident, via, "bg-suggest", group=gid, result="refused", rc=rc)
         if rc == 1:
             raise Refused(404, "not_found", "no such group (it may be gone)")
-        raise Refused(400, "bad_keep", "keep must be one of the group's sessions")
+        if rc == 3:
+            raise Refused(400, "bad_keep", "keep must be one of the group's sessions")
+        if rc == 5:
+            raise Refused(400, "bad_sender", "this approver id cannot sign a board message")
+        if rc == 4:
+            sent = [ln.split()[3] for ln in out.splitlines() if ln.startswith("sent ") and len(ln.split()) > 3]
+            raise Refused(409, "message_refused", "a message was refused; sent to: %s" % (", ".join(sent) or "nobody"))
+        raise Refused(500, "failed", "board bg suggest failed")
 
     @staticmethod
     def probe_caller(ident, cfg):

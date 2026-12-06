@@ -8,7 +8,9 @@ left for the operator to remember:
   - no ticket text (Q3, ticket_text_for: a ticket-backed task shows its key);
   - no account email and no operator account_hint (owners only);
   - no one's email (lib/pii.py: role labels; claude.ai user ids, `local`, session codes stay);
-  - background work without its detail (the redacted command or prompt) and targets (lib/bgwork.py).
+  - background work as every viewer sees it (lib/bgwork.py view_for): no detail (the redacted
+    command or prompt), no targets, no label taken from a command, prompt or name (the kind
+    instead), and a group's target only by its kind ("same URL").
 
 CLI (through `board mirror state`): print that state as JSON. It changes no board data; the one
 write is the releases summary's salt: on first use releases.summary() may create

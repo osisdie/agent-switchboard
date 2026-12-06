@@ -886,8 +886,8 @@ $BOARD_HOME/
 | `POST /api/decisions/<id>/answer` `{answer}` | `<id>` must match `^d-[0-9]+-[a-z0-9]+$`. With empty `approvers` → 403 `no_approvers` (fails closed). The identity is then checked **before anything is written**, with the rule of `board answer` (`approvers`; for a production decision, gate or stage, `release_managers`, falling back to `approvers`): not allowed → 403 `not_approver`, audited, file untouched (so it can never cancel an approver's answer that waits for the relay). `board answer` exit 8 (the gate's task was busy) → 409 `task_busy`: try again. Otherwise `board answer <id> --answer-file <tmp> --by <identity>` (argv, no shell; the answer goes by a 0600 file under `$BOARD_HOME` that is removed afterwards, so `-`, `--help` or `--answer-file` typed as an answer are recorded literally) → 200 `{status: "answered"}`. For `kind: "permission"` (`answer` = `allow`\|`deny`; `allow` with `summary_truncated` → 409 `review_in_session`), it then runs `board press <from> <answer> --expect <tool_use_id>` → 200 `{status: "relayed"}`; exit 3 → 409 `stale`; exit 4 → 403 `press_refused`; exit 7 → 409 `screen_not_ready` (the decision is pending again; the body adds `scrolled`, `attempts`, `question` and `elsewhere`). A pane question (`source: "pane"`) that is not `pressable` → 409 `answer_in_session`, untouched. A pressable form of several questions takes `{options: [i, j, ...]}` instead of `answer` (2–4 numbers, one per question, 1–8, no `answer`/`option`); a wrong count, a number out of its question's range, a boolean, free text, or `options` on any other decision → 400 `bad_options`, untouched. It runs `board answer <id> --options i,j --by <identity>`, then `board press` like below. With free text for some questions, or a multi-select question (alone or in a form), it takes `{answers: [{question_index, option} \| {question_index, text} \| {question_index, labels}, ...]}` instead (one entry per question, in order, exactly one of `option` 1–8, `text` or `labels` per entry, no `options`/`answer`/`option`; `labels` — a list of exact, distinct option labels, `[]` allowed — for and only for a multi-select question; 1–4 entries, 1 only for a lone multi-select question; else 400 `bad_answers`); text is cleaned as by `board answer --form-file` and must then be 1–200 characters, not ending in `\;` and not the "Type something" row itself (else 400 `bad_answers`; `question_index`, when given, an integer equal to the entry's position), and each text is screened by the secret guard before anything is written: a request for a secret or a secret-shaped value → 400 `held_answer`, audited; it goes to `board answer <id> --form-file <0600 tmp file> --by <identity>` (removed afterwards), then `board press`; an optional `option` (1–10, a pane question's clicked button) goes to `board answer --option` (mismatch → 400 `bad_option`, untouched; `option` on any other decision → 400); otherwise, when `board answer` set `relay: "press"`, it runs `board press <from> answer --expect <tool_use_id>` with the same results (plus exit 5 → 409 `partial`; with `box: true` in the body when a box of a multi-select question did not flip, `status_reason: "partial_box"`: a digit may be left in "Type something"), and with `relay: "operator"` it returns 200 `{status: "answered"}` for the operator to relay. A decision already `relayed`/`stale`/`timeout` → 409 `gone`; one the committee decided (`answered_by: "committee"`, or `board answer` exit 9) → 409 `committee_decided`, audited. |
 | `GET /api/done-tickets?before=&limit=&away=` | the done-tickets list (the page's "Done tickets" section, see "Tickets: done"). `X-Board: 1` and no cross-site `Sec-Fetch-Site` (else 403 `csrf`, before identity); any identity that may read the board, as for `/api/messages`. Newest first by `at`, then id; `before` is the cursor `<at>.<id>` of the last record shown, `limit` 1..100 (default 50), `away` `current` (the away period now) or `last` (the last one that ended; none → an empty list). → 200 `{items, next, away: {current, last}}`; each item `{id, at, provider, key, title, url, note, how, by, session, task_id}`, through the same viewer filter as the state (emails for owners only). A bad parameter → 400 `bad_request`. Local files only: never a tracker call |
 | `GET /api/releases[?history=1&before=&limit=]` | the Releases panel (see "Releases"). `X-Board: 1` and no cross-site `Sec-Fetch-Site` (else 403 `csrf`, before identity); any identity that may read the board. Without `history` → 200 `{environments, production, repos: [{repo, latest: {id, at, tag, commit, note, url, migrations, by, links: {tag, commit}, ticket_links: [{key, url}]}\|null, envs: {<env>: {id, at, tag, note, by, links: {tag}, ticket_links}}}]}` (with a `releases.repos` allowlist exactly those repos, in its order, even without records; without one every repo by name; only configured environments: other records stay on disk, hidden). With `history=1` → 200 `{items, next}`, every record newest first (each with `links` and `ticket_links` too); `before` is the cursor `<at>.<id>`, `limit` 1..100 (default 50). Through the same viewer filter as the state. A bad parameter (or `before`/`limit` without `history=1`) → 400 `bad_request`. Every link is built by the server from `fleet.yaml` templates (see "Releases: links"), `null` or absent from the list when there is none. Without `history`, each row also carries `probe` (the repo's probe entry or `null`) and `state: {latest, envs: {<env>: cell}}` (the merged cells), and the body `probes: {enabled, interval_minutes, last_run_at, running, queued, repos, cooldown_until: {<repo>: ms}, can_trigger}` (see "Releases: probes"). Read-only; the only write is `POST /api/releases/probe`, which asks for a check; local files only, never git, CI or a tracker |
-| `GET /api/bg` | background work (see "Background work"). `X-Board: 1` and no cross-site `Sec-Fetch-Site` (else 403 `csrf`, before identity); any identity that may read the board. → 200 `{bg: {items, groups, detail_visible}}`, the same as `state.bg` for this viewer: approvers get each item's `detail` and `targets` and each group's `targets`; everyone else gets neither, and `private: "hidden"` on each item. Through the same viewer filter as the state. Local state only |
-| `POST /api/bg/suggest` `{group, keep?}` | approvers only, checked first (empty → 403 `no_approvers`; else 403 `not_approver`; refusals audited, `action: "bg-suggest"`); then `group` must be `g-` + 10 hex and `keep` a session code, nothing else (400 `bad_request`). Runs `board bg suggest GROUP [--keep CODE] --by board:<approver>`: a board message to each other member of the group → 200 `{group, sent: [CODE…]}`; no such group (any more) → 404 `not_found`; `keep` not one of the members → 400 `bad_keep`. Never stops anything |
+| `GET /api/bg` | background work (see "Background work"). `X-Board: 1` and no cross-site `Sec-Fetch-Site` (else 403 `csrf`, before identity); any identity that may read the board. → 200 `{bg: {items, groups, detail_visible}}`, the same as `state.bg` for this viewer: approvers get each item's `detail` and `targets` and each group's `targets`; everyone else gets neither, a label only when its `label_src` is `description` (else `""`), each group's `why_public` as `why` and its `cause` without `target`, and `private: "hidden"` on each item. Through the same viewer filter as the state. Local state only |
+| `POST /api/bg/suggest` `{group, keep?}` | approvers only, checked first (empty → 403 `no_approvers`; else 403 `not_approver`; refusals audited, `action: "bg-suggest"`); then `group` must be `g-` + 10 hex and `keep` a session code, nothing else (400 `bad_request`). Runs `board bg suggest GROUP [--keep CODE] --by board:<approver>`: a board message to each other member of the group → 200 `{group, sent: [CODE…]}`; no such group (any more) → 404 `not_found`; `keep` not one of the members → 400 `bad_keep`; the approver id cannot sign a message → 400 `bad_sender`; a message refused → 409 `message_refused`. Never stops anything |
 | `POST /api/releases/probe` `{repo?}` | ask the collector to check release state now (see "Releases: probes"). Same Host / identity / CSRF checks as every POST; approvers ∪ release managers only, checked first (empty → 403 `no_approvers`; else 403 `not_approver`; refusals audited, `action: "release-probe"`). The body is `{}` (every configured repo) or `{repo}` (`[a-z][a-z0-9_.-]{0,63}`, nothing else, else 400 `bad_request`); a repo without a configured probe → 400 `unknown_repo`; no probes configured → 409 `not_configured`. Writes `releases/probe-trigger.json` → 202 `{status: "queued", repos, skipped}`; every asked repo already queued or running → 202 `{status: "already_queued"}`; every asked repo checked in the last 5 minutes → 429 `rate_limited` with `retry_after` and `Retry-After`. Nothing from the request reaches a command, its arguments or its environment |
 | `GET /api/messages?before=&limit=&to=&q=` | the message history (the page's History view). `X-Board: 1` and no cross-site `Sec-Fetch-Site` (else 403 `csrf`, before identity); any identity that may read the board. Threads by latest activity (the latest of created_at, released_at and the replies), then id, newest first; `before` is the cursor `<last_activity_at>.<id>` of the last thread already shown (strictly older ones follow), `limit` 1..50 (default 20), `to` a session code (threads sent, relayed or routed to it, or that it replied to: the page's session filter means the same), `triage` or `all`, `q` text (at most 200 chars, case-insensitive) in the to / by / body / ticket and the replies. Each thread goes through the same viewer filter as `/api/state` before it is searched, so a search never matches text the viewer would not see. → 200 `{messages, replies, next}`; `next` is the cursor for the following page, `null` at the end. A bad parameter → 400 `bad_request`. Read-only; nothing is deleted on disk |
 | `POST /api/uploads` (raw image bytes) | one image for a message about to be sent (see "Message attachments"). Same Host / identity / CSRF checks as every POST; only `approvers` ∪ `release_managers` ∪ `askers` (else 403 `not_approver`, audited, body not read). `Content-Type` must be `image/png`, `image/jpeg`, `image/gif` or `image/webp` (else 415 `image_only`); `Content-Length` required (411), 0 → 400 `empty`, over 5 MiB → 413 `too_large` (before reading); the bytes must be one of those four formats (else 415 `not_image`; the stored type is the one the bytes show). `X-Filename`: the percent-encoded file name, display text only. Caps: 12 unsent images per uploader (429 `too_many_pending`), 64 MiB per uploader per day and 128 MiB held in all (48 MiB for an asker) (429 `quota`), 256 MiB on disk, of which askers together fill at most 192 MiB so approvers keep 64 MiB (507 `storage_full`; "askers" by `fleet.yaml` now, not when each image was uploaded). The image store's lock not free within 5 s → 503 `busy`. Stored → 201 `{id, name, size, type}`, audited (`upload`) |
@@ -2826,22 +2826,24 @@ across sessions flagged so the sessions can agree on who keeps it (`lib/bgwork.p
 The board **never stops a task**: it shows, explains and, on request, sends a board message.
 
 **Hook (`hooks/board-hook.sh`).** The state file's `bg` holds at most 40 items
-`{kind, id, label, detail, detail_len, detail_sha256, schedule?, recurring?, durable?, next_at?,
-timeout_ms?, persistent?, max_age_ms?, started_at, last_seen, status, source, ended_at?,
-unlisted_since?}`.
+`{kind, id, label, label_src, detail, detail_len, detail_sha256, schedule?, recurring?, durable?,
+next_at?, timeout_ms?, persistent?, max_age_ms?, started_at, last_seen, status, source, ended_at?,
+unlisted_since?}`. `label_src` says where the label came from: `description` (the tool's
+description, a wakeup's reason), `name` (an agent's name), `command` (a shell's or Monitor's
+command) or `prompt` (a cron's prompt); only a `description` label is shown to every viewer.
 
 | Event | Effect |
 |---|---|
-| PostToolUse `Bash` with `tool_response.backgroundTaskId` | upsert `shell` (label: description, detail: command) |
+| PostToolUse `Bash` with `tool_response.backgroundTaskId` | upsert `shell` (label: description, else the command; detail: command) |
 | PostToolUse `Monitor` (`taskId`, `timeoutMs`, `persistent`) | upsert `monitor` |
 | PostToolUse `Agent` with `status: "async_launched"` (`agentId`) / `"teammate_spawned"` (`agent_id`) | upsert `agent` / `teammate` (detail: the subagent type; the prompt is never recorded) |
 | PostToolUse `CronCreate` (`id`, `nextFireAt`, `maxAgeMs`, `durable`) | upsert `cron` or `durable_cron` (detail: the prompt) |
-| PostToolUse `ScheduleWakeup` (`scheduledFor`) | the pending `wakeup` ends, a new one is added (one per session); `stop: true` ends it |
-| PostToolUse `TaskStop` (`task_id`, also a teammate's name) / `CronDelete` (`id`) | that item ends |
-| `Stop` / `SubagentStop` with `background_tasks` | that list replaces the shell / monitor / agent / teammate / workflow set: listed items are confirmed (`source: "stop"`, `started_at` kept), an item no longer listed ends, unless only a tool result ever saw it (then `unlisted_since` is set); `bg_source: "stop"`, `bg_stop_at` |
-| `Stop` / `SubagentStop` with `session_crons` | the same for session crons |
-| `Stop` without `background_tasks` (an older Claude Code) | the set from tool results is kept; `bg_source: "pairing"` |
-| `SubagentStop` with `agent_id` | that agent ends (it is still listed as running at its own stop) |
+| PostToolUse `ScheduleWakeup` (`scheduledFor`) | the session's one `wakeup` item (id `wakeup`) moves its `next_at`, `started_at` kept; `stop: true` ends it |
+| PostToolUse `TaskStop` (`task_id`, `shell_id`, also a teammate's name) / `CronDelete` (`id`) | that item ends |
+| the lead's `Stop` (no `agent_id` / `agent_type`) with `background_tasks` | the entries with `status: "running"` (or none) replace the shell / monitor / agent / teammate / workflow set: listed items are confirmed (`source: "stop"`, `started_at` kept); an item no longer listed (a finished one included) ends; one only a tool result ever saw is first marked `unlisted_since` and ends at the next such Stop that leaves it out; `bg_source: "stop"`, `bg_stop_at` |
+| the lead's `Stop` with `session_crons` | the same for session crons |
+| the lead's `Stop` without `background_tasks` (an older Claude Code) | the set from tool results is kept; `bg_source: "pairing"` |
+| `SubagentStop`, or a `Stop` with `agent_id` (an in-process teammate may share the lead's `session_id`) | the running items it lists are only upserted (never replace); that agent ends (it is still listed as running at its own stop) |
 | `SessionEnd` | `bg` is emptied |
 
 Every stored string goes through the hook's `redact`, loses its control characters and is clipped
@@ -2851,9 +2853,9 @@ Stop input's strings at 1000 characters.
 
 **Collector.** `snapshot.bg = {items, groups}`:
 
-- items `{code, session_id, kind, id, label, detail, schedule, recurring, durable, started_at,
-  next_at, expires_at, last_seen, status: running|scheduled|stale|ended, source: stop|tool|file,
-  targets, group, ended_at?}`, from the state files of the live sessions (and of sessions whose
+- items `{code, session_id, kind, id, label, label_src, detail, schedule, recurring, durable,
+  started_at, next_at, expires_at, last_seen, status: running|scheduled|stale|ended,
+  source: stop|tool|file, unconfirmed?, targets, group, ended_at?}`, from the state files of the live sessions (and of sessions whose
   process ended less than 10 minutes ago), plus durable crons read from
   `<cwd>/.claude/scheduled_tasks.json` under every live, recent and fleet session's `cwd` (at most
   1 MiB; deduplicated by id; the owner from `createdBySessionId`, else the session in that
@@ -2861,28 +2863,33 @@ Stop input's strings at 1000 characters.
 - **Liveness:** the session's process is gone → its items end (durable crons stay); a Monitor past
   `started_at + timeout_ms` (not persistent) ends; a wakeup or one-shot cron 10 minutes past
   `next_at` ends; a session cron past `started_at + max_age_ms` ends; an item only a tool result saw
-  that the session's Stops (which do list `background_tasks`) have not listed for 6 h ends;
-  `last_seen` older than 24 h → `stale`; a durable cron gone from its file, or past
-  `createdAt + maxAgeMs`, ends.
+  that the session's Stop no longer lists (`unlisted_since`) is `unconfirmed: true` (shown, never
+  grouped or alerted) and ends 15 minutes later; `last_seen` older than 24 h → `stale`; a durable
+  cron past `createdAt + maxAgeMs` ends; one gone from its file ends at the first collect that
+  missed it (bg-state.json `gone_crons`), so it is dropped 10 minutes later.
 - **Targets** (from the redacted label + detail): `mr:<repo>!N` (`!N`, `MR N`, `glab mr <verb> N`,
   `merge_requests/N`, a GitLab MR URL), `pr:<repo>#N` (`PR #N`, `gh pr <verb> N`, `/pull/N`),
   `pipeline:<host>/<id>` (`/-/pipelines/N`, `/actions/runs/N`, `gh run watch N`), `url:<host><path>`
   (no query, fragment or user info), `file:<path>` (`tail -f/-F/--follow`), `deploy:<ns>/<name>`
   (`kubectl rollout status`, `argocd app wait|get|sync`). The repo is from `-R/--repo`, the URL, else
   the session's repo. A shell or Monitor with none of these gets `cmd:<sha1 of repo + normalized
-  command>` (lowercased; quoted strings, whitespace and the numbers after sleep / timeout / interval
+  command>` from the detail alone (the label only when there is no detail), so the same command
+  under another description matches (lowercased; quoted strings, whitespace and the numbers after sleep / timeout / interval
   / -n removed; a clipped detail adds its `detail_sha256`).
-- **Groups** `{id, members: [{code, kind, id}], why, cause, targets, keep_suggested, keep_why}`:
-  union-find over running/scheduled items that share a target (across sessions and within one:
+- **Groups** `{id, members: [{code, kind, id}], why, why_public, cause, targets, keep_suggested,
+  keep_why}`: union-find over running/scheduled (not unconfirmed) items that share a target (across sessions and within one:
   "same session"), plus recurring crons/wakeups whose prompts' word sets have a Jaccard index ≥ 0.6
-  ("similar prompt"). `id` is `g-` + the first 10 hex of the sha1 of the group's most specific shared
-  target, so it stays the same while the group lasts. `why` / `keep_why` are English text; `cause`
-  carries the same as fields for the page. The keeper is the member session responsible for the
+  ("similar prompt"). A new group's `id` is `g-` + the first 10 hex of the sha1 of its most specific
+  shared target; a group whose members overlap a group seen in the last 30 minutes keeps that
+  group's id (bg-state.json `groups`), so a member joining or leaving is no new group. `why` /
+  `keep_why` are English text; `why_public` is `why` with the target named only by its kind
+  ("same URL"); `cause` carries the same as fields for the page (`target`, `target_kind`). The keeper is the member session responsible for the
   target's repo (a fleet session whose `cwd` basename is the repo, or whose live session works in
   it), when that singles out some members; else the member that started first.
 - **Alert:** one `info` notification per new group (key `bg:dupe:<group id>`, no escalation, no
-  repeat), never again while the group lasts; a group that is gone resolves its key, so a group that
-  comes back alerts again. The first run, `--baseline` and a run before `alerts.json` exists only
+  repeat), never again while the group lasts; a group gone for 30 minutes resolves its key (one
+  that comes back sooner is the same group), so a group that comes back later alerts again. The
+  title and body carry what every viewer sees (`why_public`, description labels, else the kind). The first run, `--baseline` and a run before `alerts.json` exists only
   record the groups open then; `--no-notify` skips it. Delivery follows the notification controls.
 
 **CLI:** `board bg [CODE] [--dupes] [--json] [--all]` (from `snapshot.json`; `--all` adds ended
@@ -2890,13 +2897,18 @@ items); `board bg check "TEXT"` lists running items whose targets (or command fi
 cron's prompt) match TEXT, for a session to run before it starts a poll, watch or loop;
 `board bg suggest GROUP [--keep CODE] --by WHO` sends each other member a board message (through
 `lib/messages.py`, so the secret guard screens it): "[board bg] possible duplicate: KEEP also runs
-<label> (<why>). If yours is the same, consider stopping yours (TaskStop <id> / CronDelete <id>);
-your call." It is audited (`bg-suggest` on `events.jsonl`) and stops nothing.
+"<label>" (as KEEP described it; <why>). If yours is the same, consider stopping yours (TaskStop <id>
+/ CronDelete <id>); your call." The label and why were written by a session, so they are defanged
+(`[BOARD` → `(BOARD`) and quoted as such. Every message is built before the first is sent. Exit:
+1 no such group, 2 usage, 3 `--keep` not a member, 4 a message refused (nothing more sent), 5 `--by`
+not a usable sender id. It is audited (`bg-suggest` on `events.jsonl`) and stops nothing.
 
 **Board:** a "Background work" section (groups first, then each session's items) and an
-"N in background" note on session cards. `detail` and `targets` reach approvers only (like the card's
-private text); "Suggest who keeps it" (approvers) posts `POST /api/bg/suggest`. `board mirror state`
-carries the items without `detail` and `targets`; `/api/v1` carries none of it.
+"N in background" note on session cards. `detail`, `targets`, a label that is not a description
+and a group's target reach approvers only (like the card's private text); everyone else sees the
+kind instead of such a label and "same URL" instead of the target. "Suggest who keeps it"
+(approvers) posts `POST /api/bg/suggest`. `board mirror state` carries what every viewer sees;
+`/api/v1` carries none of it.
 
 ## Resources
 

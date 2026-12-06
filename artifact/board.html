@@ -1061,6 +1061,7 @@ table.log { border-collapse: collapse; width: 100%; font-size: 13px; min-width: 
 .bg-top { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; min-width: 0; }
 .bg-kind { font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 9px; background: var(--rule); white-space: nowrap; }
 .bg-st { color: var(--muted); font-size: 13px; white-space: nowrap; }
+.bg-unconf { color: var(--muted); font-size: 12px; border: 1px dashed var(--rule); border-radius: 4px; padding: 0 4px; white-space: nowrap; }
 .bg-label { min-width: 0; }
 .bg-meta { display: flex; flex-wrap: wrap; gap: 2px 10px; color: var(--muted); font-size: 13px; margin-top: 2px; min-width: 0; }
 .bg-detail { display: block; margin-top: 4px; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -4940,6 +4941,8 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   const BG_KIND = { shell: 'background shell', monitor: 'Monitor', agent: 'background agent', teammate: 'teammate',
     workflow: 'workflow', cron: 'session cron', wakeup: 'wakeup', durable_cron: 'durable cron' };
   const BG_STATUS = { running: 'running', scheduled: 'scheduled', stale: 'stale (not confirmed for a day)', ended: 'ended' };
+  // a group's target by its kind only: what non-approvers get (lib/bgwork.py view_for)
+  const BG_TARGET = { mr: 'same MR', pr: 'same PR', pipeline: 'same pipeline', url: 'same URL', file: 'same file', deploy: 'same rollout' };
   const BG = { keep: {}, busy: null, msg: {}, demo: null };
   const bgView = () => (S.demo ? BG.demo : S.bg && typeof S.bg === 'object' ? S.bg : null);
   const bgOf = (code) => { const b = bgView(); return b ? objs(b.items).filter((i) => str(i.code) === code && i.status !== 'ended') : []; };
@@ -4955,7 +4958,9 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     const c = g.cause && typeof g.cause === 'object' ? g.cause : null;
     if (!c) return str(g.why);
     let t = c.kind === 'prompt' ? tr('similar prompt ({pct}% shared words)', { pct: Number(c.pct) || 0 })
-      : c.kind === 'command' ? tr('the same command') : tr('same {target}', { target: str(c.target) });
+      : c.kind === 'command' ? tr('the same command')
+      : str(c.target) ? tr('same {target}', { target: str(c.target) })
+      : Object.prototype.hasOwnProperty.call(BG_TARGET, str(c.target_kind)) ? trMap(BG_TARGET, c.target_kind) : tr('possible duplicate');
     if (Number(c.more) > 0) t += ' ' + tr('(+{n} more)', { n: Number(c.more) });
     if (c.same_session) t += ' · ' + tr('same session');
     return t;
@@ -5004,11 +5009,13 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     const meta = [];
     if (str(i.schedule)) meta.push(h('span', { text: str(i.schedule) }));
     if (ts(i.started_at)) meta.push(h('span', null, tr('started') + ' ', timeEl(i.started_at)));
-    if (ts(i.next_at) && i.status !== 'ended') meta.push(h('span', null, tr('next') + ' ', h('span', { text: new Date(ts(i.next_at)).toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit' }) })));
+    // a recurring cron's next_at is only its first fire: once past, it says nothing
+    if (ts(i.next_at) && i.status !== 'ended' && ts(i.next_at) > Date.now()) meta.push(h('span', null, tr('next') + ' ', h('span', { text: new Date(ts(i.next_at)).toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit' }) })));
     if (i.durable) meta.push(h('span', { text: tr('kept on disk') }));
     return h('li', { class: 'bg-row' + (i.status === 'ended' ? ' ended' : ''), dataset: { id: str(i.id) } },
       h('div', { class: 'bg-top' }, h('span', { class: 'bg-kind', text: trMap(BG_KIND, i.kind) }), h('span', { class: 'bg-label', text: bgLabel(i) }),
         i.group ? h('span', { class: 'dt-mark', text: tr('possible duplicate') }) : null,
+        i.unconfirmed ? h('span', { class: 'bg-unconf', title: tr('Its session no longer lists it; it may have finished'), text: tr('unconfirmed') }) : null,
         h('span', { class: 'bg-st', text: trMap(BG_STATUS, i.status) })),
       meta.length ? h('div', { class: 'bg-meta' }, meta) : null,
       showDetail && str(i.detail) ? h('code', { class: 'bg-detail', text: str(i.detail) }) : null);
@@ -8602,6 +8609,14 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       "similar prompt ({pct}% shared words)": "提示相似（{pct}% 用字相同）",
       "the same command": "相同的指令",
       "same {target}": "相同的 {target}",
+      "same MR": "相同的 MR",
+      "same PR": "相同的 PR",
+      "same pipeline": "相同的 pipeline",
+      "same URL": "相同的 URL",
+      "same file": "相同的檔案",
+      "same rollout": "相同的 rollout",
+      "unconfirmed": "未確認",
+      "Its session no longer lists it; it may have finished": "它的 session 已不再列出這一項，可能已經結束",
       "(+{n} more)": "（另有 {n} 項）",
       "same session": "同一個 session",
       "{code} is responsible for {repo}": "{code} 負責 {repo}",
