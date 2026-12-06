@@ -305,8 +305,9 @@ def bgupdate($o; $now; $shas):
                                      ["shell", "monitor", "agent", "teammate", "workflow"]; $now) else . end)
               | (if $hc then bgreplace([ $raw[] | select(.kind == "cron") ]; ["cron"]; $now) else . end)
             else bgupsert([ $raw[] | select(.id != $aid) ]; $now) end
-          # a subagent is still listed as running at its own SubagentStop
-          | bgendid($aid; $now)
+          # a subagent is still listed as running at its own SubagentStop; a Stop with agent_id is an
+          # in-process teammate going idle, not ending
+          | (if $ev == "SubagentStop" then bgendid($aid; $now) else . end)
           | bgprune($now) ) as $bg
       | {bg: $bg}
         + (if $lead and $hb then {bg_source: "stop", bg_stop_at: $now} elif $lead then {bg_source: "pairing"} else {} end)

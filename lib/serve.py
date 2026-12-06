@@ -1477,7 +1477,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             sent = [ln.split()[3] for ln in out.splitlines() if ln.startswith("sent ") and len(ln.split()) > 3]
             self.audit(ident, via, "bg-suggest", group=gid, keep=keep, result="sent", to=sent)
             return self.send_json(200, {"group": gid, "sent": sent})
-        self.audit(ident, via, "bg-suggest", group=gid, result="refused", rc=rc)
+        sent = [ln.split()[3] for ln in out.splitlines() if ln.startswith("sent ") and len(ln.split()) > 3]
+        self.audit(ident, via, "bg-suggest", group=gid, result="refused", rc=rc, to=sent)
         if rc == 1:
             raise Refused(404, "not_found", "no such group (it may be gone)")
         if rc == 3:
@@ -1485,7 +1486,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if rc == 5:
             raise Refused(400, "bad_sender", "this approver id cannot sign a board message")
         if rc == 4:
-            sent = [ln.split()[3] for ln in out.splitlines() if ln.startswith("sent ") and len(ln.split()) > 3]
             raise Refused(409, "message_refused", "a message was refused; sent to: %s" % (", ".join(sent) or "nobody"))
         raise Refused(500, "failed", "board bg suggest failed")
 

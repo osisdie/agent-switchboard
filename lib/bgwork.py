@@ -51,7 +51,8 @@ CLI (bin/board bg):
   bgwork.py suggest GROUP [--keep CODE] --by WHO
                                            a board message to each other member (never stops anything)
                                            exit 1 no such group, 2 usage, 3 --keep not a member,
-                                           4 a message refused, 5 --by not a usable sender id
+                                           4 a message refused, 5 --by not a usable sender id,
+                                           6 an unexpected failure
 Env: BOARD_HOME, BOARD_NOW_MS (tests: a fake clock).
 """
 import hashlib
@@ -598,15 +599,20 @@ def keep_ids(st, groups, items, now):
     # when no group of this run has that id
     for g in sorted(groups, key=lambda g: (g["id"] not in prev, g["id"])):
         mk = {"%s|%s" % (m["code"], m["id"]) for m in g["members"]}
+        # an old id carries over only when more than half of the smaller member set overlaps, so a
+        # chain {A,B} -> {A,C} -> {C,D} does not keep one id forever
         cands = [(pg != g["id"], -len(mk.intersection(v["members"])), pg) for pg, v in prev.items()
-                 if pg not in taken and (pg == g["id"] or (pg not in own and mk.intersection(v["members"])))]
+                 if pg not in taken and (pg == g["id"] or (pg not in own and mk.intersection(v["members"])
+                                                           and 2 * len(mk.intersection(v["members"]))
+                                                           > min(len(mk), len(v["members"]))))]
         gid = min(cands)[2] if cands else g["id"]
         if gid in taken:
             gid = g["id"]
         taken.add(gid)
         if gid != g["id"]:
             rename[g["id"]] = gid
-        prev[gid] = {"members": sorted(mk), "seen": now}
+        # seen is rounded like last_seen, so bg-state.json is not rewritten on every run
+        prev[gid] = {"members": sorted(mk), "seen": now - now % ROUND_MS}
     for g in groups:
         g["id"] = rename.get(g["id"], g["id"])
     for it in items:
@@ -818,25 +824,34 @@ def cmd_check(home, args):
     return 0
 
 
+class NoSuchGroup(Exception):
+    """Not LookupError: a KeyError from a bad record must not read as "no such group"."""
+
+
+class BadKeep(Exception):
+    pass
+
+
 def suggest(home, gid, keep, by, bg=None):
     """Board messages to the other members of group `gid`: KEEP runs the same, consider stopping
     yours. Returns {keep, sent: [{to, id, status}], skipped: [code], error?}. Never stops anything.
-    The label and the why were written by a session: defanged (messages.defang) and quoted, so they
-    never read as a board relay line. Every message is built and checked before the first is sent;
+    A board message is seen by every board viewer and the mirror, so it carries only what every viewer
+    sees (public_label, why_public; the recipient runs `board bg` for the details), still defanged
+    (messages.defang) and quoted, so it never reads as a board relay line. Every message is built and checked before the first is sent;
     a refusal while sending (messages.MessageError) stops there and is returned as `error`."""
     import messages  # noqa: PLC0415
     bg = bg if bg is not None else snapshot_bg(home)
     g = next((x for x in bg.get("groups") or [] if isinstance(x, dict) and x.get("id") == gid), None)
     if g is None:
-        raise LookupError("no such group: %s" % gid)
+        raise NoSuchGroup("no such group: %s" % gid)
     codes = [m["code"] for m in g["members"]]
     keep = keep or g.get("keep_suggested")
     if keep not in codes:
-        raise ValueError("--keep must be one of: %s" % ", ".join(sorted(set(codes))))
+        raise BadKeep("--keep must be one of: %s" % ", ".join(sorted(set(codes))))
     items = {(i.get("code"), i.get("id")): i for i in bg.get("items") or [] if isinstance(i, dict)}
     kept = next((items.get((m["code"], m["id"])) for m in g["members"] if m["code"] == keep), None) or {}
-    label = messages.defang(kept.get("label") or kept.get("kind") or "it")
-    why = messages.defang(g.get("why") or "same target")
+    label = messages.defang(public_label(kept) if kept else "it")
+    why = messages.defang(g.get("why_public") or "possible duplicate")
     others = sorted({c for c in codes if c != keep})
     if not others:   # the same session runs it twice
         others = [keep]
@@ -891,10 +906,10 @@ def cmd_suggest(home, args):
         return 5
     try:
         out = suggest(home, gid, keep, by)
-    except LookupError as exc:
+    except NoSuchGroup as exc:
         sys.stderr.write("board bg: %s\n" % exc)
         return 1
-    except ValueError as exc:
+    except BadKeep as exc:
         sys.stderr.write("board bg: %s\n" % exc)
         return 3
     for s in out["sent"]:
@@ -917,6 +932,14 @@ USAGE = """usage: board bg [CODE] [--dupes] [--json] [--all]   background work p
 
 
 def main(argv):
+    try:
+        return _main(argv)
+    except Exception as exc:  # noqa: BLE001 - its own exit code, never read as "no such group"
+        sys.stderr.write("board bg: failed: %s\n" % type(exc).__name__)
+        return 6
+
+
+def _main(argv):
     args = argv[1:]
     home = fleet.ensure_home()
     if args and args[0] in ("-h", "--help", "help"):
