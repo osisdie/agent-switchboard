@@ -28,11 +28,12 @@ python3 tests/test_bgwork.py -v    # a Python suite
 python3 scripts/check-readme-sync.py README.md README.zh-TW.md
 ```
 
-Every suite CI runs, in CI's order (stops at the first failure):
+Every suite CI runs, in CI's order (stops at the first failure, names it and exits non-zero;
+each suite gets `/dev/null` as its stdin, so none can read the remaining command lines):
 
 ```bash
 sed -n 's/^ *run: \(\(python3 \)\{0,1\}tests\/.*\)$/\1/p' .github/workflows/ci.yml |
-  while read -r cmd; do sh -c "$cmd" || break; done
+  ( while read -r cmd; do sh -c "$cmd" </dev/null || { echo "FAILED: $cmd" >&2; exit 1; }; done )
 ```
 
 - Keep `TMPDIR` short (for example a directory under `/tmp`): the tmux tests put sockets there,

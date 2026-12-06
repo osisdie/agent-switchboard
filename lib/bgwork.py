@@ -699,12 +699,6 @@ def public_desc(i):
     return str(i.get("label") or "") if i.get("label_src") == "description" else ""
 
 
-def public_label(i):
-    """An item's label for every viewer: only a description; a label taken from the command, the
-    prompt or a name gives way to the kind ("shell")."""
-    return public_desc(i) or str((i if isinstance(i, dict) else {}).get("kind") or "item")
-
-
 def kind_words(kind):
     """A kind in a sentence: "a background shell"; an unknown kind "a background item"."""
     return KIND_WORDS.get(kind, "a background item")
@@ -712,8 +706,10 @@ def kind_words(kind):
 
 def alert_line(m, item):
     """One member in an alert body, with what every viewer sees: "API shell: watch MR 12", or
-    "API shell (no description)" rather than repeating the kind as if it were a label."""
-    desc = public_desc(item)
+    "API shell (no description)" rather than repeating the kind as if it were a label. The
+    description was written by a session: defanged, as in suggest."""
+    import messages  # noqa: PLC0415
+    desc = messages.defang(public_desc(item))
     return "%s %s: %s" % (m["code"], m["kind"], desc) if desc else "%s %s (no description)" % (m["code"], m["kind"])
 
 
