@@ -4971,7 +4971,8 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     if (k && k.reason === 'first') return tr('started first');
     return str(g.keep_why);
   }
-  function bgLabel(i) { return str(i.label) || trMap(BG_KIND, i.kind); }
+  // the kind is shown beside it already: a missing (or hidden) label says so instead of repeating it
+  function bgLabel(i) { return str(i.label) || tr('(no description)'); }
   async function bgSuggest(g) {
     const gid = str(g.id), keep = BG.keep[gid] || str(g.keep_suggested);
     if (BG.busy) return;
@@ -8626,6 +8627,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       "Who keeps it": "由誰保留",
       "Suggest who keeps it": "建議由誰保留",
       "Suggested keeper: {code} ({why})": "建議保留：{code}（{why}）",
+      "(no description)": "（無說明）",
       "started": "開始於",
       "next": "下次",
       "kept on disk": "存在磁碟上",

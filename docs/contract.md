@@ -78,7 +78,7 @@ for `PostToolUseFailure`, and the end time. It survives `Stop`.
 
 `bg` (at most 40 items), `bg_source` (`stop` | `pairing` | null) and `bg_stop_at` describe the
 session's background work (see "Background work"). The extra jq that keeps them is compiled only
-for the events that can change it (PostToolUse of `Bash`, `Monitor`, `Agent`, `CronCreate`,
+for the events that can change it (PostToolUse of `Bash`, `Monitor`, `Agent`, `Workflow`, `CronCreate`,
 `CronDelete`, `ScheduleWakeup`, `TaskStop`; `Stop`, `SubagentStop`, `SessionEnd`).
 
 Map hook events to states like this:
@@ -2835,7 +2835,7 @@ The board **never stops a task**: it shows, explains and, on request, sends a bo
 `{kind, id, label, label_src, detail, detail_len, detail_sha256, schedule?, recurring?, durable?,
 next_at?, timeout_ms?, persistent?, max_age_ms?, started_at, last_seen, status, source, ended_at?,
 unlisted_since?}`. `label_src` says where the label came from: `description` (the tool's
-description, a wakeup's reason), `name` (an agent's name), `command` (a shell's or Monitor's
+description, a wakeup's reason, a workflow's summary), `name` (an agent's or a workflow's name), `command` (a shell's or Monitor's
 command) or `prompt` (a cron's prompt); only a `description` label is shown to every viewer.
 
 | Event | Effect |
@@ -2843,6 +2843,7 @@ command) or `prompt` (a cron's prompt); only a `description` label is shown to e
 | PostToolUse `Bash` with `tool_response.backgroundTaskId` | upsert `shell` (label: description, else the command; detail: command) |
 | PostToolUse `Monitor` (`taskId`, `timeoutMs`, `persistent`) | upsert `monitor` |
 | PostToolUse `Agent` with `status: "async_launched"` (`agentId`) / `"teammate_spawned"` (`agent_id`) | upsert `agent` / `teammate` (detail: the subagent type; the prompt is never recorded) |
+| PostToolUse `Workflow` with `status: "async_launched"` (`taskId`, the id `background_tasks` lists it by; not with `error`, a script that did not compile) | upsert `workflow` (label: `summary`, the script's description, else `workflowName`; detail: `workflowName`; the script and args are never recorded) |
 | PostToolUse `CronCreate` (`id`, `nextFireAt`, `maxAgeMs`, `durable`) | upsert `cron` or `durable_cron` (detail: the prompt) |
 | PostToolUse `ScheduleWakeup` (`scheduledFor`) | the session's one `wakeup` item (id `wakeup`) moves its `next_at`, `started_at` kept; `stop: true` ends it |
 | PostToolUse `TaskStop` (`task_id`, `shell_id`, also a teammate's name) / `CronDelete` (`id`) | that item ends |
@@ -2895,7 +2896,8 @@ Stop input's strings at 1000 characters.
 - **Alert:** one `info` notification per new group (key `bg:dupe:<group id>`, no escalation, no
   repeat), never again while the group lasts; a group gone for 30 minutes resolves its key (one
   that comes back sooner is the same group), so a group that comes back later alerts again. The
-  title and body carry what every viewer sees (`why_public`, description labels, else the kind). The first run, `--baseline` and a run before `alerts.json` exists only
+  title and body carry what every viewer sees (`why_public`, and per member `CODE kind: <description>`,
+  or `CODE kind (no description)` when it has none: the kind is never repeated as if it were a label). The first run, `--baseline` and a run before `alerts.json` exists only
   record the groups open then; `--no-notify` skips it. Delivery follows the notification controls.
 
 **CLI:** `board bg [CODE] [--dupes] [--json] [--all]` (from `snapshot.json`; `--all` adds ended
@@ -2904,8 +2906,10 @@ cron's prompt) match TEXT, for a session to run before it starts a poll, watch o
 `board bg suggest GROUP [--keep CODE] --by WHO` sends each other member a board message (through
 `lib/messages.py`, so the secret guard screens it): "[board bg] possible duplicate: KEEP also runs
 "<label>" (as KEEP described it; <why>), with what every viewer sees (a message reaches every
-board viewer and the mirror): the description label, else the kind, and `why_public`. If yours is the same, consider stopping yours (TaskStop <id>
-/ CronDelete <id>); your call." The label and why were written by a session, so they are defanged
+board viewer and the mirror): the description label and `why_public`. If yours is the same, consider stopping yours (TaskStop <id>
+/ CronDelete <id>); your call." When KEEP's item has no description (or is missing from the
+snapshot), the kind is named in plain words and not quoted, since KEEP never wrote it: "KEEP also
+runs a background shell (no description; <why>). …" The label and why were written by a session, so they are defanged
 (`[BOARD` → `(BOARD`) and quoted as such. Every message is built before the first is sent. Exit:
 1 no such group, 2 usage, 3 `--keep` not a member, 4 a message refused (nothing more sent), 5 `--by`
 not a usable sender id, 6 an unexpected failure (→ 500). It is audited (`bg-suggest` on `events.jsonl`) and stops nothing.
@@ -2913,7 +2917,7 @@ not a usable sender id, 6 an unexpected failure (→ 500). It is audited (`bg-su
 **Board:** a "Background work" section (groups first, then each session's items) and an
 "N in background" note on session cards. `detail`, `targets`, a label that is not a description
 and a group's target reach approvers only (like the card's private text); everyone else sees the
-kind instead of such a label and "same URL" instead of the target. "Suggest who keeps it"
+kind with "(no description)" instead of such a label and "same URL" instead of the target. "Suggest who keeps it"
 (approvers) posts `POST /api/bg/suggest`. `board mirror state` carries what every viewer sees;
 `/api/v1` carries none of it.
 
