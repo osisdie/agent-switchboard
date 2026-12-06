@@ -8,6 +8,9 @@
 # StopFailure / Notification text that looks like a usage limit records $BOARD_HOME/limit.json;
 # the next PreToolUse or Stop after that ends the episode.
 #
+# A Stop / StopFailure with agent_id (inside a subagent or an in-process teammate) leaves the
+# session state as a SubagentStop does; only the lead's own turn end sets done / last_stop_at.
+#
 # Never blocks or changes Claude: prints nothing, always exits 0. Prompt text is never
 # recorded; the only tool input captured is a <=200-char summary of the pending tool's input, and
 # for AskUserQuestion its questions and options (redacted, clipped, control characters removed).
@@ -163,6 +166,14 @@ def qinfo:
           clipped: (any($out[]; .lc or .question_clipped or .header_clipped) or ($qs | length) > 6) } end;
 JQ
 
+# Did this event fire inside a subagent or an in-process teammate? Claude Code puts agent_id in a
+# hook's input only there (that context may share the lead's session_id). agent_type alone is not
+# such a sign: a session started with an agent definition sends it on its own events too. A
+# teammate that runs as its own claude process has its own session_id, so its events never reach
+# the lead's state file in the first place.
+# shellcheck disable=SC2016  # a jq program, not shell
+INAGENT='def inagent: ((.agent_id // "") | tostring | gsub("[\u0000-\u0020\u007f-\u009f\"\\\\]+"; "")) != "";'
+
 # Background work: the items this event adds or confirms, each with the sha256 of its whole
 # redacted detail. One extra jq (and one sha256sum per item not hashed before) only for the events
 # that carry background work, never for an ordinary tool call.
@@ -296,9 +307,9 @@ def bgupdate($o; $now; $shas):
       ((($in.background_tasks | type) == "array")) as $hb
       | ((($in.session_crons | type) == "array")) as $hc
       | (($in.agent_id // "") | bgid) as $aid
-      # only the lead's own Stop (no agent_id / agent_type) replaces; a subagent's or an in-process
-      # teammate's Stop (which may carry the lead's session_id) only confirms what it lists
-      | ($ev == "Stop" and $aid == "" and (($in.agent_type // "") | tostring) == "") as $lead
+      # only the lead's own Stop (no agent_id) replaces; a subagent's or an in-process teammate's
+      # Stop (which may carry the lead's session_id) only confirms what it lists
+      | ($ev == "Stop" and ($in | inagent | not)) as $lead
       | ( $old
           | if $lead then
               (if $hb then bgreplace([ $raw[] | select(.kind | test("cron|wakeup") | not) ];
@@ -326,7 +337,7 @@ bg_hash() {
     [ -n "$k" ] || continue
     h="$(printf '%s' "$txt" | sha256sum 2>/dev/null)"
     bg_shas+="$k"$'\t'"${h%% *}"$'\n'
-  done < <(printf '%s' "$input" | jq -r --slurpfile old "$old" "$REDACT$BGDEFS"'
+  done < <(printf '%s' "$input" | jq -r --slurpfile old "$old" "$REDACT$INAGENT$BGDEFS"'
     (($old[0].bg // []) | if type == "array" then . else [] end) as $prev
     | bgraw[] | (.detail | bgs) as $d | select($d != "")
     | select(.id as $i | any($prev[]; .id == $i and (.detail_sha256 // "") != "" and .detail == $d[0:200]) | not)
@@ -379,7 +390,7 @@ update() {
     --arg sid "$sid" \
     --arg limre "$LIMIT_RE" \
     --arg bgshas "$bg_shas" \
-    --arg sha "$full_sha" "$FULLIN$REDACT$BGPROG"'
+    --arg sha "$full_sha" "$FULLIN$REDACT$INAGENT$BGPROG"'
     def clean: with_entries(select(.value != null and .value != ""));
     def info($full; $sha):
       ($full | redact) as $r
@@ -390,7 +401,10 @@ update() {
     | . as $in
     | ($old[0] // {}) as $o
     | ($in | bgupdate($o; $now; $bgshas)) as $bgu
-    | ($in.hook_event_name // "") as $ev
+    # A Stop / StopFailure inside a subagent or an in-process teammate is not the lead ending its
+    # turn: for the lead state it counts as a SubagentStop. (The event line keeps the real name.)
+    | ($in.hook_event_name // "") as $ev0
+    | (if ($ev0 == "Stop" or $ev0 == "StopFailure") and ($in | inagent) then "SubagentStop" else $ev0 end) as $ev
     | ($in.notification_type // "") as $nt
     | ($in.tool_use_id // "") as $tu
     | ($in.tool_name // "") as $tn
@@ -491,7 +505,7 @@ update() {
       # How a tool use ended, for the collector to settle its decision (lib/reconcile.py): the
       # outcome of a picker (option numbers / free-text hashes), and on a failure only whether it reads as the
       # rejection of the prompt by the user (the error text itself is never stored).
-      ( { ts: $now, type: "hook", session_id: $in.session_id, event: $ev,
+      ( { ts: $now, type: "hook", session_id: $in.session_id, event: $ev0,
           notification_type: $nt, tool_name: $tn, tool_use_id: $tu, state: $t.state,
           outcome: (if $ev == "PostToolUse" and $tu != "" and ($outcome | type) == "object" then $outcome else null end),
           denied: (if $ev == "PostToolUseFailure" and $tu != ""
@@ -543,7 +557,7 @@ update() {
                status: "pending", answer: null, answered_by: null, answered_at: null,
                relayed_at: null, created_at: $now } end ),
       # Usage-limit text: all of a StopFailure (error details), or a matching notification message.
-      ( if $ev == "StopFailure" then
+      ( if $ev0 == "StopFailure" then
           ([ $in | del(.session_id, .transcript_path, .cwd, .hook_event_name, .permission_mode)
              | .. | strings ] | join(" | ") | .[0:600])
         elif $ev == "Notification" and (($in.message // "") | test($limre; "i")) then $in.message

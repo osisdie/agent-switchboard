@@ -466,6 +466,14 @@ class HookRulesTests(Base):
         self.lead_stop([{"id": "b1", "type": "shell", "status": "running", "command": "sleep 9"}])
         self.assertEqual(bg()["t7"]["status"], "ended")
 
+    def test_agent_type_only_stop_is_the_lead(self):
+        # a session started with an agent definition sends agent_type on its own Stop, no agent_id
+        self.lead_stop([{"id": "b1", "type": "shell", "status": "running", "command": "sleep 9"}])
+        self.lead_stop([], agent_type="reviewer")
+        self.assertEqual(bg()["b1"]["status"], "ended", "it replaces like the lead's Stop")
+        self.assertEqual(state()["bg_source"], "stop")
+        self.assertEqual(state()["state"], "done")
+
     def test_teammate_idle_stop_keeps_it(self):
         post("Agent", {"description": "helper", "name": "helper"}, {"status": "teammate_spawned", "agent_id": "helper@team"})
         started = bg()["helper@team"]["started_at"]

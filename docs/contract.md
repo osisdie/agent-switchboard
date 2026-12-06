@@ -87,12 +87,18 @@ Map hook events to states like this:
 |---|---|
 | `UserPromptSubmit`, `PreToolUse`, `PostToolUse` | working |
 | `PermissionRequest`, Notification `permission_prompt` | needs-you, with `pending` set |
-| Notification `idle_prompt`, `Stop` | done |
+| Notification `idle_prompt`, the lead's `Stop` (no `agent_id`) | done |
 | `SessionEnd` | offline |
 | `SessionStart` | rest |
-| `SubagentStop` | unchanged (background work only; `last_event` keeps the previous event) |
+| `SubagentStop`, or a `Stop` / `StopFailure` with `agent_id` | unchanged (background work only; `last_event`, `pending`, `recent_pre` and `last_stop_at` keep their values) |
 
-`pending` is cleared on the next `PostToolUse`, `PostToolUseFailure`, `UserPromptSubmit` or `Stop`. The `events.jsonl` line of a `PostToolUse` / `PostToolUseFailure` may carry `outcome` / `denied` (see "Session outcomes"); it is appended before the state file is written. The hook writes the state file atomically (write to a temp file, then `mv`). It never blocks Claude, prints nothing to stdout and always exits 0. It does not record prompt text. The only input it captures is a ≤200-char summary of the pending tool's input, and for `AskUserQuestion` its questions and options (redacted and clipped, see Pane questions). Token-like values (bearer tokens, Slack/GitHub/AWS keys, board API keys, `password=`/`token=`/`secret=`/`api_key=` values, long base64/hex runs) are replaced by `[REDACTED]` before storing. `summary_truncated`, `summary_len` and `summary_sha256` describe the full input string. When a `PermissionRequest` carries no `tool_use_id` and more than one in-flight tool use could match it, the hook does not guess: `pending.ambiguous` is `true` and no permission decision is created. `$BOARD_HOME` is mode 0700 and its files 0600 (umask 077 in every writer).
+A `Stop` / `StopFailure` that carries `agent_id` fired inside a subagent or an in-process teammate
+(which may share the lead's `session_id`), not at the end of the lead's turn; its `events.jsonl`
+line keeps the real event name. `agent_type` alone does not count: a session started with an agent
+definition sends it on its own events. A teammate that runs as its own `claude` process has its own
+`session_id` and state file.
+
+`pending` is cleared on the next `PostToolUse`, `PostToolUseFailure`, `UserPromptSubmit` or the lead's `Stop`. The `events.jsonl` line of a `PostToolUse` / `PostToolUseFailure` may carry `outcome` / `denied` (see "Session outcomes"); it is appended before the state file is written. The hook writes the state file atomically (write to a temp file, then `mv`). It never blocks Claude, prints nothing to stdout and always exits 0. It does not record prompt text. The only input it captures is a ≤200-char summary of the pending tool's input, and for `AskUserQuestion` its questions and options (redacted and clipped, see Pane questions). Token-like values (bearer tokens, Slack/GitHub/AWS keys, board API keys, `password=`/`token=`/`secret=`/`api_key=` values, long base64/hex runs) are replaced by `[REDACTED]` before storing. `summary_truncated`, `summary_len` and `summary_sha256` describe the full input string. When a `PermissionRequest` carries no `tool_use_id` and more than one in-flight tool use could match it, the hook does not guess: `pending.ambiguous` is `true` and no permission decision is created. `$BOARD_HOME` is mode 0700 and its files 0600 (umask 077 in every writer).
 
 ### snapshot.json (collector output)
 ```json
@@ -291,7 +297,7 @@ is closed with `board resolve <id> --in-pane --from <CODE>|--by <approver> [--no
   `resolved_via` (`session` | `approver`), `resolved_at`, `resolve_note`; the hint is removed.
   The operator mirrors the status and never relays an answer for it.
 - **Hint, never an auto-close.** The hook records `last_prompt_at` (UserPromptSubmit) and
-  `last_stop_at` (Stop / StopFailure) in the state file. On every run the collector sets
+  `last_stop_at` (the lead's Stop / StopFailure, without `agent_id`) in the state file. On every run the collector sets
   `hint: "maybe_answered_in_session"` and `hint_at` (that Stop) on a pending plain ask when its
   asking session's `last_prompt_at` is after the ask's `created_at` and its `last_stop_at` is after
   that prompt: someone may have answered in the pane. It is set once and only shown: the page lists
@@ -2840,7 +2846,7 @@ command) or `prompt` (a cron's prompt); only a `description` label is shown to e
 | PostToolUse `CronCreate` (`id`, `nextFireAt`, `maxAgeMs`, `durable`) | upsert `cron` or `durable_cron` (detail: the prompt) |
 | PostToolUse `ScheduleWakeup` (`scheduledFor`) | the session's one `wakeup` item (id `wakeup`) moves its `next_at`, `started_at` kept; `stop: true` ends it |
 | PostToolUse `TaskStop` (`task_id`, `shell_id`, also a teammate's name) / `CronDelete` (`id`) | that item ends |
-| the lead's `Stop` (no `agent_id` / `agent_type`) with `background_tasks` | the entries with `status: "running"` (or none) replace the shell / monitor / agent / teammate / workflow set: listed items are confirmed (`source: "stop"`, `started_at` kept); an item no longer listed (a finished one included) ends; one only a tool result ever saw is first marked `unlisted_since` and ends at the next such Stop that leaves it out; `bg_source: "stop"`, `bg_stop_at` |
+| the lead's `Stop` (no `agent_id`) with `background_tasks` | the entries with `status: "running"` (or none) replace the shell / monitor / agent / teammate / workflow set: listed items are confirmed (`source: "stop"`, `started_at` kept); an item no longer listed (a finished one included) ends; one only a tool result ever saw is first marked `unlisted_since` and ends at the next such Stop that leaves it out; `bg_source: "stop"`, `bg_stop_at` |
 | the lead's `Stop` with `session_crons` | the same for session crons |
 | the lead's `Stop` without `background_tasks` (an older Claude Code) | the set from tool results is kept; `bg_source: "pairing"` |
 | `SubagentStop`, or a `Stop` with `agent_id` (an in-process teammate may share the lead's `session_id`) | the running items it lists are only upserted (never replace); on `SubagentStop` that agent ends (it is still listed as running at its own stop); a teammate's `Stop` (it goes idle) ends nothing |
