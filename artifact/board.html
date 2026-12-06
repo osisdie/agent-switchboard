@@ -1049,6 +1049,22 @@ table.log { border-collapse: collapse; width: 100%; font-size: 13px; min-width: 
 .dt-title { margin-top: 2px; overflow-wrap: anywhere; }
 .dt-meta { display: flex; flex-wrap: wrap; gap: 2px 10px; color: var(--muted); font-size: 13px; margin-top: 2px; min-width: 0; overflow-wrap: anywhere; }
 .dt-status { color: var(--muted); font-size: 13px; margin: 8px 0 0; }
+.bg-groups, .bg-list { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 8px; }
+.bg-group { border: 1px solid var(--rule); border-left: 3px solid var(--lamp); border-radius: var(--r); padding: 8px 10px; background: var(--paper); min-width: 0; overflow-wrap: anywhere; }
+.bg-why { font-weight: 600; }
+.bg-members { list-style: none; margin: 4px 0; padding: 0; display: grid; gap: 2px; font-size: 14px; }
+.bg-keep { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; color: var(--muted); font-size: 13px; min-width: 0; }
+.bg-keep select { max-width: 100%; }
+.bg-sess { margin: 10px 0 4px; font-size: 14px; }
+.bg-row { border: 1px solid var(--rule); border-radius: var(--r); padding: 6px 10px; background: var(--paper); min-width: 0; overflow-wrap: anywhere; }
+.bg-row.ended { opacity: .6; }
+.bg-top { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; min-width: 0; }
+.bg-kind { font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 9px; background: var(--rule); white-space: nowrap; }
+.bg-st { color: var(--muted); font-size: 13px; white-space: nowrap; }
+.bg-label { min-width: 0; }
+.bg-meta { display: flex; flex-wrap: wrap; gap: 2px 10px; color: var(--muted); font-size: 13px; margin-top: 2px; min-width: 0; }
+.bg-detail { display: block; margin-top: 4px; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.sm-bg.dup { color: var(--ink); font-weight: 600; }
 /* Releases: a table on wide screens, one stacked card per repo on a phone */
 .rel-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, 300px); gap: 14px; align-items: start; }
 .rel-main { min-width: 0; }
@@ -1511,6 +1527,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
         <li><a href="#lifecycle" data-spy="lifecycle"><span data-i18n>Lifecycle</span> <span class="badge" id="nav-life">0</span></a></li>
         <li><a href="#board" data-spy="board"><span data-i18n>Board</span> <span class="badge" id="nav-board">0</span></a></li>
         <li><a href="#resources" data-spy="resources"><span data-i18n>Resources</span> <span class="badge" id="nav-res" title="idle teammates" data-i18n-attr="title">0</span></a></li>
+        <li id="nav-bg-li" hidden><a href="#bg" data-spy="bg"><span data-i18n>Background work</span> <span class="badge" id="nav-bg" title="possible duplicates" data-i18n-attr="title" hidden>0</span></a></li>
         <li><a href="#lessons" data-spy="lessons"><span data-i18n>Lessons</span> <span class="badge" id="nav-ls" title="active lessons" data-i18n-attr="title">0</span></a></li>
         <li id="nav-rm-li" hidden><a href="#reminders" data-spy="reminders"><span data-i18n>Reminders</span> <span class="badge" id="nav-rm">0</span></a></li>
         <li id="nav-tk" hidden><a href="#tickets" data-spy="tickets"><span data-i18n>Tickets</span></a></li>
@@ -1609,6 +1626,18 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       </table>
     </div>
     <p class="res-note" id="res-idle-note" hidden></p>
+  </section>
+
+  <section class="sec" id="bg" aria-labelledby="h-bg" hidden>
+    <div class="sec-head">
+      <h2 id="h-bg" data-i18n>Background work</h2>
+      <span class="hint" data-i18n>What each session runs in the background, possible duplicates first. Nothing here stops a task.</span>
+    </div>
+    <p class="readonly-note" id="bg-note" hidden></p>
+    <h3 id="bg-dupes-head" hidden data-i18n>Possible duplicates</h3>
+    <ol class="bg-groups" id="bg-groups"></ol>
+    <div class="empty" id="bg-empty" hidden></div>
+    <div id="bg-sessions"></div>
   </section>
 
   <section class="sec" id="lessons" aria-labelledby="h-lessons">
@@ -1883,6 +1912,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     mode: 'connecting',          // connecting | live | offline | demo
     demo: false,
     sessions: [], decisions: [], messages: [], tasks: [], approvals: [],
+    bg: null,                    // background work (lib/bgwork.py): {items, groups, detail_visible} | null
     operator: null, ledger: null,
     away: null, consensus: [],   // owner-away record ({since, by, said}) | null; consensus items
     advice: [],                  // committee advice on board asks (lib/advice.py): information, never an answer
@@ -3271,7 +3301,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     return 'sd-' + str(code).replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 40) + '-' + hsh.toString(36);
   }
   function cardSig(s) {
-    return JSON.stringify(s) + '|' + JSON.stringify(rcView(s)) + '|' + S.busy.has('rc:' + s.code) + S.busy.has('compact:' + s.code) + (S.drafts.compactAsk === s.code) + S.busy.has('resume:' + s.code) + S.busy.has('resume:all') + (S.drafts.resumeAsk === s.code) + rcEditor() + '|' + openCards.has(s.code) + '|' + sessionDecisions(s).map((d) => d.id + (d.question || '')).join(',') + '|' + pomoSig(s.code) + '|' + ticketSig(s.code);
+    return JSON.stringify(s) + '|' + JSON.stringify(rcView(s)) + '|' + S.busy.has('rc:' + s.code) + S.busy.has('compact:' + s.code) + (S.drafts.compactAsk === s.code) + S.busy.has('resume:' + s.code) + S.busy.has('resume:all') + (S.drafts.resumeAsk === s.code) + rcEditor() + '|' + openCards.has(s.code) + '|' + sessionDecisions(s).map((d) => d.id + (d.question || '')).join(',') + '|' + pomoSig(s.code) + '|' + ticketSig(s.code) + '|' + bgSig(s.code);
   }
   // Card extras from board-serve (cards.json, lib/cards.py): teammates, meter, recent tool calls,
   // what it says (approvers only), branch, time in state. Absent in Artifact mode.
@@ -3322,6 +3352,8 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     const mt = card && card.meter ? meterText({ ctx_pct: card.meter.ctx_pct, cost_usd: card.meter.cost_usd }) : '';
     if (mt) meta.push(h('span', { class: 'sm-meter', text: mt }));
     if (since && col !== 'offline') meta.push(sinceEl(since));
+    const bgc = bgChip(s);   // background work (lib/bgwork.py): how many, and a possible duplicate
+    if (bgc) meta.push(bgc);
     const art = h('article', { class: 'scard exp', 'aria-label': tr('Session {code}', { code: s.code }) });
     const btn = h('button', { class: 'scard-toggle', type: 'button', 'aria-expanded': open ? 'true' : 'false', 'aria-controls': pid, dataset: { focus: 'toggle' },
       onclick: () => { if (openCards.has(s.code)) openCards.delete(s.code); else openCards.add(s.code); renderBoard(); } },
@@ -4897,6 +4929,132 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       { id: 'k-3-demo', at: now - 26 * 60 * min, provider: null, key: 'DEMO-6', title: 'Settings page: keep the old URL as a redirect', url: null, note: null, how: 'reported', by: 'WEB', session: 'WEB' },
       { id: 'k-2-demo', at: now - 50 * 60 * min, provider: 'demo', key: 'DEMO-5', title: 'Rotate the staging certificates', url: '#demo-ticket-5', note: null, how: 'task_done', by: null, session: 'OPS' },
     ];
+  }
+
+  /* ------------------------------------------------------- background work */
+  // What each session runs in the background (lib/bgwork.py: background shells, Monitors,
+  // background agents and teammates, workflows, crons, wakeups), possible duplicates first. The
+  // redacted command or prompt (detail) reaches approvers only (board-serve view_for); everyone
+  // else sees kind, label, schedule and status. "Suggest who keeps it" (approvers) sends each other
+  // member a board message; nothing here stops a task.
+  const BG_KIND = { shell: 'background shell', monitor: 'Monitor', agent: 'background agent', teammate: 'teammate',
+    workflow: 'workflow', cron: 'session cron', wakeup: 'wakeup', durable_cron: 'durable cron' };
+  const BG_STATUS = { running: 'running', scheduled: 'scheduled', stale: 'stale (not confirmed for a day)', ended: 'ended' };
+  const BG = { keep: {}, busy: null, msg: {}, demo: null };
+  const bgView = () => (S.demo ? BG.demo : S.bg && typeof S.bg === 'object' ? S.bg : null);
+  const bgOf = (code) => { const b = bgView(); return b ? objs(b.items).filter((i) => str(i.code) === code && i.status !== 'ended') : []; };
+  const bgSig = (code) => JSON.stringify(bgOf(code).map((i) => [str(i.id), str(i.status), str(i.group)]));
+  function bgChip(s) {
+    const items = bgOf(s.code);
+    if (!items.length) return null;
+    const dup = items.some((i) => i.group);
+    const text = (items.length === 1 ? tr('1 in background') : tr('{n} in background', { n: items.length })) + (dup ? ' · ' + tr('possible duplicate') : '');
+    return h('span', { class: 'sm-bg' + (dup ? ' dup' : ''), text });
+  }
+  function bgWhy(g) {
+    const c = g.cause && typeof g.cause === 'object' ? g.cause : null;
+    if (!c) return str(g.why);
+    let t = c.kind === 'prompt' ? tr('similar prompt ({pct}% shared words)', { pct: Number(c.pct) || 0 })
+      : c.kind === 'command' ? tr('the same command') : tr('same {target}', { target: str(c.target) });
+    if (Number(c.more) > 0) t += ' ' + tr('(+{n} more)', { n: Number(c.more) });
+    if (c.same_session) t += ' · ' + tr('same session');
+    return t;
+  }
+  function bgKeepWhy(g) {
+    const k = g.cause && g.cause.keep;
+    if (k && k.reason === 'repo') return tr('{code} is responsible for {repo}', { code: str(g.keep_suggested).split('/')[0], repo: str(k.repo) });
+    if (k && k.reason === 'first') return tr('started first');
+    return str(g.keep_why);
+  }
+  function bgLabel(i) { return str(i.label) || trMap(BG_KIND, i.kind); }
+  async function bgSuggest(g) {
+    const gid = str(g.id), keep = BG.keep[gid] || str(g.keep_suggested);
+    if (BG.busy) return;
+    BG.busy = gid; BG.msg[gid] = ''; renderBg();
+    try {
+      let sent;
+      if (S.demo) sent = [...new Set(objs(g.members).map((m) => str(m.code)).filter((c) => c !== keep))];
+      else { const r = await adapter.bgSuggest(gid, keep); sent = Array.isArray(r.sent) ? r.sent.map(str) : []; }
+      BG.msg[gid] = tr('Sent to {codes}. They decide whether to stop theirs.', { codes: sent.join(', ') || keep });
+    } catch (e) {
+      BG.msg[gid] = tr('Could not send: {why}', { why: str(e && (e.code || e.message)) || 'error' });
+    }
+    BG.busy = null; renderBg();
+  }
+  function bgGroupEl(g, items, canSuggest) {
+    const gid = str(g.id), byKey = new Map(items.map((i) => [str(i.code) + '|' + str(i.id), i]));
+    const codes = [...new Set(objs(g.members).map((m) => str(m.code)))];
+    const keep = BG.keep[gid] || str(g.keep_suggested);
+    const kids = [h('div', { class: 'bg-top' }, h('span', { class: 'dt-mark', text: tr('possible duplicate') }), h('span', { class: 'bg-why', text: bgWhy(g) })),
+      h('ul', { class: 'bg-members' }, objs(g.members).map((m) => {
+        const it = byKey.get(str(m.code) + '|' + str(m.id)) || {};
+        return h('li', null, h('strong', { text: str(m.code) }), ' · ', h('span', { text: trMap(BG_KIND, m.kind) }), ' · ', h('span', { text: bgLabel(Object.assign({ kind: m.kind }, it)) }));
+      }))];
+    const keepRow = h('div', { class: 'bg-keep' }, h('span', { text: tr('Suggested keeper: {code} ({why})', { code: str(g.keep_suggested), why: bgKeepWhy(g) }) }));
+    if (canSuggest) {
+      const sel = h('select', { 'aria-label': tr('Who keeps it'), onchange: (e) => { BG.keep[gid] = e.target.value; } },
+        codes.map((c) => h('option', { value: c, selected: c === keep, text: c })));
+      keepRow.append(sel, h('button', { type: 'button', class: 'btn', disabled: BG.busy === gid, onclick: () => bgSuggest(g), text: tr('Suggest who keeps it') }));
+    }
+    kids.push(keepRow);
+    if (BG.msg[gid]) kids.push(h('p', { class: 'dt-status', role: 'status', text: BG.msg[gid] }));
+    return h('li', { class: 'bg-group', dataset: { group: gid } }, kids);
+  }
+  function bgRow(i, showDetail) {
+    const meta = [];
+    if (str(i.schedule)) meta.push(h('span', { text: str(i.schedule) }));
+    if (ts(i.started_at)) meta.push(h('span', null, tr('started') + ' ', timeEl(i.started_at)));
+    if (ts(i.next_at) && i.status !== 'ended') meta.push(h('span', null, tr('next') + ' ', h('span', { text: new Date(ts(i.next_at)).toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit' }) })));
+    if (i.durable) meta.push(h('span', { text: tr('kept on disk') }));
+    return h('li', { class: 'bg-row' + (i.status === 'ended' ? ' ended' : ''), dataset: { id: str(i.id) } },
+      h('div', { class: 'bg-top' }, h('span', { class: 'bg-kind', text: trMap(BG_KIND, i.kind) }), h('span', { class: 'bg-label', text: bgLabel(i) }),
+        i.group ? h('span', { class: 'dt-mark', text: tr('possible duplicate') }) : null,
+        h('span', { class: 'bg-st', text: trMap(BG_STATUS, i.status) })),
+      meta.length ? h('div', { class: 'bg-meta' }, meta) : null,
+      showDetail && str(i.detail) ? h('code', { class: 'bg-detail', text: str(i.detail) }) : null);
+  }
+  function renderBg() {
+    const show = S.mode === 'live' || S.mode === 'demo';
+    $('#bg').hidden = !show; $('#nav-bg-li').hidden = !show;
+    if (!show) return;
+    const b = bgView(), usable = S.demo || isLocal();
+    const items = b ? objs(b.items) : [], groups = b ? objs(b.groups) : [];
+    const showDetail = !!b && b.detail_visible === true;
+    const canSuggest = usable && approverState() === true && (S.demo || !!adapter.bgSuggest);
+    const note = $('#bg-note');
+    note.textContent = S.demo ? tr('Sample background work. Sessions run board bg check before they start a poll or a watch.')
+      : !usable ? tr('Background work is shown on the self-hosted board. Use board bg in a terminal.')
+      : items.length && !showDetail ? tr('Only approvers see the commands and prompts.') : '';
+    note.hidden = !note.textContent;
+    const badge = $('#nav-bg');
+    badge.textContent = String(groups.length); badge.hidden = !groups.length;
+    $('#bg-dupes-head').hidden = !groups.length;
+    const gl = $('#bg-groups'); gl.textContent = '';
+    for (const g of groups) gl.append(bgGroupEl(g, items, canSuggest));
+    const host = $('#bg-sessions'); host.textContent = '';
+    const codes = [...new Set(items.map((i) => str(i.code)))].sort();
+    for (const c of codes) {
+      const mine = items.filter((i) => str(i.code) === c);
+      host.append(h('h3', { class: 'bg-sess', text: c + ' · ' + (mine.length === 1 ? tr('1 item') : tr('{n} items', { n: mine.length })) }),
+        h('ul', { class: 'bg-list' }, mine.map((i) => bgRow(i, showDetail))));
+    }
+    const empty = $('#bg-empty'); empty.textContent = '';
+    empty.hidden = !usable || items.length > 0;
+    if (!empty.hidden) empty.append(h('strong', { text: tr('No background work right now.') }), tr('Before a session starts a poll, a watch or a loop, it runs board bg check "what" to see whether another session already does.'));
+  }
+  function demoBg(now) {
+    const min = 60000;
+    BG.demo = { detail_visible: true, items: [
+      { code: 'API', kind: 'shell', id: 'b7k2', label: 'Watch the pipeline for MR !41', detail: 'glab ci status --live --branch feat/pagination', status: 'running', started_at: now - 12 * min, group: 'g-demo000001', source: 'stop' },
+      { code: 'CP', kind: 'monitor', id: 'bm31', label: 'Pipeline for MR !41', detail: 'glab mr view 41 --repo grp/orders-api; sleep 60', status: 'running', started_at: now - 30 * min, group: 'g-demo000001', source: 'tool' },
+      { code: 'QA', kind: 'agent', id: 'a9f1', label: 'Re-run the flaky upload test 20 times', detail: 'general-purpose', status: 'running', started_at: now - 8 * min, source: 'stop' },
+      { code: 'OPS', kind: 'cron', id: 'c41d9e02', label: 'check certificate expiry and report', detail: 'check certificate expiry and report', schedule: '0 */6 * * *', recurring: true, status: 'scheduled', started_at: now - 3 * 60 * min, source: 'stop' },
+      { code: 'OPS', kind: 'durable_cron', id: 'd5c0a1b2', label: 'weekly cost report', detail: 'write the weekly cost report', schedule: '0 9 * * 1', recurring: true, durable: true, status: 'scheduled', started_at: now - 3 * 24 * 60 * min, source: 'file' },
+    ], groups: [
+      { id: 'g-demo000001', members: [{ code: 'CP', kind: 'monitor', id: 'bm31' }, { code: 'API', kind: 'shell', id: 'b7k2' }],
+        why: 'same MR orders-api!41', cause: { kind: 'target', target: 'MR orders-api!41', more: 0, same_session: false, keep: { reason: 'repo', repo: 'orders-api' } },
+        keep_suggested: 'API', keep_why: 'API is responsible for orders-api' },
+    ] };
   }
 
   /* ------------------------------------------------------- releases */
@@ -6934,7 +7092,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   }
 
   wirePops();
-  function renderAll() { renderHeader(); renderBanners(); renderNotif(); renderDecisions(); renderConsensus(); renderTasks(); renderBoard(); renderMessages(); renderApprovals(); renderResources(); renderLessons(); renderReminders(); renderTickets(); renderDone(); renderReleases(); if (!RM.tried && rmUsable() && !S.demo && S.mode === 'live' && P.me) { RM.tried = true; rmLoad(); } if ($('#info').open) renderLedger(); openLinked(); }
+  function renderAll() { renderHeader(); renderBanners(); renderNotif(); renderDecisions(); renderConsensus(); renderTasks(); renderBoard(); renderMessages(); renderApprovals(); renderResources(); renderLessons(); renderReminders(); renderTickets(); renderDone(); renderReleases(); renderBg(); if (!RM.tried && rmUsable() && !S.demo && S.mode === 'live' && P.me) { RM.tried = true; rmLoad(); } if ($('#info').open) renderLedger(); openLinked(); }
 
   /* ----------------------------------------------------------- deep links */
   // Alerts link to <board>/?d=<decision id> (m= message, c= consensus); a #<id> or #dec-<id> hash
@@ -7518,9 +7676,9 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   // this browser (storage blocked: this page view only). Decisions that wait on the owner are
   // never hidden by default: "collapse all" leaves them open, and pending decisions open the
   // section again on load and whenever another one arrives.
-  const SECTIONS = ['decisions', 'consensus', 'lifecycle', 'board', 'resources', 'lessons', 'reminders', 'tickets', 'done-tickets', 'releases', 'messages', 'approvals'];
+  const SECTIONS = ['decisions', 'consensus', 'lifecycle', 'board', 'resources', 'bg', 'lessons', 'reminders', 'tickets', 'done-tickets', 'releases', 'messages', 'approvals'];
   const SEC_KEY = 'switchboard.secFolded';
-  const SEC_BADGE = { decisions: 'nav-dec', consensus: 'nav-cons', lifecycle: 'nav-life', board: 'nav-board', resources: 'nav-res', lessons: 'nav-ls', reminders: 'nav-rm', 'done-tickets': 'nav-dt', releases: 'nav-rel', messages: 'nav-msg', approvals: 'nav-appr' };
+  const SEC_BADGE = { decisions: 'nav-dec', consensus: 'nav-cons', lifecycle: 'nav-life', board: 'nav-board', resources: 'nav-res', bg: 'nav-bg', lessons: 'nav-ls', reminders: 'nav-rm', 'done-tickets': 'nav-dt', releases: 'nav-rel', messages: 'nav-msg', approvals: 'nav-appr' };
   const secFolded = (() => {
     let v = null;
     try { v = JSON.parse(localStorage.getItem(SEC_KEY) || 'null'); } catch (e) { v = null; }
@@ -7754,6 +7912,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       S.away = st.owner_away && typeof st.owner_away === 'object' ? st.owner_away : null;
       S.doneSum = st.done_tickets && typeof st.done_tickets === 'object' ? st.done_tickets : null;
       S.relSum = st.releases && typeof st.releases === 'object' ? st.releases : null;
+      S.bg = st.bg && typeof st.bg === 'object' ? st.bg : null;   // background work (lib/bgwork.py)
       // a failed fetch is retried on the next state, not in its error handler (that would loop)
       if (RL.err) RL.seen = null;
       S.avail = st.availability && typeof st.availability === 'object' ? st.availability : null;
@@ -7939,6 +8098,9 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       // Ask for a release check now (approvers and release managers; 429 within 5 minutes of the
       // last check). Only a repo name, never a command: the operator's fleet.yaml decides what runs.
       releaseProbe(repo) { return post('/api/releases/probe', repo ? { repo } : {}); },
+      // Background work: tell the other members of a possible duplicate who keeps it (approvers;
+      // a board message each, never a stop).
+      bgSuggest(group, keep) { return post('/api/bg/suggest', keep ? { group, keep } : { group }); },
       fastPath() { return null; },
     };
   }
@@ -8199,7 +8361,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     const now = Date.now(), min = 60000;
     if (adapter && typeof adapter.stop === 'function') adapter.stop();   // from local mode: no stream behind the demo
     S.demo = true; S.mode = 'demo'; S.me = 'u_demo_you';
-    demoRmInit(); rmSchedule(); demoDone(now); demoReleases(now); S.userReady = true; S.writable = true; S.feedError = null; S.slow = false;
+    demoRmInit(); rmSchedule(); demoDone(now); demoReleases(now); demoBg(now); S.userReady = true; S.writable = true; S.feedError = null; S.slow = false;
     S.account = { email: 'you@example.com', org: 'Example Org' };
     const frozen = params.get('offline') === '1';
     S.operator = { heartbeat_at: now - (frozen ? 47 : 2) * min, version: 'demo', owner_id: 'u_demo_you', approver_ids: ['u_demo_you', 'u_demo_lead'],
@@ -8419,6 +8581,46 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   function ZH_TW() {
     return {
       "Done tickets": "已完成的工單",
+      "Background work": "背景工作",
+      "possible duplicates": "可能重複",
+      "What each session runs in the background, possible duplicates first. Nothing here stops a task.": "每個 session 在背景跑的工作，可能重複的排在最前面。這裡不會停掉任何工作。",
+      "Possible duplicates": "可能重複的工作",
+      "background shell": "背景 shell",
+      "Monitor": "Monitor",
+      "background agent": "背景 agent",
+      "teammate": "teammate",
+      "workflow": "workflow",
+      "session cron": "session 排程",
+      "wakeup": "喚醒",
+      "durable cron": "常駐排程",
+      "scheduled": "已排程",
+      "stale (not confirmed for a day)": "過期（超過一天沒有確認）",
+      "ended": "已結束",
+      "1 in background": "背景 1 項",
+      "{n} in background": "背景 {n} 項",
+      "possible duplicate": "可能重複",
+      "similar prompt ({pct}% shared words)": "提示相似（{pct}% 用字相同）",
+      "the same command": "相同的指令",
+      "same {target}": "相同的 {target}",
+      "(+{n} more)": "（另有 {n} 項）",
+      "same session": "同一個 session",
+      "{code} is responsible for {repo}": "{code} 負責 {repo}",
+      "started first": "最早開始",
+      "Sent to {codes}. They decide whether to stop theirs.": "已傳給 {codes}，由他們決定要不要停掉自己的。",
+      "Could not send: {why}": "無法傳送：{why}",
+      "Who keeps it": "由誰保留",
+      "Suggest who keeps it": "建議由誰保留",
+      "Suggested keeper: {code} ({why})": "建議保留：{code}（{why}）",
+      "started": "開始於",
+      "next": "下次",
+      "kept on disk": "存在磁碟上",
+      "Sample background work. Sessions run board bg check before they start a poll or a watch.": "背景工作的範例。session 開始輪詢或監看之前，會先執行 board bg check。",
+      "Background work is shown on the self-hosted board. Use board bg in a terminal.": "背景工作只在自架的看板上顯示。請在終端機執行 board bg。",
+      "Only approvers see the commands and prompts.": "只有核可者看得到指令和提示內容。",
+      "1 item": "1 項",
+      "{n} items": "{n} 項",
+      "No background work right now.": "目前沒有背景工作。",
+      "Before a session starts a poll, a watch or a loop, it runs board bg check \"what\" to see whether another session already does.": "session 開始輪詢、監看或迴圈之前，先執行 board bg check \"內容\"，看看是不是已經有別的 session 在做。",
       "Releases": "版本發布",
       "production gates waiting": "等待中的 Production 關卡",
       "What each repo released and what runs in each environment. Read-only: nothing here deploys or approves.": "每個 repo 發布了哪個版本、各環境跑的是哪一版。唯讀：這裡不會部署也不會核可任何東西。",

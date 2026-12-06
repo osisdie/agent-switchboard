@@ -126,6 +126,10 @@ jobs:
         run: python3 tests/test_releases.py -v
       - name: release probes tests (operator commands, schema, cooldown, POST /api/releases/probe)
         run: python3 tests/test_release_probe.py -v
+      - name: background work tests (hook bg list, collector groups and keeper, alerts, board bg, /api/bg)
+        run: python3 tests/test_bgwork.py -v
+      - name: background work page check (skips without python playwright)
+        run: python3 tests/test_page_bgwork.py -v
       - name: askers tests
         env:
           ASKERS_REQUIRE_CRYPTO: "1"

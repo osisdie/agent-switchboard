@@ -52,6 +52,10 @@ Usage: collect.py [--no-notify] [--baseline] [--verbose] [--apply-rc] [--scan-li
   also hold its milestone notification (off unless fleet.yaml pomodoro.notify).
 - Reminders: every run (not with --no-notify or --baseline) fires the owner's due reminders
   (lib/reminders.py, reminders.json): T - lead, T, snoozes; each once, persisted.
+- Background work (lib/bgwork.py): `bg` = {items, groups}: what each session runs in the
+  background (the hook's `bg` list, durable crons from <cwd>/.claude/scheduled_tasks.json), with
+  liveness, explainable targets and possible-duplicate groups; one info alert per new group (not
+  with --no-notify; --baseline and the first run only record). Nothing is ever stopped.
 - Release probes (lib/release_probe.py): with --apply-rc (the looping board-collect), when
   fleet.yaml releases.probes is set and its interval has passed or the page asked for a check
   (releases/probe-trigger.json), `release_probe.py run` starts in the background under its own lock.
@@ -71,6 +75,7 @@ import unicodedata
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import away  # noqa: E402
+import bgwork  # noqa: E402
 import cards  # noqa: E402
 import desk  # noqa: E402
 import fleet  # noqa: E402
@@ -836,6 +841,12 @@ def main(argv):
         except Exception as exc:  # noqa: BLE001 - never breaks the collector
             if verbose:
                 print("reminders: %s: %s" % (type(exc).__name__, exc))
+    snap["bg"] = None
+    try:  # background work per session and possible duplicates (lib/bgwork.py); never stops a task
+        snap["bg"] = bgwork.collect(cfg, home, sessions, bgwork.now_ms())
+    except Exception as exc:  # noqa: BLE001 - never breaks the collector
+        if verbose:
+            print("bg: %s: %s" % (type(exc).__name__, exc))
     snap["schedule"] = None
     try:  # the scheduling decision (lib/scheduler.py): scheduler.json, written only when it changes
         sdoc, wrote = scheduler.step(cfg, home, sessions, tasks, res_now)
@@ -862,6 +873,14 @@ def main(argv):
         print("snapshot: unchanged")
 
     first = not os.path.exists(os.path.join(home, "alerts.json"))
+    if snap.get("bg") is not None and "--no-notify" not in argv:
+        try:  # one info alert per new possible-duplicate group (lib/bgwork.py); a baseline takes none
+            for gid in bgwork.alert(home, snap["bg"], bgwork.now_ms(), seed=first or "--baseline" in argv):
+                if verbose:
+                    print("bg: possible duplicate %s alerted" % gid)
+        except Exception as exc:  # noqa: BLE001 - never breaks the collector
+            if verbose:
+                print("bg alert: %s: %s" % (type(exc).__name__, exc))
     if "--baseline" in argv or ("--no-notify" not in argv and first):
         keys = notify.baseline()
         if verbose or "--baseline" in argv:

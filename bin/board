@@ -162,6 +162,13 @@
 #                                              Releases panel; records only, never deploys
 #   board release probe [REPO] [--json]        check release state now with the operator's
 #                                              fleet.yaml releases.probes commands (lib/release_probe.py)
+#   board bg [CODE] [--dupes] [--json] [--all] background work per session (shells, Monitors,
+#                                              background agents, workflows, crons, wakeups) and
+#                                              possible duplicates across sessions (lib/bgwork.py)
+#   board bg check "TEXT"                      before starting a poll/watch/loop: who already runs it
+#   board bg suggest GROUP [--keep CODE] --by WHO
+#                                              a board message to the other members of a possible
+#                                              duplicate: consider stopping yours (never stops anything)
 #   board mirror state                         the board state as an anonymous Artifact viewer may
 #                                              see it (no private card text, no ticket text, no
 #                                              account, no one's email): the only source for the
@@ -3481,6 +3488,8 @@ case "$sub" in
     esac ;;
   ticket) guarded python3 "$REPO/lib/tickets/cli.py" "$@" ;;
   release) [ $# -gt 0 ] || { python3 "$REPO/lib/releases.py" --help; exit 2; }; guarded python3 "$REPO/lib/releases.py" "$@" ;;
+  # check TEXT is free text: only a leading -h/--help asks for help (lib/bgwork.py)
+  bg) guarded python3 "$REPO/lib/bgwork.py" "$@" ;;
   remind) [ $# -gt 0 ] || { python3 "$REPO/lib/reminders.py" --help; exit 2; }; exec python3 "$REPO/lib/reminders.py" "$@" ;;
   guard) [ $# -gt 0 ] || { python3 "$GUARD" --help; exit 2; }; exec python3 "$GUARD" "$@" ;;
   # JSON on stdin -> the same with other people's emails replaced by role labels (lib/pii.py), for

@@ -585,6 +585,7 @@ class Api:
         st.update({"mode": "api", "me": None, "writable": False, "can_message": False, "account": None})
         st.pop("done_tickets", None)   # the done-tickets list is not on /api/v1 (yet)
         st.pop("releases", None)       # nor the Releases panel
+        st.pop("bg", None)             # nor background work (lib/bgwork.py)
         # Q3: an API key is never an approver or release manager, so no ticket text (task titles,
         # sessions' task, ticket relay messages) reaches it: /state, /events, /sessions, /tasks.
         return S.ticket_text_for(st, False)

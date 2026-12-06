@@ -86,6 +86,12 @@ listeners (docs/contract.md, "Local adapter API"):
                                        (lib/releases.py; X-Board: 1, no cross-site Sec-Fetch-Site;
                                        any board reader; read-only, never deploys or approves);
                                        adds what the operator's release probes found
+  GET  /api/bg                         background work per session and possible duplicates (lib/bgwork.py;
+                                       X-Board: 1, no cross-site Sec-Fetch-Site; any board reader; the
+                                       redacted command/prompt (`detail`) and targets for approvers only)
+  POST /api/bg/suggest {group, keep?}  approvers only: `board bg suggest GROUP --keep CODE --by board:<id>`,
+                                       a board message to each other member of a possible duplicate
+                                       (never stops anything)
   POST /api/releases/probe {repo?}     ask for a release check now (lib/release_probe.py): approvers
                                        and release managers; the collector runs the operator's
                                        fleet.yaml commands; 5-minute cooldown per repo (429)
@@ -138,6 +144,7 @@ import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import availability  # noqa: E402
+import bgwork  # noqa: E402
 import asker_route  # noqa: E402
 import advice  # noqa: E402
 import committee  # noqa: E402
@@ -770,6 +777,9 @@ class StateBuilder:
                 # releases: counts and the configured environments, never a note (GET /api/releases);
                 # probes: counts and times only, never a repo, tag or error
                 "releases": dict(releases.summary(self.home, cfg), probes=release_probe.summary(self.home, cfg)),
+                # background work per session and possible duplicates (lib/bgwork.py); state_for
+                # keeps the redacted command/prompt and the targets for approvers only
+                "bg": bgwork.board_view(snap.get("bg")),
                 # online / dnd / away; state_for computes it again per viewer (the clock, the dnd record)
                 "availability": availability.view(self.home, cfg),
                 # the local asker desk (lib/desk.py): up|down|disabled; state_for adds the owner's details
@@ -1339,7 +1349,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         try:
             self.check_host()
             path = urllib.parse.urlsplit(self.path).path
-            if TICKET_GET_RE.fullmatch(path) or path in ("/api/reminders", "/api/messages", "/api/done-tickets", "/api/releases") \
+            if TICKET_GET_RE.fullmatch(path) or path in ("/api/reminders", "/api/messages", "/api/done-tickets", "/api/releases", "/api/bg") \
                     or serve_dev.fetch_checked(path):
                 self.check_fetch()   # before identity, audit or any tracker call
             ident, via = self.identity()
@@ -1374,6 +1384,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.done_tickets(ident, via)
         if path == "/api/releases":
             return self.releases_get(ident, via)
+        if path == "/api/bg":
+            return self.bg_get(ident, via)
         m = TICKET_GET_RE.fullmatch(path)
         if m:
             return self.ticket_get(m.group(1), ident, via)
@@ -1436,6 +1448,39 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 out = releases.with_state_links(release_probe.merge(out, per, out["environments"]), cfg)
             out["probes"] = dict(block, can_trigger=bool(block["enabled"]) and self.probe_caller(ident, cfg) is not None)
         return self.send_json(200, self.viewer_mask(guard.scrub_tree(out), ident, via, cfg))
+
+    def bg_get(self, ident, via):
+        """GET /api/bg: background work per session and possible duplicates (lib/bgwork.py), as
+        /api/state carries it for this viewer: the detail and the targets for approvers only."""
+        with self.server.hub.cond:
+            bg = (self.server.hub.state or {}).get("bg")
+        cfg = fleet.load_fleet()
+        out = bgwork.view_for(bg, match_id(ident, fleet.id_list(cfg, "approvers")) is not None)
+        return self.send_json(200, self.viewer_mask(guard.scrub_tree({"bg": out}), ident, via, cfg))
+
+    def bg_suggest(self, body, ident, via):
+        """POST /api/bg/suggest {group, keep?}: approvers only (checked first, refusals audited):
+        `board bg suggest GROUP [--keep CODE] --by board:<approver>` sends each other member of the
+        possible duplicate a board message. Nothing is stopped."""
+        gid, keep = body.get("group"), body.get("keep")
+        by = self.approver(ident, via, "bg-suggest", what="suggest who keeps background work",
+                           group=self._audit_str(gid))
+        if set(body) - {"group", "keep"} or not (isinstance(gid, str) and bgwork.GROUP_RE.fullmatch(gid)) \
+                or (keep is not None and not (isinstance(keep, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_./-]{0,128}", keep))):
+            self.audit(ident, via, "bg-suggest", group=self._audit_str(gid), result="refused", reason="bad_request")
+            raise Refused(400, "bad_request", "expected {group} or {group, keep}")
+        argv = ["bg", "suggest", gid] + (["--keep", keep] if keep else []) + ["--by", "board:%s" % by]
+        with self.server.write_lock:
+            rc, out, err = self.board(*argv)
+        self.hub_kick()
+        if rc == 0:
+            sent = [ln.split()[3] for ln in out.splitlines() if ln.startswith("sent ") and len(ln.split()) > 3]
+            self.audit(ident, via, "bg-suggest", group=gid, keep=keep, result="sent", to=sent)
+            return self.send_json(200, {"group": gid, "sent": sent})
+        self.audit(ident, via, "bg-suggest", group=gid, result="refused", rc=rc)
+        if rc == 1:
+            raise Refused(404, "not_found", "no such group (it may be gone)")
+        raise Refused(400, "bad_keep", "keep must be one of the group's sessions")
 
     @staticmethod
     def probe_caller(ident, cfg):
@@ -1677,6 +1722,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                       "owner": is_owner(cfg, ident) and match_id(ident, fleet.id_list(cfg, "approvers")) is not None,
                       "account": self.account_for(ident, cfg), "page_version": page_version()})
         state["sessions"] = cards_for(state.get("sessions"), match_id(ident, fleet.id_list(cfg, "approvers")) is not None)
+        state["bg"] = bgwork.view_for(state.get("bg"), match_id(ident, fleet.id_list(cfg, "approvers")) is not None)
         # online / dnd / away and whether askers are declined now (computed per viewer: the
         # compute-low check is two small file reads and depends on the clock); the dnd record for
         # owners only, never a usage number
@@ -1824,6 +1870,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if path == "/api/releases/probe":
                 body = self.read_body()
                 return self.releases_probe(body, ident, via)
+            if path == "/api/bg/suggest":
+                body = self.read_body()
+                return self.bg_suggest(body, ident, via)
             if path == "/api/reminders":
                 body = self.read_body()
                 return self.reminder_add(body, ident, via)

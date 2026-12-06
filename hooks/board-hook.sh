@@ -16,6 +16,16 @@
 # A PostToolUse / PostToolUseFailure line on events.jsonl says how a prompt ended, never with its
 # answer text: for a submitted AskUserQuestion the option numbers (or keyed hashes of free text),
 # for a failure `denied: true` when it reads as a rejection (lib/reconcile.py).
+# Background work (`bg`, at most 40 items, lib/bgwork.py): what the session runs in the background:
+# background shells, Monitors, background subagents and teammates, workflows, session crons,
+# ScheduleWakeup wakeups. Per item its kind, id, a label (the tool's description, or the start of a
+# cron prompt; <=120 chars, a cron's <=60), a detail (the command, a cron or wakeup prompt, a
+# subagent's type; <=200 chars) with detail_sha256 of the whole redacted text, schedule and times,
+# and status. Taken from the PostToolUse results of Bash run_in_background, Monitor, Agent (async or
+# teammate), CronCreate and ScheduleWakeup; TaskStop, CronDelete, a wakeup stop and SubagentStop end
+# items; a Stop / SubagentStop whose input lists background_tasks / session_crons replaces that set
+# (an older Claude Code without them: the paired set is kept, bg_source "pairing"); SessionEnd
+# clears it. Every stored string is redacted, control characters removed, clipped.
 #
 # Env: BOARD_HOME (default ~/.agent-switchboard)
 set -u
@@ -153,6 +163,168 @@ def qinfo:
           clipped: (any($out[]; .lc or .question_clipped or .header_clipped) or ($qs | length) > 6) } end;
 JQ
 
+# Background work: the items this event adds or confirms, each with the sha256 of its whole
+# redacted detail. One extra jq (and one sha256sum per item not hashed before) only for the events
+# that carry background work, never for an ordinary tool call.
+IFS= read -r -d '' BGDEFS <<'JQ' || true
+def bgs: (. // "") | tostring | gsub("[\u0000-\u001f\u007f-\u009f]+"; " ") | redact | gsub("^\\s+|\\s+$"; "");
+def bgid: (. // "") | tostring | gsub("[\u0000-\u0020\u007f-\u009f\"\\\\]+"; "") | .[0:80];
+def bgnum: if type == "number" then floor elif type == "string" and test("^[0-9]{1,15}$") then tonumber else null end;
+def bgtime: if type == "number" then (if . < 100000000000 then . * 1000 else . end | floor)
+            elif type == "string" and test("^[0-9]{10,15}$") then (tonumber | bgtime)
+            elif type == "string" then (try (sub("\\.[0-9]+"; "") | fromdateiso8601 * 1000) catch null)
+            else null end;
+def bgo: if type == "object" then . else {} end;
+# The items an event names, before clipping: kind, id, label, detail and the times it carries.
+def bgraw:
+  (.hook_event_name // "") as $ev | (.tool_name // "") as $tn
+  | (.tool_input | bgo) as $ti | (.tool_response | bgo) as $tr
+  | if $ev == "PostToolUse" then
+      ( if $tn == "Bash" and ($tr.backgroundTaskId // "") != "" then
+          [{kind: "shell", id: ($tr.backgroundTaskId | bgid), label: ($ti.description // $ti.command), detail: $ti.command}]
+        elif $tn == "Monitor" and ($tr.taskId // "") != "" then
+          [{kind: "monitor", id: ($tr.taskId | bgid), label: ($ti.description // $ti.command // $ti.ws),
+            detail: ($ti.command // $ti.ws), timeout_ms: (($tr.timeoutMs // $ti.timeout_ms) | bgnum),
+            persistent: (($tr.persistent // $ti.persistent) == true)}]
+        elif $tn == "Agent" and ($tr.status == "async_launched" or $tr.status == "teammate_spawned") then
+          [{kind: (if $tr.status == "teammate_spawned" then "teammate" else "agent" end),
+            id: (($tr.agentId // $tr.agent_id // $ti.name // "") | bgid),
+            label: ($ti.description // $tr.description // $ti.name), detail: ($ti.subagent_type // "")}]
+        elif $tn == "CronCreate" and ($tr.id // "") != "" then
+          (($tr.durable // $ti.durable) == true) as $dur
+          | [{kind: (if $dur then "durable_cron" else "cron" end), id: ($tr.id | bgid), label: $ti.prompt,
+              detail: $ti.prompt, schedule: ($ti.cron // $tr.humanSchedule), recurring: (($tr.recurring // $ti.recurring) != false),
+              durable: $dur, next_at: ($tr.nextFireAt | bgtime), max_age_ms: ($tr.maxAgeMs | bgnum)}]
+        elif $tn == "ScheduleWakeup" and $ti.stop != true and $tr.stopped != true then
+          ($tr.scheduledFor | bgtime) as $at
+          | [{kind: "wakeup", id: ("w-" + (($at // "") | tostring)), label: ($ti.reason // $ti.prompt),
+              detail: $ti.prompt, next_at: $at, recurring: true}]
+        else [] end )
+    elif $ev == "Stop" or $ev == "SubagentStop" then
+      ( if (.background_tasks | type) == "array" then
+          [ .background_tasks[0:60][] | select(type == "object") | (.type // "") as $ty
+            | select($ty == "shell" or $ty == "monitor" or $ty == "subagent" or $ty == "workflow")
+            | (.id | bgid) as $id | select($id != "")
+            | {kind: (if $ty == "subagent" then (if ($id | contains("@")) then "teammate" else "agent" end) else $ty end),
+               id: $id, label: (.description // .name // .command),
+               detail: (if $ty == "subagent" then (.agent_type // "") elif $ty == "workflow" then (.name // "")
+                        else (.command // "") end)} ]
+        else [] end )
+      + ( if (.session_crons | type) == "array" then
+            [ .session_crons[0:60][] | select(type == "object") | (.id | bgid) as $id | select($id != "")
+              | {kind: "cron", id: $id, label: .prompt, detail: .prompt, schedule: .schedule,
+                 recurring: (.recurring != false)} ]
+          else [] end )
+    else [] end;
+# One stored item: redacted, clipped, with the sha256 of the whole detail when this event hashed it.
+def bgitem($sha):
+  (.label | bgs) as $l | (.detail | bgs) as $d
+  | { kind, id, label: $l[0:(if .kind == "cron" or .kind == "durable_cron" then 60 else 120 end)],
+      detail: $d[0:200], detail_len: ($d | length), detail_sha256: ($sha[.id] // null),
+      schedule: (if .schedule == null then null else (.schedule | bgs | .[0:60]) end),
+      recurring, durable, next_at, timeout_ms, persistent, max_age_ms }
+  | with_entries(select(.value != null));
+def bglive: if (.kind | test("cron|wakeup")) then "scheduled" else "running" end;
+def bgend($now): if .status == "ended" then . else . + {status: "ended", ended_at: $now} end;
+def bgfresh($now; $src): . + {started_at: $now, last_seen: $now, source: $src, status: bglive};
+def bgmerge($x; $n; $now; $src):
+  ($x + ($n | with_entries(select(.value != null and .value != "")))
+   + {kind: (if $x.kind == "durable_cron" then "durable_cron" else $n.kind end),
+      started_at: ($x.started_at // $now), last_seen: $now,
+      source: (if $src == "stop" or $x.source == "stop" then "stop" else "tool" end)})
+  | . + {status: bglive} | del(.ended_at, .unlisted_since);
+def bgupsert($new; $now):
+  reduce $new[] as $n (.;
+    if any(.[]; .id == $n.id) then map(if .id == $n.id then bgmerge(.; $n; $now; "tool") else . end)
+    else . + [$n | bgfresh($now; "tool")] end);
+# A Stop's list is the truth for the kinds it covers: listed items are confirmed; an item it no
+# longer lists ended, unless only a tool result ever saw it (the collector ends those after 6 h).
+def bgreplace($listed; $kinds; $now):
+  . as $old
+  | ($listed | map({(.id): .}) | add // {}) as $L
+  | [ $old[] | . as $x
+      | if $L[$x.id] != null then bgmerge($x; $L[$x.id]; $now; "stop")
+        elif ($kinds | index($x.kind)) == null or $x.status == "ended" then $x
+        elif $x.source == "tool" then $x + {unlisted_since: ($x.unlisted_since // $now)}
+        else $x | bgend($now) end ]
+  + [ $listed[] | select(. as $n | any($old[]; .id == $n.id) | not) | bgfresh($now; "stop") ];
+def bgprune($now):
+  [ .[] | select(.status != "ended" or ((.ended_at // 0) > $now - 600000)) ]
+  | (map(select(.status != "ended")) | sort_by(-(.started_at // 0)))
+    + (map(select(.status == "ended")) | sort_by(-(.ended_at // 0)))
+  | .[0:40];
+# {bg, bg_source, bg_stop_at} to merge into the state, or {} when this event changes nothing.
+def bgupdate($o; $now; $shas):
+  . as $in
+  | (($o.bg // []) | if type == "array" then map(select(type == "object" and (.id | type) == "string")) else [] end) as $old
+  | ($in.hook_event_name // "") as $ev | ($in.tool_name // "") as $tn
+  | ($in.tool_input | bgo) as $ti | ($in.tool_response | bgo) as $tr
+  | ([ $shas | split("\n")[] | split("\t") | select(length == 2) | {(.[0]): .[1]} ] | add // {}) as $sha
+  | ([ $in | bgraw[] | bgitem($sha) ]) as $raw
+  | if $ev == "SessionEnd" then {bg: []}
+    elif $ev == "PostToolUse" then
+      ( if $tn == "TaskStop" then
+          (($tr.task_id // $ti.task_id // "") | tostring) as $t
+          | if $t == "" then {} else
+              {bg: ([ $old[] | if .id == $t or (.id | startswith($t + "@")) or (.kind == "teammate" and .label == $t)
+                               then bgend($now) else . end ] | bgprune($now))} end
+        elif $tn == "CronDelete" then
+          (($ti.id // $tr.id // "") | tostring) as $t
+          | if $t == "" then {} else {bg: ([ $old[] | if .id == $t then bgend($now) else . end ] | bgprune($now))} end
+        elif $tn == "ScheduleWakeup" then
+          {bg: ([ $old[] | if .kind == "wakeup" then bgend($now) else . end ] | bgupsert($raw; $now) | bgprune($now))}
+        elif ($raw | length) > 0 then {bg: ($old | bgupsert($raw; $now) | bgprune($now))}
+        else {} end )
+    elif $ev == "Stop" or $ev == "SubagentStop" then
+      ((($in.background_tasks | type) == "array")) as $hb
+      | ((($in.session_crons | type) == "array")) as $hc
+      | ( $old
+          | if $hb then bgreplace([ $raw[] | select(.kind | test("cron|wakeup") | not) ];
+                                  ["shell", "monitor", "agent", "teammate", "workflow"]; $now) else . end
+          | if $hc then bgreplace([ $raw[] | select(.kind == "cron") ]; ["cron"]; $now) else . end
+          # a subagent is still listed as running at its own SubagentStop
+          | if $ev == "SubagentStop" and (($in.agent_id // "") | tostring) != "" then
+              (($in.agent_id | tostring)) as $a | map(if .id == $a then bgend($now) else . end)
+            else . end
+          | bgprune($now) ) as $bg
+      | {bg: $bg}
+        + (if $hb then {bg_source: "stop", bg_stop_at: $now} elif $ev == "Stop" then {bg_source: "pairing"} else {} end)
+    else {} end;
+JQ
+tool_re='"tool_name"[[:space:]]*:[[:space:]]*"([A-Za-z]+)"'
+bg_tool=""
+[[ $input =~ $tool_re ]] && bg_tool="${BASH_REMATCH[1]}"
+bg_shas=""
+bg_hash() {
+  local old="/dev/null" k txt h
+  [ -s "$state_file" ] && old="$state_file"
+  while IFS=$'\t' read -r k txt; do
+    [ -n "$k" ] || continue
+    h="$(printf '%s' "$txt" | sha256sum 2>/dev/null)"
+    bg_shas+="$k"$'\t'"${h%% *}"$'\n'
+  done < <(printf '%s' "$input" | jq -r --slurpfile old "$old" "$REDACT$BGDEFS"'
+    (($old[0].bg // []) | if type == "array" then . else [] end) as $prev
+    | bgraw[] | (.detail | bgs) as $d | select($d != "")
+    | select(.id as $i | any($prev[]; .id == $i and (.detail_sha256 // "") != "" and .detail == $d[0:200]) | not)
+    | .id + "\t" + $d' 2>/dev/null)
+}
+bg_re='"(background_tasks|session_crons)"[[:space:]]*:[[:space:]]*\[[[:space:]]*\{'
+# Only the events that can change background work compile its jq; every other event gets a stub.
+# shellcheck disable=SC2016  # a jq program, not shell
+BGPROG='def bgupdate($o; $now; $shas): {};'
+case "$event" in
+  PostToolUse) case "$bg_tool" in Bash|Monitor|Agent|CronCreate|CronDelete|ScheduleWakeup|TaskStop) BGPROG="$BGDEFS" ;; esac ;;
+  Stop|SubagentStop|SessionEnd) BGPROG="$BGDEFS" ;;
+esac
+case "$event" in
+  PostToolUse)
+    case "$bg_tool" in
+      Bash) [[ $input == *'"backgroundTaskId"'* ]] && bg_hash ;;
+      Monitor|CronCreate|ScheduleWakeup) bg_hash ;;
+    esac ;;
+  Stop|SubagentStop) [[ $input =~ $bg_re ]] && bg_hash ;;
+esac
+
 # A submitted AskUserQuestion picker: how it was answered, without the answer text (lib/reconcile.py
 # hook-outcome: per question the option number its label matched, or an HMAC of free text under
 # this install's key; none for text that looks like a secret, an email or a phone number). Only for
@@ -178,7 +350,8 @@ update() {
     --arg dec_id "$dec_id" \
     --arg sid "$sid" \
     --arg limre "$LIMIT_RE" \
-    --arg sha "$full_sha" "$FULLIN$REDACT"'
+    --arg bgshas "$bg_shas" \
+    --arg sha "$full_sha" "$FULLIN$REDACT$BGPROG"'
     def clean: with_entries(select(.value != null and .value != ""));
     def info($full; $sha):
       ($full | redact) as $r
@@ -188,6 +361,7 @@ update() {
     select((.session_id // "") == $sid)
     | . as $in
     | ($old[0] // {}) as $o
+    | ($in | bgupdate($o; $now; $bgshas)) as $bgu
     | ($in.hook_event_name // "") as $ev
     | ($in.notification_type // "") as $nt
     | ($in.tool_use_id // "") as $tu
@@ -272,7 +446,7 @@ update() {
           cwd: ($in.cwd // $o.cwd // null),
           tmux_pane: (if $pane != "" then $pane else ($o.tmux_pane // null) end),
           state: $t.state,
-          last_event: $ev,
+          last_event: (if $ev == "SubagentStop" then ($o.last_event // $ev) else $ev end),
           notification_type: (if $ev == "Notification" then $nt else ($o.notification_type // null) end),
           pending: $pending,
           recent_pre: $recent2,
@@ -281,6 +455,10 @@ update() {
           last_prompt_at: (if $ev == "UserPromptSubmit" then $now else ($o.last_prompt_at // null) end),
           last_stop_at: (if $ev == "Stop" or $ev == "StopFailure" then $now else ($o.last_stop_at // null) end),
           recent_done: $done,
+          # background work (lib/bgwork.py): kept from the last event that changed it
+          bg: (if $bgu | has("bg") then $bgu.bg else ($o.bg // []) end),
+          bg_source: ($bgu.bg_source // $o.bg_source // null),
+          bg_stop_at: ($bgu.bg_stop_at // $o.bg_stop_at // null),
           updated_at: $now } ),
       # How a tool use ended, for the collector to settle its decision (lib/reconcile.py): the
       # outcome of a picker (option numbers / free-text hashes), and on a failure only whether it reads as the

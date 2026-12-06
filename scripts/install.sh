@@ -30,7 +30,7 @@ HOOK="$REPO/hooks/board-hook.sh"
 BELL="$REPO/hooks/tab-bell.sh"
 BELL_MATCHERS='["permission_prompt","elicitation_dialog","elicitation_url_dialog","agent_needs_input"]'
 BELL_RE='(^|/)hooks/tab-bell\.sh($|\s)'   # this repo's hook only, not a user's my-tab-bell.sh
-EVENTS='["UserPromptSubmit","PreToolUse","PostToolUse","PostToolUseFailure","PermissionRequest","Notification","Stop","StopFailure","SessionStart","SessionEnd"]'
+EVENTS='["UserPromptSubmit","PreToolUse","PostToolUse","PostToolUseFailure","PermissionRequest","Notification","Stop","StopFailure","SubagentStop","SessionStart","SessionEnd"]'
 
 dry=0; uninstall=0; tab_bell=0
 while [ $# -gt 0 ]; do

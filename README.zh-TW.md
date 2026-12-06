@@ -156,8 +156,8 @@ scripts/setup-dev.sh           # only if you'll commit to this repo: pre-commit 
 
 `install.sh` 會先把 `~/.claude/settings.json` 備份成 `settings.json.bak-<date>`，接著：
 
-- 為 **10 個事件**（`UserPromptSubmit`、`PreToolUse`、`PostToolUse`、`PostToolUseFailure`、
-  `PermissionRequest`、`Notification`、`Stop`、`StopFailure`、`SessionStart`、`SessionEnd`）加上
+- 為 **11 個事件**（`UserPromptSubmit`、`PreToolUse`、`PostToolUse`、`PostToolUseFailure`、
+  `PermissionRequest`、`Notification`、`Stop`、`StopFailure`、`SubagentStop`、`SessionStart`、`SessionEnd`）加上
   `hooks/board-hook.sh`，原有的 hook 全部保留；
 - 用用量計的 tap 包住你的 `statusLine` 指令（見[用量計](#usage-meter-see-the-limit-coming)），
   原本的 `statusLine` 存到 `$BOARD_HOME/statusline.prev.json`；
@@ -658,6 +658,38 @@ Claude Code 本身也能響終端機鈴聲（`/config` 的通知管道 `terminal
 - 備註的處理和已完成的工單一樣（一行、經過機密防護、最多 200 字）；連結必須是 https，不能帶帳號或密碼；
   `--from` 必須是這個看板的 session。24 小時內同樣的回報會被忽略。紀錄保留 180 天（最多 2000 筆），
   每一列最新的紀錄一定會保留。
+
+### 背景工作（Background work）
+
+Session 會開一些在回合之間繼續跑的背景工作：背景 shell、Monitor、背景 agent 與 teammate、
+workflow、session 排程、`/loop` 喚醒和常駐排程。兩個 session 常常盯著同一條 MR、輪詢同一條
+pipeline。看板把每個 session 在跑的東西集中列出，並標出**可能重複**的工作，讓 session 之間
+自己協調由誰保留。看板絕不會去停掉別的 session 的工作。
+
+- **資料來源。** hook 為每個 session 保留一份短清單（最多 40 項）：`Bash` 的
+  `run_in_background`、`Monitor`、背景 `Agent`、`CronCreate`、`ScheduleWakeup` 的結果，以及
+  Claude Code 傳給 `Stop`、`SubagentStop` hook 的 `background_tasks` / `session_crons` 清單。
+  `TaskStop`、`CronDelete`、停止喚醒和 `SessionEnd` 會把項目標成結束。常駐排程讀每個 session
+  目錄下的 `<project>/.claude/scheduled_tasks.json`。較舊、Stop 沒有這些欄位的 Claude Code，
+  也能只靠工具結果運作。存下來的指令或提示一律先遮蔽機密、移除控制字元並截短。
+- **可能重複。** 從每一項的標籤和指令找出目標：MR 或 PR 編號（含 repo）、pipeline、URL
+  （主機加路徑）、`tail -f` 的檔案、`rollout status`，都沒有時用去掉 sleep 間隔和引號內容後的
+  指令指紋。共用同一個目標的項目會歸成一組，同一個 session 裡的也算；提示用字大多相同的週期
+  排程也會歸成一組。每組都會說明原因，並建議由誰保留：負責該目標 repo 的 session（`fleet.yaml`
+  的 `cwd`，或它正在做的 repo），找不到就選最早開始的。每出現一組新的可能重複就發一則 `info`
+  通知，這組還在時不會再發。
+- **看板上。** 「背景工作」區塊先列出可能重複的組，再列出每個 session 的項目（種類、標籤、排程、
+  狀態）；session 卡片會顯示背景有幾項。項目背後的指令或提示只有核可者看得到。核可者可以按
+  **建議由誰保留**：其他成員各收到一則一般的看板訊息（「……可以考慮停掉你的……；由你決定」），
+  看板不會替他們停掉任何東西。
+- **終端機。** `board bg [CODE] [--dupes] [--json] [--all]` 列出清單。session 開始輪詢、監看
+  或迴圈之前，先執行 `board bg check "<內容>"`；已經有人在跑，就改去問對方（worker protocol 有寫）。
+  `board bg suggest GROUP [--keep CODE] --by <你>` 送出和按鈕相同的訊息。
+- **存活判斷。** 程序已經結束的 session，它的項目標成結束（常駐排程保留）。超過逾時的
+  Monitor、超過預定時間 10 分鐘的喚醒或單次排程、超過最長期限的 session 排程都會結束；24 小時
+  沒有確認的標成過期。結束的項目會再顯示 10 分鐘。
+
+這份清單不在 `/api/v1` 上，Artifact 的鏡像也絕不會帶指令或提示。
 
 ### Session 動作：Remote Control 與壓縮
 
