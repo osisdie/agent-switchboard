@@ -4,8 +4,10 @@ the session: the "maybe answered in the session" hint, the approver-only "Mark a
 action with its confirm step (POST /api/decisions/<id>/resolve through a real board-serve), no
 action on a gate or for a non-approver, the history chip, zh-TW, and phone width. A hinted ask is
 de-emphasised and listed last. An ask whose asking session is not running (offline, or not in the
-snapshot at all) says so, next to the hint when it has one; never on a gate. Pane prompts the collector settled from the session's own report
-(lib/reconcile.py): "delivered (finished in the session)" and "the board's was not used" in the
+snapshot at all; through an alias too) says so, next to the hint when it has one; never on a gate,
+an owner's call, a desk forward or an API take request, never for a running process listed as
+CODE/name, and not while the session list is empty. Pane prompts the collector settled from the
+session's own report (lib/reconcile.py): "delivered (finished in the session)" and "the board's was not used" in the
 history, and no "not delivered" note on the session card.
 
 Needs python playwright and a Chromium it can launch; without them it prints "skipped" and
@@ -109,11 +111,22 @@ def main():
         dec("d-9-gone", **{"from": "GHOST"}, question="Drop the old fixture?")
         dec("d-10-gate", **{"from": "QA"}, gate="owner", stage="plan", task_id="t-2", question="QA plan ok?",
             options=["approve", "request changes"])
+        dec("d-11-alias", **{"from": "infra"}, question="Rotate the staging keys?")
+        dec("d-12-runalias", **{"from": "pipeline"}, question="Split the build stage?")
+        dec("d-13-loser", **{"from": "helper"}, question="Retry the flaky step?")
+        # not from a session code: never the note (the snapshot lists none of these)
+        dec("d-14-take", kind="ticket_take_request", **{"from": "api"}, question="Start ticket T-1 in QA?",
+            options=["approve", "decline"])
+        dec("d-15-call", kind="owner_call", **{"from": "someone"}, question="Owner's call: someone's request (message m-1)",
+            options=["accept", "decline"])
+        dec("d-16-fwd", kind="desk_forward", **{"from": "desk"}, question="Forward to a session?", options=["decline"])
         dec("d-6-perm", kind="permission", question="Allow Bash?", tool_name="Bash", tool_use_id="tu_x6", status="relayed",
             answer="allow", answered_at=now - 300000, relayed_at=now - 300000, delivered_via="session", reconciled_from="screen")
         with open(os.path.join(home, "snapshot.json"), "w", encoding="utf-8") as fh:
             json.dump({"generated_at": now, "decisions": [], "tasks": [], "sessions": [
-                {"code": "CP", "aliases": ["CP"], "state": "done", "status": "idle", "updated_at": now},
+                {"code": "CP", "aliases": ["CP", "pipeline"], "state": "done", "status": "idle", "updated_at": now},
+                {"code": "CP/helper", "aliases": ["CP/helper"], "state": "working", "status": "busy", "updated_at": now},
+                {"code": "OPS", "aliases": ["OPS", "infra"], "state": "offline", "status": None, "updated_at": 0},
                 {"code": "QA", "aliases": ["QA"], "state": "offline", "status": None, "updated_at": 0}]}, fh)
         env = dict(os.environ, BOARD_HOME=home, BOARD_CONFIG_DIR=cfg, CLAUDE_SESSIONS_DIR=sess)
         env.pop("TMUX", None)
@@ -156,7 +169,7 @@ def main():
             check("no 'not running' note when the asker runs", c3["off"] is None and c["off"] is None, [c3, c])
             o = pg.evaluate(CARD_JS, "d-8-off")
             check("an offline asker: the note says an answer waits for it",
-                  o and o["off"] == "QA is not running: an answer here is kept and reaches it only when that session runs again.", o)
+                  o and o["off"] == "QA is not running: an answer here is kept, and the operator relays it after that session is running again.", o)
             check("  after the hint, and the session action stays",
                   o and o["maybe"] and o["notes"].index("note maybe") < o["notes"].index("note asker-off") and o["resolve"], o)
             check("  the answer buttons stay", o and "Rename the nightly job?" in o["text"]
@@ -165,6 +178,14 @@ def main():
             check("an asker the snapshot does not list at all is not running either",
                   g9 and g9["off"] and g9["off"].startswith("GHOST is not running"), g9)
             check("never on a gate", pg.evaluate(CARD_JS, "d-10-gate")["off"] is None)
+            a11 = pg.evaluate(CARD_JS, "d-11-alias")
+            check("an offline asker matched through an alias", a11 and a11["off"] and a11["off"].startswith("infra is not running"), a11)
+            check("a running asker matched through an alias: no note", pg.evaluate(CARD_JS, "d-12-runalias")["off"] is None)
+            check("a running process listed as CODE/name, asking by its name: no note",
+                  pg.evaluate(CARD_JS, "d-13-loser")["off"] is None)
+            for did in ("d-14-take", "d-15-call", "d-16-fwd"):
+                x = pg.evaluate(CARD_JS, did)
+                check("not a board ask (%s): shown, never the note" % did, x is not None and x["off"] is None, x)
             order = pg.evaluate("() => [...document.querySelectorAll('#dec-list > article')].map((a) => [a.id, a.classList.contains('maybe')])")
             hinted = sorted(i for i, m in order if m)
             check("the hinted asks are listed last, de-emphasised; the others are not",
@@ -217,7 +238,7 @@ def main():
             c = pg.evaluate(CARD_JS, "d-3-plain")
             check("the action in zh-TW", c and c["resolve"] and "標記為已在 session 中回答" in c["text"], c)
             o = pg.evaluate(CARD_JS, "d-8-off")
-            check("the 'not running' note in zh-TW", o and o["off"] == "QA 目前沒有在執行：在這裡回答會先保留，等這個 session 再次執行時才會送達。", o)
+            check("the 'not running' note in zh-TW", o and o["off"] == "QA 目前沒有在執行：在這裡回答會先保留，等這個 session 再次執行之後，由 operator 轉發。", o)
             pg.evaluate("() => { const d = document.getElementById('dec-history'); d.hidden = false; d.open = true; }")
             zh = pg.evaluate("() => document.getElementById('dec-history-list').textContent")
             check("history wording in zh-TW", "已送達（在 session 中完成）" in zh and "看板的回答沒有用上" in zh
@@ -233,6 +254,14 @@ def main():
               headers: { 'Content-Type': 'application/json', 'X-Board': '1' }, body: JSON.stringify({ confirm: 'resolve' }) });
               return [r.status, (await r.json()).error]; }""")
             check("and the route refuses them (403 not_approver)", st == [403, "not_approver"], st)
+            pg.close()
+
+            print("no sessions listed:")
+            with open(os.path.join(home, "snapshot.json"), "w", encoding="utf-8") as fh:
+                json.dump({"generated_at": now, "sessions": [], "decisions": [], "tasks": []}, fh)
+            pg = new_page(1280)
+            e = [pg.evaluate(CARD_JS, did) for did in ("d-8-off", "d-9-gone")]
+            check("an empty session list says nothing about the asker", all(x is not None and x["off"] is None for x in e), e)
             pg.close()
             check("no page errors", not errors, errors)
             browser.close()

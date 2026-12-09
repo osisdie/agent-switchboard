@@ -2350,12 +2350,17 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   // A board ask its session may already have answered in the pane (the collector's hint) goes last:
   // it stays open (never closed automatically), de-emphasised, with "Mark answered in session".
   const maybeAnswered = (d) => d.hint === 'maybe_answered_in_session' && d.kind !== 'permission' && d.source !== 'pane' && !d.task_id && !isGateDecision(d);
-  // A board ask whose asking session is not running: an answer given here stays `answered` and the
-  // operator relays it only when that session runs again. A code the snapshot does not list at all
-  // (not in fleet.yaml, nothing running under it) is not running either, once sessions have loaded.
+  // A board ask (`board ask --from CODE`: kind "question") whose asking session is not running: an
+  // answer given here stays `answered` and the operator relays it after that session runs again. A
+  // code the snapshot does not list at all (not in fleet.yaml, nothing running under it) is not
+  // running either, once sessions have loaded. A process that lost its code to another one shows as
+  // "CODE/name": an ask from that name matches it. Other kinds (owner's calls, the desk's forwards,
+  // API take requests) are never from a session code.
   function askerOffline(d) {
-    if (!(S.mode === 'demo' || (S.mode === 'live' && S.got.sessions)) || !S.sessions.length || !str(d.from)) return false;
-    const s = findSession(d.from);
+    if (d.kind !== 'question' || !str(d.from) || !S.sessions.length
+      || !(S.mode === 'demo' || (S.mode === 'live' && S.got.sessions))) return false;
+    const n = lc(d.from);
+    const s = findSession(d.from) || S.sessions.find((x) => { const c = lc(x.code), i = c.indexOf('/'); return i > 0 && c.slice(i + 1) === n; });
     return s ? s.state === 'offline' : true;
   }
   const pendingDecisions = () => S.decisions.filter(isOpen)
@@ -2960,7 +2965,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       card.append(h('p', { class: 'note maybe', text: tr('Maybe answered in the session: {who} took a new prompt and finished a turn after asking ({ago}).', { who: str(d.from) || tr('the session'), ago: rel(ts(d.hint_at)) }) }));
     }
     if (plainAsk && askerOffline(d)) {
-      card.append(h('p', { class: 'note asker-off', text: tr('{who} is not running: an answer here is kept and reaches it only when that session runs again.', { who: str(d.from) }) }));
+      card.append(h('p', { class: 'note asker-off', text: tr('{who} is not running: an answer here is kept, and the operator relays it after that session is running again.', { who: str(d.from) }) }));
     }
     const mine = S.myAnswers.get(d.id);
     if (mine && !isLocal() && !S.demo) {
@@ -8905,7 +8910,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       "Recent decisions ({n}) · answered, relayed or expired": "最近的決策（{n}）· 已回答、已轉達或已過期",
       "Recent decisions": "最近的決策",
       "Maybe answered in the session: {who} took a new prompt and finished a turn after asking ({ago}).": "可能已在 session 中回答：{who} 在提問之後收到新的指示並完成了一輪（{ago}）。",
-      "{who} is not running: an answer here is kept and reaches it only when that session runs again.": "{who} 目前沒有在執行：在這裡回答會先保留，等這個 session 再次執行時才會送達。",
+      "{who} is not running: an answer here is kept, and the operator relays it after that session is running again.": "{who} 目前沒有在執行：在這裡回答會先保留，等這個 session 再次執行之後，由 operator 轉發。",
       "Close this question as answered in the session? Nothing is sent to {who}.": "要把這個問題標記為已在 session 中回答並關閉嗎？不會傳送任何內容給 {who}。",
       "Yes, close it": "是，關閉",
       "Mark answered in session": "標記為已在 session 中回答",
