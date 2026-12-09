@@ -437,7 +437,8 @@ Claude Code 本身也能響終端機鈴聲（`/config` 的通知管道 `terminal
   裡回答的，worker 會用 `board resolve <id> --from API --in-pane` 關閉卡片（狀態 `answered_in_pane`）。
   如果它忘了，當那個 session 在提問之後收到新的指示並完成一輪，卡片會顯示「可能已在 session 中回答」，
   核可者可以按 **標記為已在 session 中回答** 關閉（會先要求確認，不會傳送任何內容給 session）。這種
-  卡片會淡化顯示並排到清單最後。卡片絕不會被自動關閉。
+  卡片會淡化顯示並排到清單最後。卡片絕不會被自動關閉。提問的 session 沒有在執行時（離線，或沒有任何
+  session 以這個代號執行），卡片會註明：在看板上的回答會先保留，等那個 session 再次執行時才會轉發。
 - **由 session 結案的提示**。權限提示或 pane 問題結束時，session 自己會回報（`PostToolUse`／
   `PostToolUseFailure`），看板就照這個回報更新：session 收到的正好是看板的回答時，決策顯示**已送達**
   （按鍵停在 Submit、後來有人在 pane 裡送出表單也一樣，顯示「已送達（在 session 中完成）」），否則顯示

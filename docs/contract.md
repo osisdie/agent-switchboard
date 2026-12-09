@@ -304,6 +304,12 @@ is closed with `board resolve <id> --in-pane --from <CODE>|--by <approver> [--no
   a hinted ask last, de-emphasised, with **Mark answered in session** for approvers. Like every
   collector write to a decision, it re-reads the file right before writing and skips it when the
   status moved meanwhile (an answer or a resolve wins).
+- **Asker not running.** The page notes on an open plain ask when its asking session is not
+  running: the `from` code (or an alias) matches a session with `state: "offline"`, or matches no
+  session in the snapshot at all (judged only once sessions have loaded and the list is not empty).
+  Nothing is stored for it. An answer given there is kept: the decision stays `answered`, and the
+  operator relays it only when that session is in `ListAgents` again (prompts/board-operator.md).
+  It is only a note: the answer buttons and **Mark answered in session** stay as they are.
 - board-serve: `POST /api/decisions/<id>/resolve` `{"confirm": "resolve", "note"?}`, approvers only
   (403 `not_approver`, audited), runs `board resolve <id> --in-pane --by <approver>` (the note by a
   0600 file) → 200 `{status: "answered_in_pane"}`; exit 2 → 409 `not_a_board_ask`; exit 6 → 400

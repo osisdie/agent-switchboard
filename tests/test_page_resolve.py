@@ -3,7 +3,8 @@
 the session: the "maybe answered in the session" hint, the approver-only "Mark answered in session"
 action with its confirm step (POST /api/decisions/<id>/resolve through a real board-serve), no
 action on a gate or for a non-approver, the history chip, zh-TW, and phone width. A hinted ask is
-de-emphasised and listed last. Pane prompts the collector settled from the session's own report
+de-emphasised and listed last. An ask whose asking session is not running (offline, or not in the
+snapshot at all) says so, next to the hint when it has one; never on a gate. Pane prompts the collector settled from the session's own report
 (lib/reconcile.py): "delivered (finished in the session)" and "the board's was not used" in the
 history, and no "not delivered" note on the session card.
 
@@ -60,6 +61,8 @@ CARD_JS = """(id) => {
   if (!c) return null;
   const btn = [...c.querySelectorAll('button')].find((b) => b.textContent === 'Mark answered in session' || b.textContent === '標記為已在 session 中回答');
   return { text: c.textContent, maybe: (c.querySelector('.note.maybe') || {}).textContent || null, resolve: !!btn,
+           off: (c.querySelector('.note.asker-off') || {}).textContent || null,
+           notes: [...c.querySelectorAll('p.note')].map((n) => n.className),
            confirm: (c.querySelector('.confirm-row .q') || {}).textContent || null, free: !!c.querySelector('.free input') };
 }"""
 
@@ -101,10 +104,17 @@ def main():
         dec("d-7-unk", kind="permission", question="Allow Make?", tool_name="Bash", tool_use_id="tu_x7",
             status="answered_in_pane", answer="allow", answered_at=now - 350000, resolved_via="pane", resolved_by="CP",
             reconcile_result="unknown", reconciled_from="screen")
+        # the asking session is not running: offline in the fleet (and hinted), or not listed at all
+        dec("d-8-off", **{"from": "QA"}, question="Rename the nightly job?", hint="maybe_answered_in_session", hint_at=now - 90000)
+        dec("d-9-gone", **{"from": "GHOST"}, question="Drop the old fixture?")
+        dec("d-10-gate", **{"from": "QA"}, gate="owner", stage="plan", task_id="t-2", question="QA plan ok?",
+            options=["approve", "request changes"])
         dec("d-6-perm", kind="permission", question="Allow Bash?", tool_name="Bash", tool_use_id="tu_x6", status="relayed",
             answer="allow", answered_at=now - 300000, relayed_at=now - 300000, delivered_via="session", reconciled_from="screen")
         with open(os.path.join(home, "snapshot.json"), "w", encoding="utf-8") as fh:
-            json.dump({"generated_at": now, "sessions": [], "decisions": [], "tasks": []}, fh)
+            json.dump({"generated_at": now, "decisions": [], "tasks": [], "sessions": [
+                {"code": "CP", "aliases": ["CP"], "state": "done", "status": "idle", "updated_at": now},
+                {"code": "QA", "aliases": ["QA"], "state": "offline", "status": None, "updated_at": 0}]}, fh)
         env = dict(os.environ, BOARD_HOME=home, BOARD_CONFIG_DIR=cfg, CLAUDE_SESSIONS_DIR=sess)
         env.pop("TMUX", None)
         srv = subprocess.Popen([os.path.join(REPO, "bin", "board-serve"), "--quiet"], env=env,
@@ -141,10 +151,24 @@ def main():
             c = pg.evaluate(CARD_JS, "d-1-ask")
             check("the hint shows on the board ask", c and c["maybe"] and c["maybe"].startswith("Maybe answered in the session: CP took a new prompt"), c)
             check("an approver gets 'Mark answered in session'", c and c["resolve"], c)
-            check("no hint on an ask without one", pg.evaluate(CARD_JS, "d-3-plain")["maybe"] is None)
+            c3 = pg.evaluate(CARD_JS, "d-3-plain")
+            check("no hint on an ask without one", c3["maybe"] is None)
+            check("no 'not running' note when the asker runs", c3["off"] is None and c["off"] is None, [c3, c])
+            o = pg.evaluate(CARD_JS, "d-8-off")
+            check("an offline asker: the note says an answer waits for it",
+                  o and o["off"] == "QA is not running: an answer here is kept and reaches it only when that session runs again.", o)
+            check("  after the hint, and the session action stays",
+                  o and o["maybe"] and o["notes"].index("note maybe") < o["notes"].index("note asker-off") and o["resolve"], o)
+            check("  the answer buttons stay", o and "Rename the nightly job?" in o["text"]
+                  and pg.evaluate("() => !!document.querySelector('#dec-d-8-off button[data-choice], #dec-d-8-off .opts button')"), o)
+            g9 = pg.evaluate(CARD_JS, "d-9-gone")
+            check("an asker the snapshot does not list at all is not running either",
+                  g9 and g9["off"] and g9["off"].startswith("GHOST is not running"), g9)
+            check("never on a gate", pg.evaluate(CARD_JS, "d-10-gate")["off"] is None)
             order = pg.evaluate("() => [...document.querySelectorAll('#dec-list > article')].map((a) => [a.id, a.classList.contains('maybe')])")
-            check("the hinted ask is listed last, de-emphasised; the others are not",
-                  order and order[-1] == ["dec-d-1-ask", True] and not any(m for _, m in order[:-1]), order)
+            hinted = sorted(i for i, m in order if m)
+            check("the hinted asks are listed last, de-emphasised; the others are not",
+                  order and hinted == ["dec-d-1-ask", "dec-d-8-off"] and all(m for _, m in order[-2:]), order)
             check("  quieter (lower opacity)", float(pg.evaluate("() => getComputedStyle(document.getElementById('dec-d-1-ask')).opacity")) < 1)
             pg.evaluate("() => { const d = document.getElementById('dec-history'); d.hidden = false; d.open = true; }")
             HIST = """(q) => { const li = [...document.querySelectorAll('#dec-history-list li')].find((l) => l.textContent.includes(q));
@@ -192,6 +216,8 @@ def main():
             pg = new_page(1280, "try{localStorage.setItem('switchboard.lang','zh-TW')}catch(e){}")
             c = pg.evaluate(CARD_JS, "d-3-plain")
             check("the action in zh-TW", c and c["resolve"] and "標記為已在 session 中回答" in c["text"], c)
+            o = pg.evaluate(CARD_JS, "d-8-off")
+            check("the 'not running' note in zh-TW", o and o["off"] == "QA 目前沒有在執行：在這裡回答會先保留，等這個 session 再次執行時才會送達。", o)
             pg.evaluate("() => { const d = document.getElementById('dec-history'); d.hidden = false; d.open = true; }")
             zh = pg.evaluate("() => document.getElementById('dec-history-list').textContent")
             check("history wording in zh-TW", "已送達（在 session 中完成）" in zh and "看板的回答沒有用上" in zh
