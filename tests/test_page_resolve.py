@@ -7,8 +7,9 @@ de-emphasised and listed last. An ask whose asking session is not running (offli
 snapshot at all; through an alias too) says so, next to the hint when it has one; never on a gate,
 an owner's call, a desk forward or an API take request, never for a running process listed as
 CODE/name, and not while the session list is empty. Pane prompts the collector settled from the
-session's own report (lib/reconcile.py): "delivered (finished in the session)" and "the board's was not used" in the
-history, and no "not delivered" note on the session card.
+session's own report (lib/reconcile.py):
+"delivered (finished in the session)" and "the board's was not used" in the history, and no "not
+delivered" note on the session card.
 
 Needs python playwright and a Chromium it can launch; without them it prints "skipped" and
 exits 0. CI does not run it. PLAYWRIGHT_CHROMIUM_EXECUTABLE points at a specific Chromium / headless

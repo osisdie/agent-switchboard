@@ -316,8 +316,8 @@ is closed with `board resolve <id> --in-pane --from <CODE>|--by <approver> [--no
   session coming back does not trigger the relay by itself: `board-serve --watch` lists an answered
   decision once, so on the self-hosted board the relay waits for the operator's next catch-up (a
   restart or resume). On the Artifact board, the mirror can keep the last state of a stopped
-  session that is not in fleet.yaml until the operator's catch-up rewrites every session, so the
-  note may not show there meanwhile.
+  session that is not in fleet.yaml (nothing rewrites a session the snapshot no longer lists), so
+  the note may not show there.
 - board-serve: `POST /api/decisions/<id>/resolve` `{"confirm": "resolve", "note"?}`, approvers only
   (403 `not_approver`, audited), runs `board resolve <id> --in-pane --by <approver>` (the note by a
   0600 file) → 200 `{status: "answered_in_pane"}`; exit 2 → 409 `not_a_board_ask`; exit 6 → 400
