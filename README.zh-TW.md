@@ -617,8 +617,8 @@ Claude Code 本身也能響終端機鈴聲（`/config` 的通知管道 `terminal
 - **不在期間**。主人不在時，以及 `board away off` 之後一天內，橫幅和徽章會顯示那段期間完成的數量，
   勾選「只看不在期間」就只列出那段期間的工單。
 - **連結**。`fleet.yaml` 有工單連結範本時，每個 KEY 都會連到該工單：和版本發布備註裡工單編號用的是同一組範本
-  （簡單的 `tickets.trackers` 項目的 `get.link`，否則用 `releases.ticket_prefixes` 加 `releases.links.ticket`；見下方版本發布）。
-  連結由伺服器產生；有額外資訊的 `--url`（merge request、更深的頁面）保留為旁邊的小連結。
+  （簡單的 `tickets.trackers` 項目的 `get.link`，否則用 `releases.ticket_prefixes` 加 `releases.links.ticket`；見下方版本發布）；
+  紀錄有指明追蹤系統（`tracker:KEY`）時，只用那個追蹤系統的連結。連結由伺服器產生；有額外資訊的 `--url`（merge request、更深的頁面）保留為旁邊的小連結。
   只有網域的 `--url`（`https://host`）指不到工單：不會儲存（印出警告，exit 0），也不會顯示。
   沒有範本也沒有 `--url` 時，KEY 是純文字。
 - 標題和備註會經過機密防護，並截到 200 字；連結必須是 https，不能帶帳號或密碼。`--from` 必須是這個看板的

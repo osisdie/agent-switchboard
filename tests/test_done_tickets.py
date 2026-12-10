@@ -415,11 +415,13 @@ class LinkTests(Base):
                                         tracker("a", "^OPS-[0-9]+$", "https://dup.example.com/{key}")]},
                "releases": {"links": {"ticket": TPL}, "ticket_prefixes": ["OPS", "DEMO"]}}
         out, _ = quiet(rl.with_done_links, self.items({"key": "OPS-5", "provider": "b"}, {"key": "DEMO-2", "provider": "c"},
-                                                      {"key": "OPS-5", "provider": "a"}, {"key": "DEMO-2"}), cfg)
+                                                      {"key": "OPS-5", "provider": "a"}, {"key": "DEMO-2"},
+                                                      {"key": "DEMO-2", "provider": "zzz"}), cfg)
         self.assertEqual([i["links"]["ticket"] for i in out["items"]],
                          [None, None,                                   # not reused: no other tracker, no fallback
                           "https://a.example.com/OPS-5",                # a duplicated name: the first wins
-                          "https://tracker.example.com/tasks?task=DEMO-2"])   # no provider: the fallback as before
+                          "https://tracker.example.com/tasks?task=DEMO-2",    # no provider: the fallback as before
+                          "https://tracker.example.com/tasks?task=DEMO-2"])   # a provider no tracker is named: KEY only
 
     def test_same_page_url_is_dropped(self):
         cfg = {"releases": {"links": {"ticket": "https://tracker.example.com/t/{key}"}, "ticket_prefixes": ["DEMO"]}}

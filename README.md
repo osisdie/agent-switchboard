@@ -691,8 +691,8 @@ return what was done while you were away. Every board reader sees it, titles inc
   count the tickets done in that period, and "Only while away" filters the list to it.
 - **Links.** Each KEY links to its ticket when `fleet.yaml` has a ticket link template: the same
   ones that link ticket keys in release notes (a simple `tickets.trackers` entry's `get.link`, else
-  `releases.ticket_prefixes` with `releases.links.ticket`; see Releases below). The server builds
-  the link; a `--url` that adds something (a merge request, a deeper page) stays as a second, small
+  `releases.ticket_prefixes` with `releases.links.ticket`; see Releases below); a record that names
+  its tracker (`tracker:KEY`) uses that tracker's link only. The server builds the link; a `--url` that adds something (a merge request, a deeper page) stays as a second, small
   link. A `--url` that is only an origin (`https://host`) names no ticket: it is not stored (a
   warning, exit 0) and not shown. Without a template and a `--url`, the KEY is plain text.
 - Titles and notes are scrubbed by the secret guard and cut to 200 characters; links must be

@@ -637,8 +637,8 @@ def _trackers(cfg):
     """The ticket trackers reused for release notes and done-ticket links, from fleet.yaml
     `tickets.trackers`, read directly (no token, no request, no provider object): ([(pattern, link
     template)], named), where named maps every configured tracker name to its (pattern, link) or
-    None when that tracker is not reused (the first of a duplicated name wins, as in the tickets
-    routing). A tracker counts when its key_pattern has the simple PREFIX-[0-9]+ shape (the board
+    None when that tracker is not reused (in named, the first of a duplicated name wins, as the
+    tickets routing does for tracker:KEY; the KEY-only list keeps every reused entry). A tracker counts when its key_pattern has the simple PREFIX-[0-9]+ shape (the board
     matches its own rebuilt pattern, simple_key_pattern) and its get.link passes template_problem
     with {key} (or {id} when there is no resolve step: then id is the key). A tracker whose link
     needs a resolved {id} is skipped with a warning."""
