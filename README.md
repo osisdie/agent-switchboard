@@ -460,7 +460,9 @@ use `BOARD_TAB_BELL=tmux` to ring only through tmux. To remove it, run `scripts/
   (status `answered_in_pane`). If it forgets, the card says "maybe answered in the session" once
   that session has taken a new prompt and finished a turn since the ask, and an approver can close
   it with **Mark answered in session** (it asks to confirm; nothing is sent to the session). Such a
-  card moves to the end of the list, de-emphasised. A card is never closed automatically.
+  card moves to the end of the list, de-emphasised. A card is never closed automatically. When the
+  asking session is not running (offline, or no session runs under that code), the card says so: an
+  answer given on the board is kept, and the operator relays it after that session is running again.
 - **Prompts settled by the session.** A permission prompt or a pane question ends with the
   session's own report (`PostToolUse` / `PostToolUseFailure`), and the board follows it: when the
   session got exactly the board's answer the decision reads **delivered** (also when a press stopped

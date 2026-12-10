@@ -432,6 +432,7 @@ dialog.notif { width: min(720px, calc(100vw - 24px)); }
 .status.stale, .status.timeout { background: var(--off-soft); color: var(--muted); }
 .status.answered_in_pane { background: var(--ok-soft); color: var(--ok); }
 .dcard .note.maybe { color: var(--lamp-ink); }
+.dcard .note.asker-off { background: var(--off-soft); color: var(--muted); }   /* the asking session is not running */
 .dcard .note.bounced { color: var(--lamp-ink); }   /* a forward answer that was not applied */
 /* a board ask that may have been answered in its session: still open, but quieter and last */
 .dcard.maybe { opacity: .72; box-shadow: none; border-style: dashed; }
@@ -2349,6 +2350,19 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   // A board ask its session may already have answered in the pane (the collector's hint) goes last:
   // it stays open (never closed automatically), de-emphasised, with "Mark answered in session".
   const maybeAnswered = (d) => d.hint === 'maybe_answered_in_session' && d.kind !== 'permission' && d.source !== 'pane' && !d.task_id && !isGateDecision(d);
+  // A board ask (`board ask --from CODE`: kind "question") whose asking session is not running: an
+  // answer given here stays `answered` and the operator relays it after that session runs again. A
+  // code the snapshot does not list at all (not in fleet.yaml, nothing running under it) is not
+  // running either, once sessions have loaded. A process that lost its code to another one shows as
+  // "CODE/name": an ask from that name matches it. Other kinds (owner's calls, the desk's forwards,
+  // API take requests) are never from a session code.
+  function askerOffline(d) {
+    if (d.kind !== 'question' || !str(d.from) || !S.sessions.length
+      || !(S.mode === 'demo' || (S.mode === 'live' && S.got.sessions))) return false;
+    const n = lc(d.from);
+    const s = findSession(d.from) || S.sessions.find((x) => { const c = lc(x.code), i = c.indexOf('/'); return i > 0 && c.slice(i + 1) === n; });
+    return s ? s.state === 'offline' : true;
+  }
   const pendingDecisions = () => S.decisions.filter(isOpen)
     .sort((a, b) => (maybeAnswered(a) - maybeAnswered(b)) || ts(a.created_at) - ts(b.created_at));
   function attention() {
@@ -2950,6 +2964,9 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     if (plainAsk && d.hint === 'maybe_answered_in_session') {
       card.append(h('p', { class: 'note maybe', text: tr('Maybe answered in the session: {who} took a new prompt and finished a turn after asking ({ago}).', { who: str(d.from) || tr('the session'), ago: rel(ts(d.hint_at)) }) }));
     }
+    if (plainAsk && askerOffline(d)) {
+      card.append(h('p', { class: 'note asker-off', text: tr('{who} is not running: an answer here is kept, and the operator relays it after that session is running again.', { who: str(d.from) }) }));
+    }
     const mine = S.myAnswers.get(d.id);
     if (mine && !isLocal() && !S.demo) {
       card.append(h('p', { class: 'note queue', text: tr('Your answer "{answer}" is saved and waits for the operator. Answer again to change it.', { answer: str(mine.answer) }) }));
@@ -3134,7 +3151,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     const ctx = [canAnswer() ? 'w' : 'r', operatorOffline() ? 'off' : 'on', String(approverState()),
       S.away ? 'away' : 'here', S.awayDec ? str(S.awayDec.mode) + '/' + str(S.awayDec.red_lines) : '-'].join('|');
     reconcile($('#dec-list'), pend, (d) => d.id,
-      (d) => JSON.stringify(d) + '|' + JSON.stringify(adviceFor(d.id)) + '|' + JSON.stringify(S.myAnswers.get(d.id) || null) + '|' + ctx + '|' + (S.busy.has(d.id) ? 'b' : '') + '|' + (S.confirm && S.confirm.id === d.id ? S.confirm.choice : '') + '|' + str(findSession(d.from) && findSession(d.from).remote_url) + '|' + str((S.tasks.find((t) => t.id === d.task_id) || {}).title),
+      (d) => JSON.stringify(d) + '|' + JSON.stringify(adviceFor(d.id)) + '|' + JSON.stringify(S.myAnswers.get(d.id) || null) + '|' + ctx + '|' + (S.busy.has(d.id) ? 'b' : '') + '|' + (S.confirm && S.confirm.id === d.id ? S.confirm.choice : '') + '|' + str(findSession(d.from) && findSession(d.from).remote_url) + '|' + (askerOffline(d) ? 'off' : '') + '|' + str((S.tasks.find((t) => t.id === d.task_id) || {}).title),
       buildDecision);
 
     const past = S.decisions.filter((d) => !isOpen(d))
@@ -8893,6 +8910,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       "Recent decisions ({n}) · answered, relayed or expired": "最近的決策（{n}）· 已回答、已轉達或已過期",
       "Recent decisions": "最近的決策",
       "Maybe answered in the session: {who} took a new prompt and finished a turn after asking ({ago}).": "可能已在 session 中回答：{who} 在提問之後收到新的指示並完成了一輪（{ago}）。",
+      "{who} is not running: an answer here is kept, and the operator relays it after that session is running again.": "{who} 目前沒有在執行：在這裡回答會先保留，等這個 session 再次執行之後，由 operator 轉發。",
       "Close this question as answered in the session? Nothing is sent to {who}.": "要把這個問題標記為已在 session 中回答並關閉嗎？不會傳送任何內容給 {who}。",
       "Yes, close it": "是，關閉",
       "Mark answered in session": "標記為已在 session 中回答",

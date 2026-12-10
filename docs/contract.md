@@ -304,6 +304,20 @@ is closed with `board resolve <id> --in-pane --from <CODE>|--by <approver> [--no
   a hinted ask last, de-emphasised, with **Mark answered in session** for approvers. Like every
   collector write to a decision, it re-reads the file right before writing and skips it when the
   status moved meanwhile (an answer or a resolve wins).
+- **Asker not running.** The page notes on an open plain ask (`kind: "question"`, from
+  `board ask --from CODE`; never an owner's call, a desk forward or an API take request) when its
+  asking session is not running: the `from` code (or an alias) matches a session with
+  `state: "offline"`, or matches no session in the snapshot at all (judged only once sessions have
+  loaded and the list is not empty). A process that lost its code to another one is listed as
+  `CODE/name`; an ask `--from name` matches it. Nothing is stored for it. It is only a note: the
+  answer buttons and **Mark answered in session** stay as they are.
+  An answer given there is kept: the decision stays `answered` (it never times out), and the
+  operator relays it after that session is in `ListAgents` again (prompts/board-operator.md). The
+  session coming back does not trigger the relay by itself: `board-serve --watch` lists an answered
+  decision once, so on the self-hosted board the relay waits for the operator's next catch-up (a
+  restart or resume). On the Artifact board, the mirror can keep the last state of a stopped
+  session that is not in fleet.yaml (nothing rewrites a session the snapshot no longer lists), so
+  the note may not show there.
 - board-serve: `POST /api/decisions/<id>/resolve` `{"confirm": "resolve", "note"?}`, approvers only
   (403 `not_approver`, audited), runs `board resolve <id> --in-pane --by <approver>` (the note by a
   0600 file) → 200 `{status: "answered_in_pane"}`; exit 2 → 409 `not_a_board_ask`; exit 6 → 400
