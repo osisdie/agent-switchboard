@@ -1401,11 +1401,16 @@ $BOARD_HOME/away-last.json       # {since, until}: the last away period that end
   built by the server with the same templates and matching as ticket keys in a release note (see
   "Releases: links": a reused `tickets.trackers` entry's `get.link` whose rebuilt `key_pattern`
   fullmatches the KEY, else `releases.ticket_prefixes` with `releases.links.ticket`), so one
-  configuration links both; no new key. The KEY alone is matched (the record's tracker name is not
-  used); two trackers with different links make it ambiguous: `null`. The KEY is percent-encoded
-  as one path segment, and a filled link `url_problem` refuses is `null` (https only; a kept link
-  goes through the secret guard). A recorded `url` equal to `links.ticket` reads as `null`, so a
-  non-null `url` beside a ticket link always adds something (a merge request, a deeper page).
+  configuration links both; no new key. A record whose `provider` names a configured tracker uses
+  that tracker alone: its `get.link` when it is reused and its rebuilt pattern fullmatches the KEY,
+  else `null` (never another tracker, never `ticket_prefixes`), as `tracker:KEY` routes in the
+  tickets layer. A record without `provider`, or with one no tracker is named, is matched on the
+  KEY alone, as in a release note: two trackers with different links make it ambiguous (`null`).
+  The KEY is percent-encoded as one path segment, and a filled link `url_problem` refuses is
+  `null` (https only; a kept link goes through the secret guard). A recorded `url` that names the
+  same page as `links.ticket` (scheme and host without case, a trailing `/` ignored) reads as
+  `null`, so a non-null `url` beside a ticket link always adds something (a merge request, a
+  deeper page).
   `--list` prints no links.
 - **Duplicates.** A record is not written when one exists for the same KEY within 24 h whose
   tracker is the same, or either is unnamed; or for the same `task_id` at any time. The board

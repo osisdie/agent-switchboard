@@ -393,6 +393,42 @@ class LinkTests(Base):
         out, _ = quiet(rl.with_done_links, self.items({"key": "DEMO-1"}, {"key": "RES-1"}), cfg)
         self.assertEqual([i["links"]["ticket"] for i in out["items"]], [None, None])
 
+    def test_provider_picks_its_tracker(self):
+        same = {"tickets": {"trackers": [tracker("a", "^OPS-[0-9]+$", "https://a.example.com/{key}"),
+                                         tracker("b", "^OPS-[0-9]+$", "https://b.example.com/{key}")]}}
+        out, _ = quiet(rl.with_done_links, self.items({"key": "OPS-5", "provider": "b"}, {"key": "OPS-5", "provider": "a"},
+                                                      {"key": "OPS-5"}, {"key": "OPS-5", "provider": "zzz"},
+                                                      {"key": "DEMO-1", "provider": "a"}), same)
+        self.assertEqual([i["links"]["ticket"] for i in out["items"]],
+                         ["https://b.example.com/OPS-5", "https://a.example.com/OPS-5",
+                          None,      # no provider: ambiguous, as in a release note
+                          None,      # a provider no tracker is named: the KEY alone, still ambiguous
+                          None])     # the named tracker's pattern does not match the KEY
+        lc, _ = quiet(rl.links_config, same)
+        self.assertEqual(rl.ticket_keys("fixed OPS-5", lc), [], "release notes unchanged: still ambiguous")
+
+    def test_provider_not_reused_is_null(self):
+        cfg = {"tickets": {"trackers": [tracker("a", "^OPS-[0-9]+$", "https://a.example.com/{key}"),
+                                        tracker("b", "^OPS-[0-9]+$", "https://b.example.com/{id}",
+                                                resolve={"path": "/r", "set": {"id": "$.id"}}),
+                                        tracker("c", "^(OPS|DEMO)-[0-9]+[a-z]?$", "https://c.example.com/{key}"),
+                                        tracker("a", "^OPS-[0-9]+$", "https://dup.example.com/{key}")]},
+               "releases": {"links": {"ticket": TPL}, "ticket_prefixes": ["OPS", "DEMO"]}}
+        out, _ = quiet(rl.with_done_links, self.items({"key": "OPS-5", "provider": "b"}, {"key": "DEMO-2", "provider": "c"},
+                                                      {"key": "OPS-5", "provider": "a"}, {"key": "DEMO-2"}), cfg)
+        self.assertEqual([i["links"]["ticket"] for i in out["items"]],
+                         [None, None,                                   # not reused: no other tracker, no fallback
+                          "https://a.example.com/OPS-5",                # a duplicated name: the first wins
+                          "https://tracker.example.com/tasks?task=DEMO-2"])   # no provider: the fallback as before
+
+    def test_same_page_url_is_dropped(self):
+        cfg = {"releases": {"links": {"ticket": "https://tracker.example.com/t/{key}"}, "ticket_prefixes": ["DEMO"]}}
+        out = rl.with_done_links(self.items({"key": "DEMO-1", "url": "https://Tracker.Example.com/t/DEMO-1/"},
+                                            {"key": "DEMO-2", "url": "https://tracker.example.com/t/DEMO-2?tab=mr"},
+                                            {"key": "DEMO-3", "url": "https://tracker.example.com/t/demo-3"}), cfg)
+        self.assertEqual([i["url"] for i in out["items"]],
+                         [None, "https://tracker.example.com/t/DEMO-2?tab=mr", "https://tracker.example.com/t/demo-3"])
+
     def test_bad_templates_are_rejected(self):
         rl._WARNED.clear()   # noqa: SLF001
         for bad in ("http://tracker.example.com/{key}", "https://{key}.example.com/x", "https://u@tracker.example.com/{key}",

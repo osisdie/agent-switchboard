@@ -690,7 +690,7 @@ return what was done while you were away. Every board reader sees it, titles inc
 - **Away.** While the owner is away, and for a day after `board away off`, a banner and a badge
   count the tickets done in that period, and "Only while away" filters the list to it.
 - **Links.** Each KEY links to its ticket when `fleet.yaml` has a ticket link template: the same
-  ones that link ticket keys in release notes (a simple `tickets.trackers` entry's `link`, else
+  ones that link ticket keys in release notes (a simple `tickets.trackers` entry's `get.link`, else
   `releases.ticket_prefixes` with `releases.links.ticket`; see Releases below). The server builds
   the link; a `--url` that adds something (a merge request, a deeper page) stays as a second, small
   link. A `--url` that is only an origin (`https://host`) names no ticket: it is not stored (a
