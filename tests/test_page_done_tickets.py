@@ -5,7 +5,8 @@ artifact/board.html at phone width (390 px):
   - demo: the section and its nav entry, rows newest first, the away banner and the badge, the
     "Only while away" filter, 繁體中文 + dark, no horizontal overflow;
   - a real bin/board-serve: a plain viewer (not an approver or release manager) sees the list
-    with titles; `board ticket done` from a terminal shows up without a reload; the last away
+    with titles; the KEY links to the server's ticket link (a placeholder template in fleet.yaml),
+    a recorded url beside it, an origin-only url never; `board ticket done` from a terminal shows up without a reload; the last away
     period (board away on / off) gives the banner and the filter (?away=last); Load more pages;
   - the claude.ai Artifact: a note that the list lives on the self-hosted board, no rows.
 
@@ -61,6 +62,9 @@ VIEW_JS = """() => {
     note: vis(q('#dt-note')) ? q('#dt-note').textContent : null,
     empty: vis(q('#dt-empty')) ? q('#dt-empty').textContent : null,
     keys: [...document.querySelectorAll('#dt-list .dt-row .dt-key')].map((e) => e.textContent),
+    hrefs: Object.fromEntries([...document.querySelectorAll('#dt-list .dt-row')].map((r) => [r.querySelector('.dt-key').textContent,
+      [r.querySelector('a.dt-key') ? r.querySelector('a.dt-key').getAttribute('href') : null,
+       r.querySelector('a.dt-url') ? r.querySelector('a.dt-url').getAttribute('href') : null]])),
     titles: [...document.querySelectorAll('#dt-list .dt-title')].map((e) => e.textContent),
     marks: document.querySelectorAll('#dt-list .dt-mark').length,
     more: vis(q('#dt-more')),
@@ -88,6 +92,10 @@ CLAUDE_STUB = """(() => {
 })();"""
 
 
+TICKET_TPL = "https://tracker.example.com/tasks?task={key}"   # placeholder: the operator's own goes in fleet.yaml
+MR = "https://code.example.com/group/app/-/merge_requests/1"
+
+
 def free_port():
     s = socket.socket()
     s.bind(("127.0.0.1", 0))
@@ -104,7 +112,8 @@ def serve(tmp):
     port = free_port()
     with open(os.path.join(cfg, "fleet.yaml"), "w", encoding="utf-8") as fh:
         fh.write("approvers: [owner@example.com]\nrelease_managers: [rm@example.com]\nserve:\n  enabled: true\n"
-                 "  port: %d\nsessions:\n  - code: API\n    cwd: /w\n  - code: WEB\n    cwd: /w\n" % port)
+                 "  port: %d\nsessions:\n  - code: API\n    cwd: /w\n  - code: WEB\n    cwd: /w\n" % port
+                 + "releases:\n  links:\n    ticket: \"%s\"\n  ticket_prefixes: [WEB]\n" % TICKET_TPL)
     env = dict(os.environ, BOARD_HOME=home, BOARD_CONFIG_DIR=cfg, CLAUDE_SESSIONS_DIR=sess,
                CLAUDE_JSON=os.path.join(home, "no-claude.json"), ALERT_DESKTOP="0")
     for k in list(env):
@@ -153,6 +162,11 @@ def main():
             check("demo: section and nav entry", v["section"] and v["nav"], v)
             check("demo: newest first", v["keys"] == ["DEMO-7", "demo:DEMO-3", "DEMO-6", "demo:DEMO-5"], v["keys"])
             check("demo: titles", v["titles"][0] == "Fix the flaky upload test", v["titles"])
+            check("demo: KEY links to the ticket link, a recorded url beside it",
+                  v["hrefs"].get("DEMO-7") == ["#demo-ticket-7", "#demo-merge-request-7"], v["hrefs"])
+            check("demo: ticket link only", v["hrefs"].get("demo:DEMO-3") == ["#demo-ticket-3", None], v["hrefs"])
+            check("demo: no link: plain KEY", v["hrefs"].get("DEMO-6") == [None, None], v["hrefs"])
+            check("demo: no ticket link: the KEY links to the url", v["hrefs"].get("demo:DEMO-5") == ["#demo-ticket-5", None], v["hrefs"])
             check("demo: away banner counts 2", v["banner"] and "2 tickets done" in v["banner"], v["banner"])
             check("demo: badge 2", v["badge"] == "2", v["badge"])
             check("demo: rows in the window marked", v["marks"] == 2, v["marks"])
@@ -199,7 +213,7 @@ def main():
             check("viewer: section shown", v["section"] and v["nav"], v)
             check("viewer: empty state", v["empty"] and "No done tickets yet." in v["empty"], v["empty"])
             r = board(env, "ticket", "done", "WEB-1", "--title", "Login button does nothing", "--from", "WEB",
-                      "--url", "https://tracker.example.com/WEB-1")
+                      "--url", MR)
             check("cli: recorded", r.returncode == 0, r.stderr)
             board(env, "ticket", "done", "API-2", "--title", "Orders export", "--from", "API")
             page.wait_for_timeout(2000)
@@ -207,7 +221,22 @@ def main():
             check("viewer: live update, newest first, with titles", v["keys"] == ["API-2", "WEB-1"]
                   and v["titles"] == ["Orders export", "Login button does nothing"], v)
             check("viewer: no banner while nobody was away", v["banner"] is None and v["badge"] is None, v)
-            check("viewer: https key is a link", page.locator("#dt-list a.dt-key").count() == 1)
+            check("viewer: KEY links to the template link, the recorded url beside it",
+                  v["hrefs"].get("WEB-1") == ["https://tracker.example.com/tasks?task=WEB-1", MR], v["hrefs"])
+            check("viewer: no template, no url: plain KEY", v["hrefs"].get("API-2") == [None, None], v["hrefs"])
+            r = board(env, "ticket", "done", "WEB-3", "--title", "Origin only", "--from", "WEB",
+                      "--url", "https://tracker.example.com/")
+            check("cli: origin-only url warns, exit 0", r.returncode == 0 and "only an origin" in r.stderr, r.stderr)
+            board(env, "ticket", "done", "API-4", "--title", "Origin only, no template", "--from", "API",
+                  "--url", "https://tracker.example.com")
+            page.wait_for_timeout(2000)
+            v = view()
+            check("viewer: origin-only url not shown, template link kept",
+                  v["hrefs"].get("WEB-3") == ["https://tracker.example.com/tasks?task=WEB-3", None], v["hrefs"])
+            check("viewer: origin-only url and no template: plain KEY", v["hrefs"].get("API-4") == [None, None], v["hrefs"])
+            check("viewer: links open in a new tab, no opener", page.evaluate("""() => [...document.querySelectorAll(
+              '#dt-list a.dt-key, #dt-list a.dt-url')].every((a) => a.target === '_blank' && a.rel === 'noopener noreferrer')"""))
+            check("viewer: no overflow with links", not v["overflow"] and not v["rowOverflow"], v)
 
             r1 = board(env, "away", "on", "--by", "owner@example.com", "--said", "back tomorrow")
             check("away on", r1.returncode == 0, r1.stderr)
@@ -243,7 +272,7 @@ def main():
             page.click("#dt-more")
             page.wait_for_timeout(800)
             v = view()
-            check("viewer: all 59 after Load more", len(v["keys"]) == 59 and not v["more"], len(v["keys"]))
+            check("viewer: all 61 after Load more", len(v["keys"]) == 61 and not v["more"], len(v["keys"]))
             check("viewer: no overflow", not v["overflow"] and not v["rowOverflow"], v)
             srv.terminate()
             srv.wait(10)

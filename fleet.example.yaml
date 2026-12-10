@@ -334,6 +334,9 @@ sessions:
 # Optional links (docs/contract.md "Releases: links"): the tag, commit and environment tags link to
 # your code host, ticket keys in a note to your tracker (a tickets.trackers key_pattern + get.link
 # is reused when its key_pattern is a simple PREFIX-[0-9]+; else ticket_prefixes + links.ticket).
+# The same ticket link links each KEY in the board's "Done tickets" list (`board ticket done`), so a
+# session's --url is only needed when it adds something (a merge request); `links.ticket` and
+# `ticket_prefixes` alone (no environments) are enough for that.
 # https only, {placeholders} are encoded per path
 # segment; a bad template is dropped with a warning. `repos` entries may be {name, path, links}
 # when the host path is not the repo name.
@@ -344,7 +347,7 @@ sessions:
 #   links:
 #     tag: "https://git.example.com/org/{path}/-/tags/{tag}"
 #     commit: "https://git.example.com/org/{path}/-/commit/{commit}"
-#     ticket: "https://tracker.example.com/browse/{key}"
+#     ticket: "https://tracker.example.com/browse/{key}"   # or e.g. ".../tasks?task={key}"
 #   ticket_prefixes: [ABC, OPS]     # keys like ABC-123
 #   # Probes (optional; docs/contract.md "Releases: probes"): the board checks release state itself
 #   # with YOUR commands. Each prints one JSON object:

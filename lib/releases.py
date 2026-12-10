@@ -495,7 +495,7 @@ TOKEN_MAX = 32                                                # longer tokens ar
 TOKEN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._#-]*")    # a ticket key candidate in a note (a run over 100: none)
 TOKEN_TRAIL = "._#-"                                          # "ABC-1." at the end of a sentence
 TICKET_LINKS_MAX = 20
-# A tracker key_pattern reused for release notes must have this shape: optional ^, PREFIX or
+# A tracker key_pattern reused for release notes and done-ticket links must have this shape: optional ^, PREFIX or
 # (PREFIX|...) / (?:PREFIX|...), "-", digits as [0-9] or \d with +, *, {m}, {m,} or {m,n} (n <= 16),
 # optional $.
 # The board then matches its own rebuilt pattern, never the tracker's regex.
@@ -634,40 +634,51 @@ def simple_key_pattern(pat):
 
 
 def _trackers(cfg):
-    """The ticket trackers' (pattern, link template) from fleet.yaml `tickets.trackers`, read
-    directly (no token, no request, no provider object). A tracker counts when its key_pattern has
-    the simple PREFIX-[0-9]+ shape (the board matches its own rebuilt pattern, simple_key_pattern)
-    and its get.link passes template_problem with {key} (or {id} when there is no resolve step:
-    then id is the key). A tracker whose link needs a resolved {id} is skipped quietly."""
+    """The ticket trackers reused for release notes and done-ticket links, from fleet.yaml
+    `tickets.trackers`, read directly (no token, no request, no provider object): ([(pattern, link
+    template)], named), where named maps every configured tracker name to its (pattern, link) or
+    None when that tracker is not reused (in named, the first of a duplicated name wins, as the
+    tickets routing does for tracker:KEY; the KEY-only list keeps every reused entry). A tracker counts when its key_pattern has the simple PREFIX-[0-9]+ shape (the board
+    matches its own rebuilt pattern, simple_key_pattern) and its get.link passes template_problem
+    with {key} (or {id} when there is no resolve step: then id is the key). A tracker whose link
+    needs a resolved {id} is skipped with a warning."""
     t = cfg.get("tickets") if isinstance(cfg.get("tickets"), dict) else {}
-    out = []
+    out, named = [], {}
     for i, tr in enumerate(t.get("trackers") if isinstance(t.get("trackers"), list) else []):
         if not isinstance(tr, dict):
             continue
+        name = tr.get("name") if isinstance(tr.get("name"), str) and done_tickets.NAME_RE.fullmatch(tr["name"]) else None
+        first = name is not None and name not in named
+        if first:
+            named[name] = None
         g = tr.get("get") if isinstance(tr.get("get"), dict) else {}
         link, pat = g.get("link"), tr.get("key_pattern")
         if not isinstance(link, str) or not isinstance(pat, str):
             continue
         where = "tickets.trackers[%d]" % i
         if tr.get("resolve") and "{id}" in link:
-            _warn(where, "needs resolve", verb="not reused for release notes")
+            _warn(where, "needs resolve", verb="not reused for ticket links")
             continue
         rx = simple_key_pattern(pat)
         if rx is None:
-            _warn(where, "its key_pattern is not a simple PREFIX-[0-9]+ shape", verb="not reused for release notes")
+            _warn(where, "its key_pattern is not a simple PREFIX-[0-9]+ shape", verb="not reused for ticket links")
             continue
         why = template_problem(link, {"key", "id"}, "id" if "{id}" in link and "{key}" not in link else "key")
         if why:
-            _warn(where + ".get.link", why, verb="not reused for release notes")
+            _warn(where + ".get.link", why, verb="not reused for ticket links")
             continue
         out.append((rx, link))
-    return out
+        if first:
+            named[name] = (rx, link)
+    return out, named
 
 
 def links_config(cfg=None):
     """The validated link configuration: links {tag, commit} (global templates), repos {name: {path,
-    links}}, trackers [(rebuilt key pattern, link template)] and fallback (the pattern built from
-    releases.ticket_prefixes, releases.links.ticket) or None. Bad entries are dropped with one warning each."""
+    links}}, trackers [(rebuilt key pattern, link template)], named {tracker name: (pattern, link)
+    | None} (not part of links_doc: release notes never use it) and fallback (the pattern built
+    from releases.ticket_prefixes, releases.links.ticket) or None. Bad entries are dropped with one
+    warning each."""
     cfg = cfg if cfg is not None else fleet.load_fleet()
     conf = config(cfg)
     r = cfg.get("releases") if isinstance(cfg.get("releases"), dict) else {}
@@ -693,7 +704,8 @@ def links_config(cfg=None):
             _warn("releases.ticket_prefixes", pwhy)
         else:
             fallback = (rx, spec["ticket"])
-    return {"links": glob, "repos": repos, "trackers": _trackers(cfg), "fallback": fallback}
+    trackers, named = _trackers(cfg)
+    return {"links": glob, "repos": repos, "trackers": trackers, "named": named, "fallback": fallback}
 
 
 def links_sig(home, lc):
@@ -712,6 +724,43 @@ def links_doc(lc):
     return json.dumps(doc, sort_keys=True)
 
 
+def _key_templates(key, lc):
+    """The link templates a ticket KEY matches: the reused trackers' whose rebuilt key_pattern
+    fullmatches it, else the releases.ticket_prefixes fallback's. More than one means ambiguous."""
+    hits = {t for p, t in lc["trackers"] if p.fullmatch(key)}
+    if not hits and lc["fallback"] and lc["fallback"][0].fullmatch(key):
+        hits = {lc["fallback"][1]}
+    return hits
+
+
+def ticket_link(key, lc, provider=None):
+    """The tracker link for one ticket KEY (a done ticket), or None. A provider that names a
+    configured tracker decides alone: that tracker's link when it is reused and its rebuilt pattern
+    fullmatches KEY, else None (never another tracker or the ticket_prefixes fallback). Otherwise
+    (no provider, or one no tracker is named) the same templates and matching as a key in a release
+    note (ticket_keys): None when nothing matches, two trackers with different links match, or the
+    filled link is refused."""
+    if not isinstance(key, str) or not done_tickets.KEY_RE.fullmatch(key):
+        return None
+    named = lc.get("named") or {}
+    if isinstance(provider, str) and provider in named:
+        hit = named[provider]
+        return make_link(hit[1], {"key": key, "id": key}) if hit and hit[0].fullmatch(key) else None
+    hits = _key_templates(key, lc)
+    return make_link(hits.pop(), {"key": key, "id": key}) if len(hits) == 1 else None
+
+
+def _same_url(a, b):
+    """a and b name the same page: scheme and host compared without case, a trailing "/" on the
+    path ignored; the rest exactly."""
+    try:
+        x, y = urllib.parse.urlsplit(a), urllib.parse.urlsplit(b)
+    except ValueError:
+        return False
+    norm = lambda u: (u.scheme.lower(), u.netloc.lower(), u.path.rstrip("/"), u.query, u.fragment)  # noqa: E731
+    return norm(x) == norm(y)
+
+
 def ticket_keys(note, lc):
     """[(key, url)] for ticket keys in a note, in order, each key once, at most 20. A token is a
     run of letters, digits and . _ # - (trailing . _ # - dropped when that matches); it is a key
@@ -726,9 +775,7 @@ def ticket_keys(note, lc):
         for key in dict.fromkeys((tok, tok.rstrip(TOKEN_TRAIL))):
             if not key or len(key) > TOKEN_MAX or key in seen or not done_tickets.KEY_RE.fullmatch(key):
                 continue
-            hits = {t for p, t in lc["trackers"] if p.fullmatch(key)}
-            if not hits and lc["fallback"] and lc["fallback"][0].fullmatch(key):
-                hits = {lc["fallback"][1]}
+            hits = _key_templates(key, lc)
             if not hits:
                 continue
             seen.add(key)
@@ -768,6 +815,20 @@ def with_links(out, cfg=None):
         lk = _row_links(it["repo"], it, lc)
         it["links"] = lk if it.get("kind") == "release" else {"tag": lk["tag"]}
         it["ticket_links"] = _tickets_of(it, lc)
+    return out
+
+
+def with_done_links(out, cfg=None):
+    """GET /api/done-tickets: add links {ticket: url|null} to each item, the KEY's tracker link
+    (ticket_link, with the record's provider). An item's recorded url that names the same page
+    (_same_url) is dropped (null): the page shows a recorded url only when it adds something (an
+    MR, a deeper page). Origin-only urls were already dropped by done_tickets.view."""
+    lc = links_config(cfg)
+    for it in out.get("items") or []:
+        link = ticket_link(it.get("key"), lc, it.get("provider"))
+        it["links"] = {"ticket": link}
+        if link and isinstance(it.get("url"), str) and _same_url(it["url"], link):
+            it["url"] = None
     return out
 
 

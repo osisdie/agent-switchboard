@@ -904,7 +904,7 @@ $BOARD_HOME/
 | `POST /api/tickets/<ref>/comment` `{text}`, `/transition` `{to}`, `/assign` `{who}`, `/release` `{}` | the tracker writes and the end of a take, see "Tickets: writes". Approvers only, checked first and refusals audited. → 200 `{status: "ok", ref, ticket}` (`release`: `{status: "released", msg_id, link}`); `to` not in the tracker's `states` → 400 `bad_transition`; no active take → 409 `not_taken`; a tracker without that write → 400 `ticket_unsupported` |
 | `GET /api/events` | `text/event-stream`: `event: state` with the full state at once and after every change (1 s mtime poll; only when the state differs), `: keepalive` every 25 s |
 | `POST /api/decisions/<id>/answer` `{answer}` | `<id>` must match `^d-[0-9]+-[a-z0-9]+$`. With empty `approvers` → 403 `no_approvers` (fails closed). The identity is then checked **before anything is written**, with the rule of `board answer` (`approvers`; for a production decision, gate or stage, `release_managers`, falling back to `approvers`): not allowed → 403 `not_approver`, audited, file untouched (so it can never cancel an approver's answer that waits for the relay). `board answer` exit 8 (the gate's task was busy) → 409 `task_busy`: try again. Otherwise `board answer <id> --answer-file <tmp> --by <identity>` (argv, no shell; the answer goes by a 0600 file under `$BOARD_HOME` that is removed afterwards, so `-`, `--help` or `--answer-file` typed as an answer are recorded literally) → 200 `{status: "answered"}`. For `kind: "permission"` (`answer` = `allow`\|`deny`; `allow` with `summary_truncated` → 409 `review_in_session`), it then runs `board press <from> <answer> --expect <tool_use_id>` → 200 `{status: "relayed"}`; exit 3 → 409 `stale`; exit 4 → 403 `press_refused`; exit 7 → 409 `screen_not_ready` (the decision is pending again; the body adds `scrolled`, `attempts`, `question` and `elsewhere`). A pane question (`source: "pane"`) that is not `pressable` → 409 `answer_in_session`, untouched. A pressable form of several questions takes `{options: [i, j, ...]}` instead of `answer` (2–4 numbers, one per question, 1–8, no `answer`/`option`); a wrong count, a number out of its question's range, a boolean, free text, or `options` on any other decision → 400 `bad_options`, untouched. It runs `board answer <id> --options i,j --by <identity>`, then `board press` like below. With free text for some questions, or a multi-select question (alone or in a form), it takes `{answers: [{question_index, option} \| {question_index, text} \| {question_index, labels}, ...]}` instead (one entry per question, in order, exactly one of `option` 1–8, `text` or `labels` per entry, no `options`/`answer`/`option`; `labels` — a list of exact, distinct option labels, `[]` allowed — for and only for a multi-select question; 1–4 entries, 1 only for a lone multi-select question; else 400 `bad_answers`); text is cleaned as by `board answer --form-file` and must then be 1–200 characters, not ending in `\;` and not the "Type something" row itself (else 400 `bad_answers`; `question_index`, when given, an integer equal to the entry's position), and each text is screened by the secret guard before anything is written: a request for a secret or a secret-shaped value → 400 `held_answer`, audited; it goes to `board answer <id> --form-file <0600 tmp file> --by <identity>` (removed afterwards), then `board press`; an optional `option` (1–10, a pane question's clicked button) goes to `board answer --option` (mismatch → 400 `bad_option`, untouched; `option` on any other decision → 400); otherwise, when `board answer` set `relay: "press"`, it runs `board press <from> answer --expect <tool_use_id>` with the same results (plus exit 5 → 409 `partial`; with `box: true` in the body when a box of a multi-select question did not flip, `status_reason: "partial_box"`: a digit may be left in "Type something"), and with `relay: "operator"` it returns 200 `{status: "answered"}` for the operator to relay. A decision already `relayed`/`stale`/`timeout` → 409 `gone`; one the committee decided (`answered_by: "committee"`, or `board answer` exit 9) → 409 `committee_decided`, audited. |
-| `GET /api/done-tickets?before=&limit=&away=` | the done-tickets list (the page's "Done tickets" section, see "Tickets: done"). `X-Board: 1` and no cross-site `Sec-Fetch-Site` (else 403 `csrf`, before identity); any identity that may read the board, as for `/api/messages`. Newest first by `at`, then id; `before` is the cursor `<at>.<id>` of the last record shown, `limit` 1..100 (default 50), `away` `current` (the away period now) or `last` (the last one that ended; none → an empty list). → 200 `{items, next, away: {current, last}}`; each item `{id, at, provider, key, title, url, note, how, by, session, task_id}`, through the same viewer filter as the state (emails for owners only). A bad parameter → 400 `bad_request`. Local files only: never a tracker call |
+| `GET /api/done-tickets?before=&limit=&away=` | the done-tickets list (the page's "Done tickets" section, see "Tickets: done"). `X-Board: 1` and no cross-site `Sec-Fetch-Site` (else 403 `csrf`, before identity); any identity that may read the board, as for `/api/messages`. Newest first by `at`, then id; `before` is the cursor `<at>.<id>` of the last record shown, `limit` 1..100 (default 50), `away` `current` (the away period now) or `last` (the last one that ended; none → an empty list). → 200 `{items, next, away: {current, last}}`; each item `{id, at, provider, key, title, url, note, how, by, session, task_id, links: {ticket}}`: `links.ticket` is the KEY's tracker link built by the server from the `fleet.yaml` ticket link templates (see "Tickets: done", links) or null; `url` is the recorded url, null when it is only an origin or the same as `links.ticket`. Through the same viewer filter as the state (emails for owners only). A bad parameter → 400 `bad_request`. Local files only: never a tracker call |
 | `GET /api/releases[?history=1&before=&limit=]` | the Releases panel (see "Releases"). `X-Board: 1` and no cross-site `Sec-Fetch-Site` (else 403 `csrf`, before identity); any identity that may read the board. Without `history` → 200 `{environments, production, repos: [{repo, latest: {id, at, tag, commit, note, url, migrations, by, links: {tag, commit}, ticket_links: [{key, url}]}\|null, envs: {<env>: {id, at, tag, note, by, links: {tag}, ticket_links}}}]}` (with a `releases.repos` allowlist exactly those repos, in its order, even without records; without one every repo by name; only configured environments: other records stay on disk, hidden). With `history=1` → 200 `{items, next}`, every record newest first (each with `links` and `ticket_links` too); `before` is the cursor `<at>.<id>`, `limit` 1..100 (default 50). Through the same viewer filter as the state. A bad parameter (or `before`/`limit` without `history=1`) → 400 `bad_request`. Every link is built by the server from `fleet.yaml` templates (see "Releases: links"), `null` or absent from the list when there is none. Without `history`, each row also carries `probe` (the repo's probe entry or `null`) and `state: {latest, envs: {<env>: cell}}` (the merged cells), and the body `probes: {enabled, interval_minutes, last_run_at, running, queued, repos, cooldown_until: {<repo>: ms}, can_trigger}` (see "Releases: probes"). Read-only; the only write is `POST /api/releases/probe`, which asks for a check; local files only, never git, CI or a tracker |
 | `GET /api/bg` | background work (see "Background work"). `X-Board: 1` and no cross-site `Sec-Fetch-Site` (else 403 `csrf`, before identity); any identity that may read the board. → 200 `{bg: {items, groups, detail_visible}}`, the same as `state.bg` for this viewer: approvers get each item's `detail` and `targets` and each group's `targets`; everyone else gets neither, a label only when its `label_src` is `description` (else `""`), each group's `why_public` as `why` and its `cause` without `target`, and `private: "hidden"` on each item. Through the same viewer filter as the state. Local state only |
 | `POST /api/bg/suggest` `{group, keep?}` | approvers only, checked first (empty → 403 `no_approvers`; else 403 `not_approver`; refusals audited, `action: "bg-suggest"`); then `group` must be `g-` + 10 hex and `keep` a session code, nothing else (400 `bad_request`). Runs `board bg suggest GROUP [--keep CODE] --by board:<approver>`: a board message to each other member of the group → 200 `{group, sent: [CODE…]}`; no such group (any more) → 404 `not_found`; `keep` not one of the members → 400 `bad_keep`; the approver id cannot sign a message → 400 `bad_sender`; a message refused → 409 `message_refused` (the audit lists who was messaged before); any other failure → 500 `failed`. Never stops anything |
@@ -1384,15 +1384,34 @@ $BOARD_HOME/away-last.json       # {since, until}: the last away period that end
   need not be configured: nothing is sent anywhere); `--from` a session of this board (a code in
   `fleet.yaml` or the snapshot, as for a take; else `unknown_session`, exit 2), with no pane check,
   like `board ask --from`; `--url` https, without a user or password (no `@` or `%` before the path), at
-  most 500 bytes, no spaces or quotes. Bad values exit 2 and write nothing. Exit 0 prints `done <REF> recorded
+  most 500 bytes, no spaces or quotes. Bad values exit 2 and write nothing. A `--url` that is only an
+  origin (`https://host[:port]` with no path, or `/`, and no query or fragment) names no ticket: a
+  warning on stderr, the record is written without it, exit 0. Exit 0 prints `done <REF> recorded
   (<id>)`, or `<REF> already recorded as done (...); nothing written`. `board ticket done --list
   [--limit N] [--json]` prints the newest N (default 20, at most 100).
 - **Text.** Title and note: format characters (Unicode `Cf`: bidi overrides, zero-width) are
   removed, whitespace and control characters become single spaces, the secret guard
   (`guard.scrub`) runs, then `messages.defang` (`[BOARD` and its bracket and letter lookalikes,
   such as a fullwidth `［BOARD`, lose the bracket), then at most 200 characters (an empty title is
-  refused). A url the CLI would refuse is dropped (`null`) when a board source records it; a kept
-  url goes through the secret guard (secret-looking query parameters are redacted).
+  refused). A url the CLI would refuse, or an origin-only one, is dropped (`null`) when a board
+  source records it; a kept url goes through the secret guard (secret-looking query parameters are
+  redacted). Reads (`GET /api/done-tickets`, `--list`) show an origin-only url in an older record
+  as `null` too.
+- **Links.** `GET /api/done-tickets` adds `links: {ticket}` to each item: the KEY's tracker link,
+  built by the server with the same templates and matching as ticket keys in a release note (see
+  "Releases: links": a reused `tickets.trackers` entry's `get.link` whose rebuilt `key_pattern`
+  fullmatches the KEY, else `releases.ticket_prefixes` with `releases.links.ticket`), so one
+  configuration links both; no new key. A record whose `provider` names a configured tracker uses
+  that tracker alone: its `get.link` when it is reused and its rebuilt pattern fullmatches the KEY,
+  else `null` (never another tracker, never `ticket_prefixes`), as `tracker:KEY` routes in the
+  tickets layer. A record without `provider`, or with one no tracker is named, is matched on the
+  KEY alone, as in a release note: two trackers with different links make it ambiguous (`null`).
+  The KEY is percent-encoded as one path segment, and a filled link `url_problem` refuses is
+  `null` (https only; a kept link goes through the secret guard). A recorded `url` that names the
+  same page as `links.ticket` (scheme and host without case, a trailing `/` ignored) reads as
+  `null`, so a non-null `url` beside a ticket link always adds something (a merge request, a
+  deeper page).
+  `--list` prints no links.
 - **Duplicates.** A record is not written when one exists for the same KEY within 24 h whose
   tracker is the same, or either is unnamed; or for the same `task_id` at any time. The board
   sources never fail their caller (a task done, a transition, a ticket read).
@@ -1412,7 +1431,9 @@ $BOARD_HOME/away-last.json       # {since, until}: the last away period that end
   were scrubbed when recorded): `GET /api/done-tickets` and the page section. Not on `/api/v1` and
   not in the Artifact mirror's list (the state summary has no titles).
 - **Board page** (`artifact/board.html`, section "Done tickets", with its own nav entry): rows of
-  KEY (an https link when there is a url), title, session, source and note, with the time; Load
+  KEY, title, session, source and note, with the time. The KEY links to `links.ticket`, else to
+  `url`, else is plain text; a `url` beside a ticket link is a second, small link. The page never
+  fills a template, and refetches the list when the releases summary's `links_sig` changes; Load
   more pages by 50. While the owner is away, and for 24 h after the last away period, a banner
   counts what was done in it, the rows in it are marked "while away", the nav entry carries the
   count, and "Only while away" filters the list (`?away=current|last`). The list is fetched when
@@ -1579,7 +1600,8 @@ releases:
 ### Releases: links
 
 Optional links from the panel to the code host (the tag, the commit, the tag running in each
-environment) and from ticket keys in a note to the tracker. Every URL comes from the operator's
+environment) and from ticket keys in a note to the tracker; the same ticket templates link the
+KEYs in the "Done tickets" list (see "Tickets: done"). Every URL comes from the operator's
 `fleet.yaml`; nothing in the code knows a host.
 
 ```yaml
@@ -1620,15 +1642,16 @@ releases:
     `^(?:PREFIX|…)-[0-9]{m,n}$` (`+`/`*` → `{1,16}`). Any other shape is skipped with one warning
     that names no pattern. Its `get.link` must pass the template rules with `{key}` (or `{id}`,
     then the key); a tracker with `resolve` whose link needs `{id}` is skipped ("not reused for
-    release notes (needs resolve)"). The ambiguity rule here only treats **different links** as
+    ticket links (needs resolve)"). The ambiguity rule here only treats **different links** as
     ambiguous: a key two reused trackers match with different links is not linked (two trackers
     with the same link are not ambiguous here, unlike the tickets routing).
   - **Else `releases.ticket_prefixes`** with `releases.links.ticket` (both needed): each prefix
     `[A-Z][A-Z0-9_]{0,15}`, at most 50; the board builds `^(?:P1|P2)-[0-9]{1,9}$` (escaped). There
     is no free-form pattern.
   - Each key once, in order, at most 20 per note.
-- **Where they go.** Only `GET /api/releases` carries links (`links`, `ticket_links`, see the route
-  table), built after the notes were cleaned and scrubbed with the rest of the answer. The page never
+- **Where they go.** `GET /api/releases` carries links (`links`, `ticket_links`, see the route
+  table); the ticket templates also give `GET /api/done-tickets` its `links.ticket` (see "Tickets:
+  done"). They are built after the notes were cleaned and scrubbed with the rest of the answer. The page never
   fills a template: the tag, the short commit and the environment tags become links
   (`target=_blank`, `rel="noopener noreferrer"`) when the server sent one, else plain text; the note
   is split into the same tokens and only the server's keys become links (text nodes, never HTML).
