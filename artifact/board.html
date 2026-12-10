@@ -1045,6 +1045,7 @@ table.log { border-collapse: collapse; width: 100%; font-size: 13px; min-width: 
 .dt-row.away { border-left: 3px solid var(--lamp); }
 .dt-top { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; min-width: 0; }
 .dt-key { font-family: var(--f-mono); font-weight: 600; font-size: 13px; overflow-wrap: anywhere; min-width: 0; }
+.dt-url { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; min-width: 0; }
 .dt-mark { font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 9px; background: var(--lamp-soft); color: var(--ink); white-space: nowrap; }
 .dt-when { margin-left: auto; color: var(--muted); font-size: 13px; white-space: nowrap; }
 .dt-title { margin-top: 2px; overflow-wrap: anywhere; }
@@ -4883,13 +4884,20 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     });
   }
   const dtWhen = (t) => new Date(t).toLocaleString(locale(), { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  // The KEY links to the server's ticket link (links.ticket, built from fleet.yaml templates; the page
+  // never fills one), else to the recorded url; a recorded url beside a ticket link is shown as a
+  // second, small link. The server already dropped origin-only urls and one equal to the ticket link.
+  const dtShort = (u) => { const t = str(u).replace(/^https:\/\//i, ''); return t.length > 60 ? t.slice(0, 59) + '…' : t; };
   function dtRow(r, w) {
-    const url = safeUrl(r.url), ref = (r.provider ? str(r.provider) + ':' : '') + str(r.key), away = dtIn(r, w);
-    const key = url ? h('a', { class: 'dt-key', href: url, target: '_blank', rel: 'noopener noreferrer', text: ref })
+    const lk = r.links && typeof r.links === 'object' ? r.links : {};
+    const tk = safeUrl(lk.ticket), url = safeUrl(r.url), href = tk || url;
+    const ref = (r.provider ? str(r.provider) + ':' : '') + str(r.key), away = dtIn(r, w);
+    const key = href ? h('a', { class: 'dt-key', href, target: '_blank', rel: 'noopener noreferrer', text: ref })
       : h('span', { class: 'dt-key', text: ref });
+    const extra = tk && url ? h('a', { class: 'dt-url', href: url, target: '_blank', rel: 'noopener noreferrer', text: dtShort(url), title: url }) : null;
     const who = str(r.session) || str(r.by);
     return h('li', { class: 'dt-row' + (away ? ' away' : ''), dataset: { key: str(r.id) } },
-      h('div', { class: 'dt-top' }, key, away ? h('span', { class: 'dt-mark', text: tr('while away') }) : null,
+      h('div', { class: 'dt-top' }, key, extra, away ? h('span', { class: 'dt-mark', text: tr('while away') }) : null,
         h('span', { class: 'dt-when' }, timeEl(r.at))),
       h('div', { class: 'dt-title', text: str(r.title) }),
       h('div', { class: 'dt-meta' }, who ? h('span', { text: who }) : null, h('span', { text: trMap(DT_HOW, r.how) }),
@@ -4907,7 +4915,8 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       : DT.err ? tr('Could not load done tickets: {why}', { why: DT.err }) : '';
     note.hidden = !note.textContent;
     if (usable && !S.demo) {
-      const sum = S.doneSum || {}, sig = JSON.stringify([sum.latest_at || null, sum.total || 0, sum.away || null]);
+      // links_sig (the releases summary's hash of the ticket link templates): a template change refetches the links
+      const sum = S.doneSum || {}, sig = JSON.stringify([sum.latest_at || null, sum.total || 0, sum.away || null, (S.relSum && S.relSum.links_sig) || null]);
       if (sig !== DT.seen && !DT.loading) { DT.seen = sig; DT.away = sum.away || null; dtFetch(false); return; }
     }
     const all = S.demo ? DT.demo : DT.items;
@@ -4942,10 +4951,10 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   function demoDone(now) {
     const min = 60000;
     DT.demo = [
-      { id: 'k-5-demo', at: now - 20 * min, provider: null, key: 'DEMO-7', title: 'Fix the flaky upload test', url: '#demo-ticket-7', note: 'merged', how: 'reported', by: 'QA', session: 'QA' },
-      { id: 'k-4-demo', at: now - 70 * min, provider: 'demo', key: 'DEMO-3', title: 'Split the deploy pipeline into stages', url: '#demo-ticket-3', note: null, how: 'upstream', by: null, session: 'CP' },
-      { id: 'k-3-demo', at: now - 26 * 60 * min, provider: null, key: 'DEMO-6', title: 'Settings page: keep the old URL as a redirect', url: null, note: null, how: 'reported', by: 'WEB', session: 'WEB' },
-      { id: 'k-2-demo', at: now - 50 * 60 * min, provider: 'demo', key: 'DEMO-5', title: 'Rotate the staging certificates', url: '#demo-ticket-5', note: null, how: 'task_done', by: null, session: 'OPS' },
+      { id: 'k-5-demo', at: now - 20 * min, provider: null, key: 'DEMO-7', title: 'Fix the flaky upload test', url: '#demo-merge-request-7', links: { ticket: '#demo-ticket-7' }, note: 'merged', how: 'reported', by: 'QA', session: 'QA' },
+      { id: 'k-4-demo', at: now - 70 * min, provider: 'demo', key: 'DEMO-3', title: 'Split the deploy pipeline into stages', url: null, links: { ticket: '#demo-ticket-3' }, note: null, how: 'upstream', by: null, session: 'CP' },
+      { id: 'k-3-demo', at: now - 26 * 60 * min, provider: null, key: 'DEMO-6', title: 'Settings page: keep the old URL as a redirect', url: null, links: { ticket: null }, note: null, how: 'reported', by: 'WEB', session: 'WEB' },
+      { id: 'k-2-demo', at: now - 50 * 60 * min, provider: 'demo', key: 'DEMO-5', title: 'Rotate the staging certificates', url: '#demo-ticket-5', links: { ticket: null }, note: null, how: 'task_done', by: null, session: 'OPS' },
     ];
   }
 

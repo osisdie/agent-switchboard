@@ -8,8 +8,11 @@ never touched.
 
   python3 tests/test_done_tickets.py [-v]
 """
+import contextlib
+import io
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -46,6 +49,7 @@ TOKEN_VAL = "abc123" + "def456"
 TOKEN_URL = "https://ex.com/x?" + "tok" + "en=" + TOKEN_VAL                 # a secret query parameter
 
 import done_tickets as dt  # noqa: E402
+import releases as rl  # noqa: E402
 from fake_tracker import FakeTracker  # noqa: E402
 
 DAY = 24 * 3600 * 1000
@@ -56,7 +60,7 @@ def issues():
             "WEB-2": {"id": "u-2", "project": "p1", "data": {"title": "Orders export", "status": "todo"}}}
 
 
-def write_fleet(port, serve_port=None):
+def write_fleet(port, serve_port=None, extra=""):
     text = "approvers: [local]\nrelease_managers: []\nsessions:\n  - code: API\n    cwd: /w\n  - code: WEB\n    cwd: /w\n"
     if serve_port:
         text = "serve:\n  port: %d\n" % serve_port + text
@@ -80,7 +84,7 @@ def write_fleet(port, serve_port=None):
       transition: {method: PATCH, path: "/api/v1/projects/{project}/issues/{id}", body: {status: "{to}"},
                    states: [backlog, todo, in_progress, done, cancelled]}
       take: {transition: in_progress}
-""" % (port, TOKEN_ENV)
+""" % (port, TOKEN_ENV) + extra
     with open(os.path.join(CONF, "fleet.yaml"), "w", encoding="utf-8") as fh:
         fh.write(text)
 
@@ -301,6 +305,108 @@ class LogTests(Base):
         self.assertEqual(dt.query({"limit": ["5"], "away": ["last"]}), (None, 5, "last"))
 
 
+TPL = "https://tracker.example.com/tasks?task={key}"
+LINKS = "releases:\n  links:\n    ticket: \"%s\"\n  ticket_prefixes: [DEMO]\n" % TPL
+
+
+def quiet(fn, *a, **kw):
+    """fn's result and its stderr lines (a dropped template warns once per process)."""
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err):
+        out = fn(*a, **kw)
+    return out, [ln for ln in err.getvalue().splitlines() if ln]
+
+
+def tracker(name, pat, link, **more):
+    return dict({"name": name, "type": "http-json", "base_url": "https://tracker.example.com", "key_pattern": pat,
+                 "get": {"path": "/i/{key}", "link": link}}, **more)
+
+
+class LinkTests(Base):
+    def items(self, *rows_):
+        return {"items": [dict({"id": "k-1-000000", "url": None}, **r) for r in rows_]}
+
+    def test_origin_only(self):
+        for u in ("https://tracker.example.com", "https://tracker.example.com/", "https://tracker.example.com:8443",
+                  " https://tracker.example.com/ ", "https://tracker.example.com/?", "https://tracker.example.com#"):
+            self.assertTrue(dt.origin_only(u), u)
+        for u in ("https://tracker.example.com/DEMO-1", "https://tracker.example.com/?task=DEMO-1",
+                  "https://tracker.example.com/#/DEMO-1", "https://tracker.example.com//x", None, "", 7, "not a url"):
+            self.assertFalse(dt.origin_only(u), u)
+
+    def test_origin_only_url_is_not_kept_or_shown(self):
+        rec, _ = dt.record(HOME, "DEMO-1", "t", "reported", url="https://tracker.example.com/")
+        self.assertIsNone(rec["url"])
+        self.assertIsNone(rows()[0]["url"])
+        # an older record written before the check: reads show it as null
+        with open(os.path.join(HOME, dt.FILE), "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"id": "k-2-000000", "at": 2, "key": "DEMO-2", "title": "old", "how": "reported",
+                                 "url": "https://tracker.example.com"}) + "\n")
+            fh.write(json.dumps({"id": "k-3-000000", "at": 3, "key": "DEMO-3", "title": "deep", "how": "reported",
+                                 "url": "https://code.example.com/group/app/-/merge_requests/3"}) + "\n")
+        got = {r["key"]: r["url"] for r in dt.page(HOME)["items"]}
+        self.assertIsNone(got["DEMO-2"])
+        self.assertEqual(got["DEMO-3"], "https://code.example.com/group/app/-/merge_requests/3")
+        self.assertEqual({r["key"]: r["url"] for r in rows()}["DEMO-2"], "https://tracker.example.com",
+                         "the file is not rewritten")
+
+    def test_prefix_template(self):
+        cfg = {"releases": {"links": {"ticket": TPL}, "ticket_prefixes": ["DEMO", "OPS"]}}
+        mr = "https://code.example.com/group/app/-/merge_requests/9"
+        out = rl.with_done_links(self.items({"key": "DEMO-123", "url": mr},
+                                            {"key": "OPS-7", "url": "https://tracker.example.com/tasks?task=OPS-7"},
+                                            {"key": "OTHER-1", "url": mr}, {"key": "DEMO-x"}, {"key": "demo-1"}), cfg)
+        got = [(i["key"], i["links"]["ticket"], i["url"]) for i in out["items"]]
+        self.assertEqual(got, [("DEMO-123", "https://tracker.example.com/tasks?task=DEMO-123", mr),
+                               ("OPS-7", "https://tracker.example.com/tasks?task=OPS-7", None),   # same as the link
+                               ("OTHER-1", None, mr),                                            # no prefix match
+                               ("DEMO-x", None, None), ("demo-1", None, None)])
+
+    def test_no_config_is_null(self):
+        out = rl.with_done_links(self.items({"key": "DEMO-1"}), {})
+        self.assertEqual(out["items"][0]["links"], {"ticket": None})
+        self.assertEqual(rl.with_done_links({"items": []}, {}), {"items": []})
+
+    def test_key_is_encoded(self):
+        lc = {"trackers": [], "fallback": (re.compile(r"^.*$"), "https://tracker.example.com/t/{key}")}
+        self.assertEqual(rl.ticket_link("A#1", lc), "https://tracker.example.com/t/A%231")
+        self.assertEqual(rl.ticket_link("A.b_c-1", lc), "https://tracker.example.com/t/A.b_c-1")
+        self.assertIsNone(rl.ticket_link("a b", lc), "not a KEY")
+        self.assertIsNone(rl.ticket_link(None, lc))
+
+    def test_tracker_link_reused(self):
+        cfg = {"tickets": {"trackers": [tracker("one", "^(DEMO|OPS)-[0-9]+$", "https://one.example.com/browse/{key}"),
+                                        tracker("two", "^TWO-[0-9]+$", "https://two.example.com/x/{id}")]},
+               "releases": {"links": {"ticket": TPL}, "ticket_prefixes": ["DEMO", "LAST"]}}
+        out, _ = quiet(rl.with_done_links, self.items({"key": "DEMO-1", "provider": "one"}, {"key": "TWO-5"},
+                                                      {"key": "LAST-2"}), cfg)
+        self.assertEqual([i["links"]["ticket"] for i in out["items"]],
+                         ["https://one.example.com/browse/DEMO-1",            # the tracker wins over the fallback
+                          "https://two.example.com/x/TWO-5",                  # {id} is the key without resolve
+                          "https://tracker.example.com/tasks?task=LAST-2"])   # else the prefixes fallback
+
+    def test_ambiguous_and_resolve_trackers(self):
+        cfg = {"tickets": {"trackers": [tracker("a", "^DEMO-[0-9]+$", "https://a.example.com/{key}"),
+                                        tracker("b", "^DEMO-[0-9]+$", "https://b.example.com/{key}"),
+                                        tracker("c", "^RES-[0-9]+$", "https://c.example.com/{id}",
+                                                resolve={"path": "/r", "set": {"id": "$.id"}})]}}
+        out, _ = quiet(rl.with_done_links, self.items({"key": "DEMO-1"}, {"key": "RES-1"}), cfg)
+        self.assertEqual([i["links"]["ticket"] for i in out["items"]], [None, None])
+
+    def test_bad_templates_are_rejected(self):
+        rl._WARNED.clear()   # noqa: SLF001
+        for bad in ("http://tracker.example.com/{key}", "https://{key}.example.com/x", "https://u@tracker.example.com/{key}",
+                    "https://tracker.example.com/{nope}/{key}", "https://tracker.example.com/static", "javascript:alert(1)//{key}"):
+            cfg = {"releases": {"links": {"ticket": bad}, "ticket_prefixes": ["DEMO"]}}
+            out, warns = quiet(rl.with_done_links, self.items({"key": "DEMO-1"}), cfg)
+            self.assertIsNone(out["items"][0]["links"]["ticket"], bad)
+            self.assertTrue(all("tracker.example.com" not in w for w in warns), "a warning never repeats the template")
+            rl._WARNED.clear()   # noqa: SLF001
+        # a filled link over 500 bytes is null, the template itself is fine
+        lc = {"trackers": [], "fallback": (re.compile(r"^.*$"), "https://tracker.example.com/" + "p" * 400 + "/{key}")}
+        self.assertIsNone(rl.ticket_link("K" * 99, lc))
+
+
 class CliTests(Base):
     def test_done_and_list(self):
         code, out, err = board("ticket", "done", "WEB-1", "--title", "Login %s fixed" % FAKE_PAT, "--from", "WEB",
@@ -345,6 +451,19 @@ class CliTests(Base):
                              "--url", TOKEN_URL)
         self.assertEqual(code, 0, err)
         self.assertNotIn(TOKEN_VAL, json.dumps(rows()))
+
+    def test_cli_origin_only_url(self):
+        for i, u in enumerate(("https://tracker.example.com", "https://tracker.example.com/")):
+            code, out, err = board("ticket", "done", "WEB-%d" % (40 + i), "--title", "t", "--from", "WEB", "--url", u)
+            self.assertEqual(code, 0, err)
+            self.assertIn("warning: --url is only an origin", err)
+            self.assertNotIn("tracker.example.com", err, "the url is not echoed")
+            self.assertIn("recorded", out)
+        self.assertEqual([r["url"] for r in rows()], [None, None])
+        code, _, err = board("ticket", "done", "WEB-50", "--title", "t", "--from", "WEB",
+                             "--url", "https://tracker.example.com/WEB-50")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(rows()[-1]["url"], "https://tracker.example.com/WEB-50")
 
 
 class SourceTests(Base):
@@ -466,6 +585,26 @@ class RouteTests(Base):
         st, out = self.get("/api/done-tickets?limit=1")
         self.assertEqual(out["items"][0]["key"], "WEB-30")
         self.assertNotIn("owner@example.com", json.dumps(out), "a non-owner gets a role label")
+
+    def test_links_route(self):
+        write_fleet(self.tr.port, serve_port=self.port, extra=LINKS)
+        mr = "https://code.example.com/group/app/-/merge_requests/4"
+        board("ticket", "done", "DEMO-4", "--title", "with a merge request", "--from", "WEB", "--url", mr)
+        board("ticket", "done", "DEMO-5", "--title", "same as the link", "--from", "WEB",
+              "--url", "https://tracker.example.com/tasks?task=DEMO-5")
+        board("ticket", "done", "WEB-60", "--title", "no template", "--from", "WEB")
+        with open(os.path.join(HOME, dt.FILE), "a", encoding="utf-8") as fh:   # written before the check
+            fh.write(json.dumps({"id": "k-9999999999999-000000", "at": 9999999999999, "key": "DEMO-6", "title": "old",
+                                 "how": "reported", "url": "https://tracker.example.com/"}) + "\n")
+        st, out = self.get("/api/done-tickets")
+        self.assertEqual(st, 200)
+        got = {i["key"]: (i["links"]["ticket"], i["url"]) for i in out["items"]}
+        self.assertEqual(got, {"DEMO-6": ("https://tracker.example.com/tasks?task=DEMO-6", None),
+                               "DEMO-5": ("https://tracker.example.com/tasks?task=DEMO-5", None),
+                               "DEMO-4": ("https://tracker.example.com/tasks?task=DEMO-4", mr),
+                               "WEB-60": (None, None)})
+        self.assertIn("links_sig", self.state()["releases"])
+        self.assertNotIn("tracker.example.com", json.dumps(self.state()), "the state carries no link")
 
     def test_away_window(self):
         board("ticket", "done", "WEB-20", "--title", "before", "--from", "WEB")

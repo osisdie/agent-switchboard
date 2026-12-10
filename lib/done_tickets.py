@@ -16,8 +16,10 @@ $BOARD_HOME/tickets/done.jsonl (0600), one record per line, written under ticket
 
 Every source goes through record(): the title and the note are cleaned (one line, control
 characters dropped, "[BOARD" defanged), scrubbed by the secret guard and cut to 200 characters; a
-url is kept only when it is https. A ticket already recorded within 24 h (same KEY, and the same
-tracker or either one unnamed), or the same task at any time, is a duplicate: nothing is written.
+url is kept only when it is https and more than an origin (origin_only: https://host or
+https://host/ names no ticket; reads drop such a url from older records too). A ticket already
+recorded within 24 h (same KEY, and the same tracker or either one unnamed), or the same task at
+any time, is a duplicate: nothing is written.
 Retention: 90 days and at most 2000 records, trimmed on write.
 
 The away window: `board away off` (and an owner-away file removed by hand) writes
@@ -35,6 +37,7 @@ import secrets
 import sys
 import time
 import unicodedata
+import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import away  # noqa: E402
@@ -109,6 +112,18 @@ def clean_url(u):
     if not isinstance(u, str) or not u.strip() or url_problem(u):
         return None
     return guard.scrub(u.strip())
+
+
+def origin_only(u):
+    """True for a url that is only an origin, https://host[:port] with no path (or "/"), query or
+    fragment: it names no ticket, so the done log neither keeps nor shows it."""
+    if not isinstance(u, str) or not u.strip():
+        return False
+    try:
+        p = urllib.parse.urlsplit(u.strip())
+    except ValueError:
+        return False
+    return bool(p.netloc) and p.path in ("", "/") and not p.query and not p.fragment
 
 
 def parse_ref(ref):
@@ -220,8 +235,9 @@ def record(home, ref, title, how, by=None, url=None, note=None, session=None, ta
     if by is not None and not (isinstance(by, str) and CODE_RE.fullmatch(by)):
         raise Bad("--from must be a session code (letters, digits and _ . : @ -, at most 64)")
     now = now_ms() if now is None else int(now)
+    url = None if origin_only(url) else clean_url(url)
     rec = {"id": "k-%d-%s" % (now, secrets.token_hex(3)), "at": now, "provider": prov, "key": key,
-           "title": title, "url": clean_url(url), "note": clean(note) or None, "how": how, "by": by,
+           "title": title, "url": url, "note": clean(note) or None, "how": how, "by": by,
            "session": clean(session, 64) or None, "task_id": clean(task_id, 80) or None}
     with _locked(home):
         rows = load(home)
@@ -312,8 +328,13 @@ def _in(r, win):
 
 
 def view(r):
-    return {k: r.get(k) for k in ("id", "at", "provider", "key", "title", "url", "note", "how", "by",
-                                  "session", "task_id")}
+    """A record as read (GET /api/done-tickets, `--list`): an origin-only url, which records written
+    before origin_only existed may hold, reads as null."""
+    out = {k: r.get(k) for k in ("id", "at", "provider", "key", "title", "url", "note", "how", "by",
+                                 "session", "task_id")}
+    if origin_only(out["url"]):
+        out["url"] = None
+    return out
 
 
 def page(home, before=None, limit=PAGE_LIMIT, window=None):

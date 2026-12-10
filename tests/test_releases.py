@@ -464,7 +464,7 @@ class LinkTests(Base):
                     '      get: {link: "https://third.example.com/i/{id}"}\n')
         row, warns = self.warnings(lambda: rl.with_links(rl.current(HOME))["repos"][0])
         self.assertEqual([x["key"] for x in row["latest"]["ticket_links"]], ["API-3"], "WEB-12 is ambiguous, DEF-9 needs an id")
-        self.assertEqual(warns, ["board: fleet.yaml tickets.trackers[2] not reused for release notes: needs resolve"], warns)
+        self.assertEqual(warns, ["board: fleet.yaml tickets.trackers[2] not reused for ticket links: needs resolve"], warns)
 
     def test_tracker_patterns_must_be_simple(self):
         ok = {"^(WEB|API)-[0-9]+$": "^(?:WEB|API)-[0-9]{1,16}$", "^ABC-[0-9]{1,6}$": "^(?:ABC)-[0-9]{1,6}$",

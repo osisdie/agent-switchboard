@@ -36,7 +36,8 @@ usage: board ticket get REF [--refresh] [--json]
               moved REF to done in its tracker runs it with its own code in --from (a session of
               this board, else unknown_session, exit 2). No tracker call; the title and note are
               scrubbed and cut to 200 characters, the url must be https, without a user or
-              password, at most 500 bytes. The same KEY again within 24 h is a duplicate: nothing
+              password, at most 500 bytes; a url that is only an origin (https://host) is not
+              stored (a warning, exit 0). The same KEY again within 24 h is a duplicate: nothing
               is written, exit 0.
               --list: the newest first (default 20, at most 100).
 
@@ -274,6 +275,12 @@ def cmd_done(args):
     if why:
         sys.stderr.write("board ticket: %s\n" % why)
         return 2
+    if "--url" in op and done_tickets.origin_only(op["--url"]):
+        # a bare https://host names no ticket: warn, keep going without it (never fail the caller)
+        sys.stderr.write("board ticket: warning: --url is only an origin (no path); not stored. Give the "
+                         "ticket's own page, or leave --url out: the board links the KEY itself when "
+                         "fleet.yaml has a ticket link template\n")
+        op.pop("--url")
     home = fleet.ensure_home()
     if not writes.known_session(home, op["--from"]):
         sys.stderr.write("board ticket: unknown_session: --from %s is not a session on this board (fleet.yaml or the "

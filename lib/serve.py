@@ -1411,7 +1411,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         """GET /api/done-tickets?before=&limit=&away=: the done-tickets list, newest first (lib/
         done_tickets.py). Any identity that may read the board, like GET /api/messages; titles were
         scrubbed when they were recorded, and the same viewer filter applies (emails: owners only).
-        Local files only: never a tracker call."""
+        Each item gets links.ticket, built here from the same fleet.yaml ticket link templates as
+        release notes (releases.with_done_links). Local files only: never a tracker call."""
         qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query, keep_blank_values=True)
         try:
             before, limit, which = done_tickets.query(qs)
@@ -1425,6 +1426,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             out = done_tickets.page(home, before, limit, win)
         out["away"] = done_tickets.away_windows(home)
         cfg = fleet.load_fleet()
+        releases.with_done_links(out, cfg)    # links.ticket from fleet.yaml templates (server-built)
         return self.send_json(200, self.viewer_mask(guard.scrub_tree(out), ident, via, cfg))
 
     def releases_get(self, ident, via):
