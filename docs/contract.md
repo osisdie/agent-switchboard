@@ -493,7 +493,9 @@ The outcome is compared with the board's recorded answer and the result kept in
   sent, the decision untouched, logged `result: "busy"`;
 - exit 3 (nothing sent, `stale`) unless the state still shows that `tool_use_id` and
   `summary_sha256` pending in that pane, the last `press.lines` lines match `press.question_regex`
-  (default `Enter to select.*navigate`, the picker footer), and the start of the question (≥ 8
+  (default `[Ee]nter to select.*navigate|navigate.*[Ee]nter to select`, the picker footer:
+  `Enter to select · ↑/↓ to navigate · Esc to cancel`, or since Claude Code 2.1.34x
+  `↑/↓ to navigate · enter to select · esc to cancel`), and the start of the question (≥ 8
   characters, whitespace ignored) or every option label in order is visible. When the question
   was clipped (`questions_clipped`), both are needed: its start, which is never in the clipped
   tail, and every label in order after its last occurrence. The comparison ignores whitespace and
@@ -585,7 +587,8 @@ time: a digit picks an option and moves to the next question; after the last one
 `1. Submit answers`, `2. Cancel`, no footer) waits, and its digit submits. A question holding a
 newline is drawn in a box: `│ ` before each of its lines, the lines it wraps too (mid-word in CJK
 text), on the question screen and on the review screen; on a narrow pane the footer wraps
-(`… · Esc to` / `cancel`), which `press.question_regex` still matches on its first line.
+(`… · Esc to` / `cancel`, or `… · esc to` / `cancel`), which `press.question_regex` still
+matches on its first line.
 
 - `board answer <id> --form-file <path> --by <who>`: the same with free text for some questions.
   The file holds `[{"question_index": 0, "option": 2}, {"question_index": 1, "text": "..."}, ...]`:
@@ -4399,8 +4402,8 @@ flag for a running session; the `/remote-control` slash command (alias `/rc`) to
   never consented, the consent dialog opens: Escape → `consent`.
 - **When the board presses Escape.** Only into one of Claude's Remote Control dialogs, recognized
   on screen: no input box anywhere, nothing running (`busy_regex`), a dialog footer
-  (`dialog_regex`, "Enter to select|confirm") and above it the dialog's own rows, each a whole
-  row of its own: "Disconnect this session", "Show QR code" and "Continue", or "Enable Remote
+  (`dialog_regex`, `[Ee]nter to (select|confirm)`: "Enter to select", "enter to confirm", …)
+  and above it the dialog's own rows, each a whole row of its own: "Disconnect this session", "Show QR code" and "Continue", or "Enable Remote
   Control" (`rc_consent_title_regex`) and "Never mind" (`rc_consent_regex`). Only the lines
   between the last echoed command and the footer count; when the echo has scrolled away, only the
   block right above the footer (up to 8 lines, to the first blank line). In those dialogs Escape is "Continue" / "Never

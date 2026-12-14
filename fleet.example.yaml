@@ -222,7 +222,9 @@ serve:
 # toggled by their numbers, then `next_key` (Right or Tab) moves on.
 press:
   prompt_regex: 'Do you want to (proceed|make this edit|create|overwrite|allow)'
-  question_regex: 'Enter to select.*navigate'
+  # the picker footer, either order and case: "Enter to select · ↑/↓ to navigate · Esc to cancel"
+  # or "↑/↓ to navigate · enter to select · esc to cancel" (grep -E and awk: no inline flags)
+  question_regex: '[Ee]nter to select.*navigate|navigate.*[Ee]nter to select'
   free_text_label: 'Type something'
   tabbar_regex: '^[[:space:]]*←.*(☐|☒).*Submit.*→'
   review_regex: 'Review your answers'

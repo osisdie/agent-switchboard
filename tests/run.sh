@@ -727,6 +727,23 @@ eq "...one send-keys" "$(sent_keys)" "1"
 eq "...decision relayed" "$(dj "$d" .status)" "relayed"
 qdone tu_q4
 
+# Claude Code 2.1.34x: the footer lowercase and in another order ("↑/↓ to navigate · enter to
+# select · esc to cancel"). Both phrases must sit on one line.
+newfoot() { sed 's/^Enter to select · \(.*\) to navigate · Esc to/\1 to navigate · enter to select · esc to/'; }
+d="$(askq tu_q4n "$Q1")"; "$B" answer "$d" "Blue" --by user-1 >/dev/null
+: > "$FAKE_TMUX_LOG"
+FAKE_TMUX_SCREEN="$(qscreen | newfoot)" press CP answer --expect tu_q4n
+eq "new footer ('↑/↓ to navigate · enter to select') -> press ok, key 2" "$?/$(grep '^send-keys' "$FAKE_TMUX_LOG" | tail -1)" "0/send-keys -t %42 2"
+qdone tu_q4n
+d="$(askq tu_q4o "$Q1")"; "$B" answer "$d" "Blue" --by user-1 >/dev/null
+: > "$FAKE_TMUX_LOG"
+FAKE_TMUX_SCREEN="$(qscreen | sed 's/^Enter to select · .*/press enter to select a color/')" press CP answer --expect tu_q4o
+eq "'enter to select' without 'navigate' on its line -> exit 7, nothing sent" "$?/$(sent_keys)" "7/0"
+"$B" answer "$d" "Blue" --by user-1 >/dev/null   # exit 7 put the decision back to pending
+FAKE_TMUX_SCREEN="$(qscreen | sed 's/^Enter to select · .*/↑\/↓ to navigate\nenter to select · esc to cancel/')" press CP answer --expect tu_q4o
+eq "'navigate' and 'enter to select' on two lines -> exit 7, nothing sent" "$?/$(sent_keys)" "7/0"
+qdone tu_q4o
+
 # Free text runs three screen checks: before any key, after the "Type something" key, after typing.
 # seqpress TOOL_USE_ID SCREEN1 SCREEN2 SCREEN3 — one fake-tmux screen per capture, in order.
 seqpress() {
@@ -1420,6 +1437,13 @@ d="$(askq tu_rz "$Q2F")"; "$B" answer "$d" --options 2,2 --by user-1 >/dev/null
 seqpress tu_rz "$(mq_q1)" "$(mq_q1)" "$(mq_q2)" "$(mq_review Blue Large; printf '%s\n%s\n· Esc to cancel\n\n' "$MQ_RULE" "Enter to select · Tab/Arrow keys to navigate")"
 eq "a three-word tail ('· Esc to cancel') right below the footer, the last line -> ok" "$?/$(keys_sent)" "0/send-keys -t %42 2|send-keys -t %42 2|send-keys -t %42 1|"
 qdone tu_rz
+# The same form with the 2.1.34x footer (lowercase, "navigate" first), wrapped under the review.
+d="$(askq tu_rn2 "$Q2F")"; "$B" answer "$d" --options 2,2 --by user-1 >/dev/null
+seqpress tu_rn2 "$(mq_q1 | newfoot)" "$(mq_q1 | newfoot)" "$(mq_q2 | newfoot)" \
+  "$(mq_review Blue Large; printf '%s\n%s\n' "$MQ_RULE" "$(printf 'Tab/Arrow keys to navigate · enter to select · esc to\ncancel')")"
+eq "form with the new footer, wrapped under the review -> ok" "$?/$(keys_sent)" "0/send-keys -t %42 2|send-keys -t %42 2|send-keys -t %42 1|"
+qdone tu_rn2
+rv_refuse tu_rn3 "a sentence right after the new footer" "$(printf '%s\n%s\nplease check the copy first' "$MQ_RULE" "Tab/Arrow keys to navigate · enter to select · esc to cancel")"
 # A form taller than press.lines (30): question 1 holds 26 more lines, so on its screen and on the
 # review screen the tab bar sits more than 30 lines above the bottom. The whole visible pane counts.
 Q2T="$(jq -c --arg q "Which color for the banner?$(for k in $(seq 1 26); do printf '\nNote %02d.' "$k"; done)" '.[0].question = $q' <<<"$Q2F")"

@@ -42,8 +42,10 @@ DEFAULTS = {
         "lines": 30,
         "allow_keys": ["1"],
         "deny_keys": ["Escape"],
-        # AskUserQuestion picker footer ("Enter to select · ↑/↓ to navigate · Esc to cancel").
-        "question_regex": r"Enter to select.*navigate",
+        # AskUserQuestion picker footer, in either order and case: "Enter to select · ↑/↓ to
+        # navigate · Esc to cancel" (older Claude Code) or "↑/↓ to navigate · enter to select · esc
+        # to cancel" (2.1.34x). Both phrases on one line. Read by grep -E and awk: no inline flags.
+        "question_regex": r"[Ee]nter to select.*navigate|navigate.*[Ee]nter to select",
         # The picker row that takes free text ("4. Type something.").
         "free_text_label": r"Type something",
         # A form of several questions: the tab bar above it ("←  ☐ Color  ☐ Size  ✔ Submit  →"), the
@@ -83,8 +85,9 @@ DEFAULTS = {
         "rule_regex": r"^\u2500{8,}",
         "busy_regex": r"esc to interrupt",
         # The footer of Claude's dialogs and pickers ("Enter to select · Esc to continue",
-        # "Enter to confirm · Esc to cancel").
-        "dialog_regex": r"Enter to (select|confirm)",
+        # "Enter to confirm · Esc to cancel"; 2.1.34x writes the picker's in lowercase: "↑/↓ to
+        # navigate · enter to select · esc to cancel"). Either case.
+        "dialog_regex": r"[Ee]nter to (select|confirm)",
         # A vim-mode prompt (Enter does not submit there) or another mode line: refused.
         "mode_regex": r"-- (NORMAL|VISUAL|VISUAL LINE) --",
         "retry_minutes": 10,
