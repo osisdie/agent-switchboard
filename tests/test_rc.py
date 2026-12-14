@@ -890,6 +890,17 @@ class Round3Test(unittest.TestCase):
         self.assertEqual((rc_, sent()), (6, ["-l|--|/remote-control", "Enter"]), out)
         self.assertNotIn("consent", out)
 
+    def test_lowercase_footers(self):
+        # Claude Code 2.1.34x draws its picker footers in lowercase ("↑/↓ to navigate · enter to
+        # select · esc to cancel"): dialog_regex takes either case.
+        lower = dialog("Continue").replace("Enter to select · Esc to continue", "↑/↓ to navigate · enter to select · esc to continue")
+        self.assertEqual(actions.rc_dialog(self.lines(lower), self.c), "disconnect")
+        consent = CONSENT.replace("Enter to confirm · Esc to cancel", "enter to confirm · esc to cancel")
+        self.assertEqual(actions.rc_dialog(self.lines(consent), self.c), "consent")
+        below = screen(below=["  ↑/↓ to navigate · enter to select · esc to cancel"])
+        self.assertEqual(actions.idle_screen(self.lines(below), self.c), "a dialog is open")
+        self.assertEqual(actions.idle_screen(self.lines(screen(below=["  press enter to send"])), self.c), None)
+
     def test_fresh_counts_not_positions(self):
         L = self.lines
         before = screen("❯ /remote-control", above=[self.U, "  s1", "  s2", "  s3", "  s4"])
