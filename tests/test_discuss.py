@@ -279,6 +279,12 @@ class Notes(Base):
         self.assertEqual(self.note(self.d, "x" * 1001)[0], 2)
         self.assertEqual(self.note(self.d, "x" * 1000)[0], 0)
         self.assertEqual(self.note(self.d, "   ")[0], 2)
+        # only format characters: empty once cleaned, refused like an empty note
+        rc, _, err = self.note(self.d, "\u200b\u200d\u2060")
+        self.assertEqual(rc, 2)
+        self.assertIn("needs text", err)
+        self.assertEqual(board("discuss", "new", "--from", "API", "--title", "\u200b\u202e")[0], 2)
+        self.assertEqual(len(lines(self.d)), 1)
 
     def test_reply_to_and_refs(self):
         _, out, _ = self.note(self.d, "--kind", "question", "Monitoring first?")
@@ -381,6 +387,12 @@ class Caps(Base):
         self.assertEqual(rc, 2)
         self.assertIn("retry in 10 minute", err)
         self.assertEqual(len(self.refused("rate")), 1)
+        # a refused write right after a daily sweep keeps swept_at, so the next one does not re-scan
+        r = rj(os.path.join(HOME, "discuss", "rate.json"))
+        r["swept_at"] = T0 + 200 - DAY - 1
+        wj(os.path.join(HOME, "discuss", "rate.json"), r)
+        self.assertEqual(self.note(self.d, "32nd", now=T0 + 250)[0], 2)
+        self.assertEqual(rj(os.path.join(HOME, "discuss", "rate.json"))["swept_at"], T0 + 250)
         self.assertNotIn("WEB", rj(os.path.join(HOME, "discuss", "rate.json"))["writes"])
         # another session is not limited by API's writes; API again after the window
         in_session("WEB")

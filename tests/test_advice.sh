@@ -202,12 +202,13 @@ import advice, fleet
 home, did, at = fleet.board_home(), sys.argv[2], int(sys.argv[3])
 with advice.locked(home):
     advice.record_asked(home, "API", ["%d:%s:propose" % (at, did), "garbage", "1:../x:weigh", "1:%s:vote" % did], at + 5000)
+    advice.record_asked(home, "../bad", ["%d:%s:weigh" % (at, did)], at + 6000)
 rows = [r for r in advice.asked(home, did) if r["to"] == "API"]
 print(json.dumps([[r["first_at"] - at, r["last_at"] - at, r["kind"]] for r in rows]))
 PY
 )"
 eq "  read deduped by (did, to): first and last time, the latest kind" "$dedupe" '[[0, 5000, "propose"]]'
-eq "  keys that do not parse are skipped" "$(grep -c 'garbage\|\.\./x\|vote' "$ASKED")" "0"
+eq "  keys that do not parse (and a bad session code) are skipped" "$(grep -c 'garbage\|\.\./x\|\.\./bad\|vote' "$ASKED")" "0"
 eq "  advice.py asked --json" "$(python3 "$REPO/lib/advice.py" asked "$d1" --json | jq -r '[.[] | .to] | join(",")')" "API"
 retain="$(python3 - "$REPO" "$later" <<'PY'
 import json, os, sys

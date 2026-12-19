@@ -326,14 +326,30 @@ def _notify_full(home):
         pass
 
 
+def _first_line(path):
+    """The first line of a file, parsed (only a whole line); None when it cannot be read."""
+    try:
+        with open(path, "rb") as fh:
+            ln = fh.readline(64 * 1024)
+    except OSError:
+        return None
+    if not ln.endswith(b"\n"):
+        return None
+    try:
+        r = json.loads(ln.decode("utf-8", "replace"))
+    except ValueError:
+        return None
+    return r if isinstance(r, dict) else None
+
+
 def _topics_of(home, code, now):
     """t- topics CODE opened in the last TOPICS_MS (their first line)."""
     n = 0
     for tid in _files(home):
         if not TOPIC_RE.fullmatch(tid):
             continue
-        rows, _ = _read_raw(file_of(home, tid))
-        if rows and _is_topic(rows[0]) and rows[0].get("from") == code and now - _int(rows[0].get("at")) < TOPICS_MS:
+        t = _first_line(file_of(home, tid))
+        if _is_topic(t) and t.get("from") == code and now - _int(t.get("at")) < TOPICS_MS:
             n += 1
     return n
 
@@ -498,12 +514,15 @@ def add_note(home, tid, frm, text="", kind=None, to=(), reply_to=None, refs=(), 
         audit(home, "refused", code, topic=tid, reason=exc.reason, now=now)
         raise
     text = clean(text)
+    if not text.strip() and not refs:
+        raise Bad("a note needs text (or --ref for a link)")
     now = now_ms() if now is None else int(now)
     with locked(home):
         r = _rate_load(home)
         if now - _int(r.get("swept_at")) >= SWEEP_MS:
             _sweep(home, now)
             r["swept_at"] = now
+            _rate_save(home, r)          # saved now: a refused write must not sweep again
         try:
             _caps(home, code, tid, False, now, r)
         except Bad as exc:
@@ -544,12 +563,15 @@ def new_topic(home, frm, title, to=(), now=None):
         audit(home, "refused", code, reason=exc.reason, now=now)
         raise
     title = clean(title, one_line=True)
+    if not title.strip():
+        raise Bad("a topic needs --title")
     now = now_ms() if now is None else int(now)
     with locked(home):
         r = _rate_load(home)
         if now - _int(r.get("swept_at")) >= SWEEP_MS:
             _sweep(home, now)
             r["swept_at"] = now
+            _rate_save(home, r)          # saved now: a refused write must not sweep again
         try:
             _caps(home, code, None, True, now, r)
         except Bad as exc:

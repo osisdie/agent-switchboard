@@ -3870,7 +3870,8 @@ $BOARD_HOME/discuss/rate.json    # {writes: {CODE: [ms, ...]}, swept_at, full_no
   follow-up).
 - `board discuss new --from <CODE> --title "<topic>" [--to A,B]` opens a free topic for a discussion
   that is not a board ask yet and prints its id (`t-<ms>-<6 hex>`). The title is one line of at
-  most 200 characters, with the same text rules as a note.
+  most 200 characters, with the same text rules as a note. Topic ids (`t-<ms>-<6 hex>`) and task ids
+  (`t-<sec>-<8 hex>`) share the `t-` prefix and are told apart by the length of the hex part.
 - `board discuss show <id> [--json]`: the topic (if any) and the notes, oldest first. In JSON each
   note has `NOTE_KEYS` plus `type: "note", formal: false`. `board discuss ls [--json]`: one row per
   file `{id, title, notes, from, last_at}`, newest first. Both scrub their output again.
@@ -3881,9 +3882,11 @@ $BOARD_HOME/discuss/rate.json    # {writes: {CODE: [ms, ...]}, swept_at, full_no
   word. The default is `comment`, or `link` when only `--ref` is given. Any other `--kind` exits 2.
   So does a note whose text, with whitespace removed and lowercased, is exactly `agree`, `object`,
   `approve`, `reject` or `vote` (hint: `formal stance: board advise / board consensus vote`).
-- **Identity:** `--from` must be a fleet.yaml session (code or alias; stored as the code), and the
-  command must run inside that session (lib/committee.py `verify`, the check `board advise` uses: the
-  first ancestor with a registry entry). Otherwise exit 4, audited with `reason: "identity"`. As for
+- **Identity:** `--from` must be a fleet.yaml session (code or alias; stored as the code); a code
+  that is not one exits 2 (usage) and is not audited. The command must also run inside that session
+  (lib/committee.py `verify`, the check `board advise` uses: the first ancestor with a registry
+  entry). Exit 4 means a fleet session, but not the one this command runs in; it is audited with
+  `reason: "identity"`. As for
   `board resolve --from`, this is not a security boundary: it stops a session from writing under the
   wrong name by mistake.
 - `--to`: fleet.yaml sessions (codes or aliases, comma-separated or repeated; at most 20), else exit 2.
@@ -3920,8 +3923,8 @@ $BOARD_HOME/discuss/rate.json    # {writes: {CODE: [ms, ...]}, swept_at, full_no
 
 **Linking an ask to where it came from.** `board ask --ref <d-…|c-…|t-…>` (repeatable, at most 5)
 stores the link as the decision's `follows` (see "decisions/<id>.json"). A consensus item whose
-`--ref` happens to be a `d-…` id is read as the same kind of link; the consensus format does not
-change.
+`--ref` happens to be a `d-…` id is read as the same kind of link (read by the chain view; not
+yet); the consensus format does not change.
 
 ## Owner availability (do not disturb)
 

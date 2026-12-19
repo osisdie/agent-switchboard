@@ -31,8 +31,10 @@ Usage (through `board advise ...`):
   advice.py show ID [--json]             one decision's advice
   advice.py digest [CODE] [--json]       the low-priority digest due now, one block per session
   advice.py sent DIGEST_ID [...]         BOARD sent these digests (records them; never sent twice)
-  advice.py asked [ID] [--json]          when each session was asked about each decision (advice/asked.jsonl)
   (bin/board checks first that the caller is the operator: board advise digest|sent --from BOARD)
+
+Internal (lib only, not a `board advise` command; read by the chain view later):
+  advice.py asked [ID] [--json]          when each session was asked about each decision (advice/asked.jsonl)
 """
 import contextlib
 import fcntl
@@ -446,6 +448,8 @@ def record_asked(home, to, keys, now):
     """(advice-digest.lock held) one {did, to, kind, at} line per digest key that parses; the advice
     records are never touched. Appends, or trims (retention, line cap) and rewrites the file."""
     new = []
+    if not isinstance(to, str) or not CODE_RE.fullmatch(to):
+        return
     for k in keys or []:
         m = ASKED_KEY_RE.fullmatch(k) if isinstance(k, str) else None
         if m and DEC_RE.fullmatch(m.group(2)):
