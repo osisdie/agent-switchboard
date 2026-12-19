@@ -134,8 +134,16 @@ jobs:
         run: python3 tests/test_bgwork.py -v
       - name: background work page check (skips without python playwright)
         run: python3 tests/test_page_bgwork.py -v
-      - name: decision chain page check (skips without python playwright)
-        run: python3 tests/test_page_chain.py -v
+      - name: playwright for the decision chain page check (pinned; its own Chromium, in a venv)
+        run: |
+          sudo apt-get install -y -q python3-venv
+          python3 -m venv --system-site-packages /tmp/pw
+          /tmp/pw/bin/pip install -q playwright==1.58.0
+          /tmp/pw/bin/python -m playwright install --with-deps chromium
+      - name: decision chain page check (must run here; a missing browser fails)
+        env:
+          CHAIN_PAGE_REQUIRED: "1"
+        run: /tmp/pw/bin/python tests/test_page_chain.py -v
       - name: askers tests
         env:
           ASKERS_REQUIRE_CRYPTO: "1"

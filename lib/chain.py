@@ -135,7 +135,9 @@ TASK_KEYS = ("id", "title", "status", "gates", "pr", "ticket")
 GATE_KEYS = ("stage", "gate", "decision_id", "status")
 GATE_STATUSES = ("pending", "approved", "rejected", "skipped")
 PR_STATES = ("open", "merged", "closed")
-STANCE_COUNT = {"recommend": "agree", "agree": "agree", "object": "object"}
+# Spec §4.3: a recommendation is its own count, not an agree (the mock: WEB recommends, API agrees →
+# "agree 1 · object 0 · no stance 1").
+STANCE_COUNT = {"recommend": "recommend", "agree": "agree", "object": "object"}
 VOTE_COUNT = {"agree": "agree", "object": "object"}
 VISIBLE = ("deciders", "viewers")
 
@@ -205,7 +207,8 @@ def _load(home):
     decisions, consensus, msgs, tasks, recs, topics = {}, {}, {}, {}, {}, {}
     for path in glob.glob(os.path.join(home, "decisions", "*.json")):
         d = _read_json(path)
-        if isinstance(d, dict) and isinstance(d.get("id"), str) and d["id"] == os.path.basename(path)[:-5]:
+        if (isinstance(d, dict) and isinstance(d.get("id"), str) and DEC_RE.fullmatch(d["id"])
+                and d["id"] == os.path.basename(path)[:-5]):
             decisions[d["id"]] = d
     for path in glob.glob(os.path.join(home, "consensus", "c-*.json")):
         c = _read_json(path)
@@ -355,6 +358,13 @@ def _follows(d):
     return [x for x in (d.get("follows") or []) if isinstance(x, str) and LINK_RE.fullmatch(x)][:5]
 
 
+def _visible_ref(ref, notes_ok):
+    """A consensus item's free-form ref as served: a free topic's id only for a reader of notes."""
+    if isinstance(ref, str) and TOPIC_RE.fullmatch(ref.strip()) and not notes_ok:
+        return None
+    return ref
+
+
 def _con_ref(c):
     r = c.get("ref")
     return r.strip() if isinstance(r, str) and DEC_RE.fullmatch(r.strip()) else None
@@ -405,7 +415,7 @@ class _Chain:
         d = self.data["decisions"][did]
         row = decision_row(d, by_sid=self.by_sid)
         qid = "q:" + did
-        q = {k: row.get(k) for k in ("kind", "source", "question", "options", "context", "tool_name", "summary",
+        q = {k: row.get(k) for k in ("kind", "source", "question", "options", "tool_name",
                                      "status", "task_id", "stage", "gate", "artifact_ref", "status_reason",
                                      "created_at") if k in row}
         self.add(dict(q, id=qid, type="question", at=_ms(d.get("created_at")) or None, by=row.get("from"),
@@ -486,8 +496,7 @@ class _Chain:
                 self.hidden[_clip(raw["title_at_take"])] = str(tk.get("key") or "")
             row = tasks_for([row], False)[0]
         tid = "task:" + str(row["id"])
-        self.add(dict(row, id=tid, type="task", task_id=row["id"], at=_ms(t.get("updated_at")) or None,
-                      by=t.get("owner") if isinstance(t.get("owner"), str) else None))
+        self.add(dict(row, id=tid, type="task", task_id=row["id"], at=_ms(t.get("updated_at")) or None))
         self.edge(src, tid, "gates")
         for i, g in enumerate(row["gates"]):
             if did and g.get("decision_id") == did:
@@ -580,7 +589,7 @@ class _Chain:
         nid = "con:" + cid
         self.add({"id": nid, "type": "consensus", "consensus_id": cid, "at": v["created_at"], "by": v["from"],
                   "proposal": v["proposal"], "status": v["status"], "participants": v["participants"],
-                  "ref": v["ref"], "decided_at": v["decided_at"]})
+                  "ref": _visible_ref(v["ref"], self.notes_ok), "decided_at": v["decided_at"]})
         if v["from"] and CODE_RE.fullmatch(v["from"]):
             self.edge("s:" + v["from"], nid, "asks")
         cap = VOTES_PER_PARTICIPANT * max(1, len(v["participants"]))
@@ -634,12 +643,14 @@ class _Chain:
     def summary(self, target):
         d = self.data["decisions"].get(target)
         if d:
-            return {"kind": "decision", "title": _title_of_decision(d), "status": d.get("status"),
-                    "at": _ms(d.get("created_at")) or None, "from": d.get("from")}
+            row = decision_row(d, by_sid=self.by_sid)
+            return {"kind": "decision", "title": _title_of_decision(row), "status": row.get("status"),
+                    "at": _ms(row.get("created_at")) or None, "from": row.get("from")}
         c = self.data["consensus"].get(target)
         if c:
-            return {"kind": "consensus", "title": _clip(c.get("proposal")), "status": _clip(c.get("status"), 16),
-                    "at": _ms(c.get("created_at")) or None, "from": c.get("from")}
+            v = away.compact(c)
+            return {"kind": "consensus", "title": v["proposal"], "status": v["status"],
+                    "at": v["created_at"] or None, "from": v["from"]}
         t = self.data["topics"].get(target)
         if t:
             return {"kind": "topic", "title": discuss.topic_view(t)["title"], "status": None,
@@ -751,8 +762,9 @@ class _Chain:
             if committee.is_committee(d) and not stance_nodes:
                 for x in committee.compact(d["committee"])["stances"]:
                     r = row(x["by"])
-                    r.update({"stance": x["stance"] if x["stance"] in advice.STANCES else r["stance"], "reason": x["note"],
-                              "at": x["at"], "binding": True})
+                    if x["stance"] not in advice.STANCES:
+                        continue
+                    r.update({"stance": x["stance"], "reason": x["note"], "at": x["at"], "binding": True})
                     r["role"] = r["role"] or "asked"
         elif kind == "consensus":
             c = self.data["consensus"][root_id]
@@ -784,7 +796,7 @@ class _Chain:
                     row(code)                    # took part in the discussion only: never a stance
             for code in order:
                 rows[code]["notes"] = note_counts.get(code, 0)
-        stats = {"agree": 0, "object": 0, "silent": 0}
+        stats = {"recommend": 0, "agree": 0, "object": 0, "silent": 0}
         for code in order:
             st = rows[code]["stance"]
             if st == "silent":
@@ -833,9 +845,15 @@ class _Chain:
         self.edges = [e for e in self.edges if not e.get("note") and self._end_ok(e["from"]) and self._end_ok(e["to"])]
 
 
+# The free-text fields a copied task or ticket title can show up in. Everything else (type, id, kind,
+# via, stance, url, ...) is structure and is never rewritten.
+TEXT_KEYS = frozenset(("question", "context", "title", "body", "text", "reason", "answer", "task_title", "proposal",
+                       "rationale", "resolve_note", "summary", "task"))
+
+
 def _replace_hidden(obj, hidden):
-    """Every copy of a hidden task or ticket title becomes its KEY: an exact value, and inside longer
-    text for titles of four characters or more."""
+    """Every copy of a hidden task or ticket title in a text field becomes its KEY: an exact value, and
+    inside longer text for titles of four characters or more."""
     if not hidden:
         return obj
     long = sorted((t for t in hidden if len(t) >= 4), key=len, reverse=True)
@@ -848,13 +866,13 @@ def _replace_hidden(obj, hidden):
                 s = s.replace(t, hidden[t])
         return s
 
-    def walk(o):
+    def walk(o, text=False):
         if isinstance(o, str):
-            return fix(o)
+            return fix(o) if text else o
         if isinstance(o, dict):
-            return {k: walk(v) for k, v in o.items()}
+            return {k: walk(v, k in TEXT_KEYS) for k, v in o.items()}
         if isinstance(o, list):
-            return [walk(v) for v in o]
+            return [walk(v, text) for v in o]
         return o
     return walk(obj)
 
@@ -879,6 +897,30 @@ def exists_for(data, rid, notes_ok):
     if k == "message":
         return rid in data["messages"]
     return notes_ok and rid in data["topics"]
+
+
+def hidden_titles(data):
+    """{title: KEY} for a viewer who may not read tickets: every ticket title the store copied, from
+    any task with a ticket (its title and the title at take), the done-ticket log and messages that
+    carry a ticket. A chain and a list row replace them with the KEY in their text fields."""
+    out = {}
+
+    def put(title, key):
+        if isinstance(title, str) and title.strip() and isinstance(key, str) and key:
+            out.setdefault(_clip(title), key)
+    for t in data["tasks"].values():
+        tk = t.get("ticket")
+        if isinstance(tk, dict) and tk.get("key"):
+            put(t.get("title"), str(tk["key"]))
+            put(tk.get("title_at_take"), str(tk["key"]))
+    for r in data["done"]:
+        if isinstance(r, dict) and r.get("key"):
+            put(r.get("title"), str(r["key"]))
+    for m in data["messages"].values():
+        tk = m.get("ticket")
+        if isinstance(tk, dict) and tk.get("key"):
+            put(tk.get("title"), str(tk["key"]))
+    return out
 
 
 def build(home, root, reader, notes_ok, now=None):
@@ -917,23 +959,22 @@ def build(home, root, reader, notes_ok, now=None):
         ch.hide_notes()
     ch.cap()
     table = ch.committee_table(kind, root) if kind in ("decision", "consensus") else None
-    root_out = root_row(data, root, reader, notes_ok, now, ch.advice_view if hasattr(ch, "advice_view") else None)
+    root_out = root_row(data, root, reader, notes_ok, now, ch.advice_view if hasattr(ch, "advice_view") else None,
+                        by_sid=ch.by_sid)
     out = {"root": root_out, "nodes": sorted(ch.nodes.values(), key=_node_order),
            "edges": ch.edges, "committee": table, "notes_hidden": 0 if notes_ok else notes_total,
            "truncated": ch.truncated if notes_ok else dict(ch.truncated, notes=0)}
     if not reader:
         hidden = dict(ch.hidden)
-        for t in data["tasks"].values():      # a title copied from any task with a ticket
-            tk = t.get("ticket")
-            if isinstance(tk, dict) and tk.get("key") and isinstance(t.get("title"), str) and t["title"].strip():
-                hidden.setdefault(_clip(t["title"]), str(tk["key"]))
+        for k, v in hidden_titles(data).items():
+            hidden.setdefault(k, v)
         out = _replace_hidden(out, hidden)
     return guard.scrub_tree(out)
 
 
 # ------------------------------------------------------------------ list rows
 def _stance_counts(latest, participants):
-    out = {"agree": 0, "object": 0, "silent": 0}
+    out = {"recommend": 0, "agree": 0, "object": 0, "silent": 0}
     for st in latest.values():
         if st in STANCE_COUNT:
             out[STANCE_COUNT[st]] += 1
@@ -941,7 +982,7 @@ def _stance_counts(latest, participants):
     return out
 
 
-def root_row(data, rid, reader, notes_ok, now, adv_view=None, away_rec=None):
+def root_row(data, rid, reader, notes_ok, now, adv_view=None, away_rec=None, by_sid=None):
     """The list row of one root (also the `root` of a chain)."""
     kind = _root_kind(rid)
     notes = _live_notes(data, rid, now)
@@ -966,10 +1007,11 @@ def root_row(data, rid, reader, notes_ok, now, adv_view=None, away_rec=None):
         for p in ([asker] if isinstance(asker, str) else []) + parts + list(latest):
             if p not in who:
                 who.append(p)
-        stances = _stance_counts(latest, [p for p in who]) if (v or c) else {"agree": 0, "object": 0, "silent": 0}
+        stances = _stance_counts(latest, [p for p in who]) if (v or c) else {"recommend": 0, "agree": 0, "object": 0, "silent": 0}
+        row = decision_row(d, by_sid=by_sid)
         base.update({"kind": d.get("kind") if d.get("kind") in ROW_KINDS else "question",
-                     "title": _title_of_decision(d), "from": decision_row(d).get("from"), "status": d.get("status"),
-                     "answer": decision_row(d).get("answer"), "answered_by": d.get("answered_by"),
+                     "title": _title_of_decision(row), "from": row.get("from"), "status": row.get("status"),
+                     "answer": row.get("answer"), "answered_by": row.get("answered_by"),
                      "answered_via": answered_via(d), "committee": c is not None,
                      "red_line": red_line(d, rec), "production": fleet.is_production(d),
                      "participants": who, "stances": stances,
@@ -984,12 +1026,12 @@ def root_row(data, rid, reader, notes_ok, now, adv_view=None, away_rec=None):
         for p in [v["from"]] + v["participants"] + list(latest):
             if p and p not in who:
                 who.append(p)
-        counts = {"agree": 0, "object": 0, "silent": 0}
+        counts = {"recommend": 0, "agree": 0, "object": 0, "silent": 0}
         for x in latest.values():
             if x in VOTE_COUNT:
                 counts[VOTE_COUNT[x]] += 1
         counts["silent"] = len([p for p in who if p not in latest])
-        ref = _con_ref(data["consensus"][rid])
+        ref = _visible_ref(_con_ref(data["consensus"][rid]), notes_ok)
         base.update({"kind": "consensus", "title": v["proposal"], "from": v["from"], "status": v["status"],
                      "answer": None, "answered_by": None, "answered_via": None, "committee": False, "red_line": False,
                      "production": False, "participants": who, "stances": counts, "refs": [ref] if ref else [],
@@ -1000,7 +1042,7 @@ def root_row(data, rid, reader, notes_ok, now, adv_view=None, away_rec=None):
         base.update({"kind": "message", "title": _clip(body.split("\n", 1)[0]) if body.strip() else "Message",
                      "from": m.get("by"), "status": m.get("status"), "answer": None, "answered_by": None,
                      "answered_via": None, "committee": False, "red_line": False, "production": False,
-                     "participants": [], "stances": {"agree": 0, "object": 0, "silent": 0},
+                     "participants": [], "stances": {"recommend": 0, "agree": 0, "object": 0, "silent": 0},
                      "created_at": _ms(m.get("created_at")) or None, "decided_at": None,
                      "relayed_at": _ms(m.get("relayed_at")) or None})
     else:
@@ -1008,7 +1050,7 @@ def root_row(data, rid, reader, notes_ok, now, adv_view=None, away_rec=None):
         base.update({"kind": "topic", "title": t["title"], "from": t["from"], "status": None, "answer": None,
                      "answered_by": None, "answered_via": None, "committee": False, "red_line": False,
                      "production": False, "participants": list(t["to"]),
-                     "stances": {"agree": 0, "object": 0, "silent": 0}, "created_at": t["at"] or None,
+                     "stances": {"recommend": 0, "agree": 0, "object": 0, "silent": 0}, "created_at": t["at"] or None,
                      "decided_at": None, "relayed_at": None})
     if notes_ok:
         for p in note_from:
@@ -1079,12 +1121,8 @@ def listing(home, reader, notes_ok, before=None, limit=LIST_DEFAULT, session=Non
     ids = list(data["decisions"]) + list(data["consensus"])
     if notes_ok:
         ids += list(data["topics"]) + [m for m in data["messages"] if _live_notes(data, m, now)]
-    hidden = {}
-    if not reader:
-        for t in data["tasks"].values():
-            tk = t.get("ticket")
-            if isinstance(tk, dict) and tk.get("key") and isinstance(t.get("title"), str) and t["title"].strip():
-                hidden[_clip(t["title"])] = str(tk["key"])
+    hidden = {} if reader else hidden_titles(data)
+    by_sid = _by_sid(home)
     keyed = []
     for rid in ids:
         at = 0
@@ -1102,7 +1140,7 @@ def listing(home, reader, notes_ok, before=None, limit=LIST_DEFAULT, session=Non
             continue
         if until is not None and at > until:
             continue
-        row = root_row(data, rid, reader, notes_ok, now, away_rec=away_rec)
+        row = root_row(data, rid, reader, notes_ok, now, away_rec=away_rec, by_sid=by_sid)
         if kind and row["kind"] != kind:
             continue
         if status and row["status"] != status:

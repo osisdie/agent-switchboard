@@ -13,7 +13,8 @@ artifact/board.html (docs/contract.md "Decision chains"):
   - the claude.ai Artifact: a partial chain from the mirrored state, marked as such.
 
 Needs python playwright and a Chromium it can launch; without them it prints "skipped" and exits
-0, so it never blocks anyone.
+0, so it never blocks anyone. CI installs both and sets CHAIN_PAGE_REQUIRED=1: then a missing
+playwright or browser fails (exit 1) instead of skipping.
 
   python3 tests/test_page_chain.py [-v]
 
@@ -36,12 +37,18 @@ PAGE_FILE = os.path.join(REPO, "artifact", "board.html")
 PAGE = "file://" + PAGE_FILE
 VERBOSE = "-v" in sys.argv[1:]
 SHOTS = os.environ.get("CHAIN_SHOTS") or None
+REQUIRED = os.environ.get("CHAIN_PAGE_REQUIRED") == "1"
+
+
+def skip(why):
+    print(("FAIL (CHAIN_PAGE_REQUIRED=1): " if REQUIRED else "skipped: ") + why)
+    sys.exit(1 if REQUIRED else 0)
+
 
 try:
     from playwright.sync_api import sync_playwright
 except ImportError:
-    print("skipped: python playwright is not installed")
-    sys.exit(0)
+    skip("python playwright is not installed")
 
 passed = failed = 0
 
@@ -191,8 +198,7 @@ def main():
             try:
                 browser = p.chromium.launch(headless=True, executable_path=exe)
             except Exception as exc:  # noqa: BLE001 - no browser installed: skip, don't fail
-                print("skipped: cannot launch Chromium (%s)" % str(exc).splitlines()[0][:160])
-                return 0
+                skip("cannot launch Chromium (%s)" % str(exc).splitlines()[0][:160])
             errors = []
 
             def new_page(ctx):
@@ -242,7 +248,7 @@ def main():
                   and rows["OPS"][7] == "1", rows.get("OPS"))
             check("committee: stances from advice only", rows.get("API", [None] * 3)[2] == "recommends" and rows.get("QA", [None] * 3)[2] == "agrees", v["rows"])
             check("committee: asked time and kind", "to weigh in" in rows.get("QA", [""] * 6)[5], rows.get("QA"))
-            check("committee: stats count formal stances only", v["stats"] == "Formal stances only: agree 2 · object 0 · no stance 0", v["stats"])
+            check("committee: stats count formal stances only", v["stats"] == "Formal stances only: agree 1 · object 0 · no stance 0", v["stats"])
             pg.keyboard.press("Escape")
             v = pg.evaluate(VIEW_JS)
             check("Escape closes it", not v["open"])

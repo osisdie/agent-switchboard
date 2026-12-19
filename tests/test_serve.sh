@@ -399,6 +399,11 @@ eq "a bad id -> 400 bad_id" "$(req GET '/api/chains/d-1' -H 'X-Board: 1')/$(body
 eq "a path-shaped id -> 400" "$(req GET '/api/chains/..%2Fdecisions%2Fd-1-q1' -H 'X-Board: 1')" "400"
 eq "an unknown id -> 404" "$(req GET '/api/chains/d-9-none' -H 'X-Board: 1')/$(body -r .error)" "404/not_found"
 eq "a bad query -> 400" "$(req GET '/api/chains?limit=500' -H 'X-Board: 1')/$(body -r .error)" "400/bad_request"
+eq "one chain with a query -> 400" "$(req GET '/api/chains/d-1-q1?limit=1' -H 'X-Board: 1')/$(body -r .error)" "400/bad_request"
+printf '{"id":"x"}' > "$BOARD_HOME/decisions/x.json"
+eq "a stray decisions/x.json is skipped: list 200" "$(req GET '/api/chains' -H 'X-Board: 1')" "200"
+eq "  and one chain 200" "$(req GET '/api/chains/d-1-q1' -H 'X-Board: 1')" "200"
+rm -f "$BOARD_HOME/decisions/x.json"
 eq "POST is not a route" "$(post '/api/chains' '{}')" "404"
 write_cfg "" "[boss@example.com]"   # local is now a viewer
 eq "a viewer: 200, notes hidden, counted" "$(req GET '/api/chains/d-1-q1' -H 'X-Board: 1')/$(body '[.notes_hidden, ([.nodes[] | select(.type == "note")] | length)] | join(",")')" "200/1,0"

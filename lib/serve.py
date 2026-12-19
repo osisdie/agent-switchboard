@@ -1450,6 +1450,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.send_json(400, {"error": "bad_request", "detail": str(exc)})
             out = chain.listing(home, reader, notes_ok, view=lambda row: self.viewer_mask(row, ident, via, cfg), **params)
             return self.send_json(200, out)
+        if urllib.parse.urlsplit(self.path).query:
+            return self.send_json(400, {"error": "bad_request", "detail": "a single chain takes no query"})
         rid = urllib.parse.unquote(raw_id)
         if not chain.ROOT_RE.fullmatch(rid):
             return self.send_json(400, {"error": "bad_id", "detail": "invalid chain id"})

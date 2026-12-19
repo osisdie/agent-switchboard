@@ -181,7 +181,7 @@ ALLOWED = set(chain.DECISION_KEYS) | set(chain.MESSAGE_KEYS) | set(chain.REPLY_K
     "note", "recommended_by", "rationale", "settings", "mode", "red_lines", "away_since", "api", "name",
     "owner_call", "decision", "attachments",
     # the committee table
-    "rows", "stats", "role", "asked_first_at", "asked_last_at", "asked_kind", "history", "no_discussion",
+    "rows", "stats", "recommend", "role", "asked_first_at", "asked_last_at", "asked_kind", "history", "no_discussion",
     "note_column", "task"}
 
 
@@ -358,7 +358,8 @@ class ChainServe(unittest.TestCase):
         self.assertEqual((rows["OPS"]["role"], rows["OPS"]["stance"], rows["OPS"]["notes"]), (None, "not_asked", 1),
                          "only notes: never a stance")
         self.assertEqual(rows["WEB"]["notes"], 1)
-        self.assertEqual(t["stats"], {"agree": 2, "object": 0, "silent": 1}, "notes never count")
+        self.assertEqual(t["stats"], {"recommend": 1, "agree": 1, "object": 0, "silent": 1},
+                         "notes never count; a recommendation is not an agree (spec §4.3)")
         self.assertTrue(rows["API"]["binding"])
         self.assertTrue(t["note_column"])
         self.as_viewer()
@@ -367,14 +368,14 @@ class ChainServe(unittest.TestCase):
         self.assertNotIn("OPS", [r["session"] for r in t["rows"]], "a note-only row is hidden")
         self.assertFalse(any("notes" in r for r in t["rows"]))
         self.assertFalse(t["note_column"])
-        self.assertEqual(t["stats"], {"agree": 2, "object": 0, "silent": 1})
+        self.assertEqual(t["stats"], {"recommend": 1, "agree": 1, "object": 0, "silent": 1})
 
     def test_consensus_chain(self):
         st, out = self.get("/api/chains/c-200-con")
         self.assertEqual(st, 200)
         self.assertEqual([n["vote"] for n in out["nodes"] if n["type"] == "vote"], ["agree", "agree"])
         self.assertIn("link:d-100-root", {n["id"] for n in out["nodes"]})
-        self.assertEqual(out["committee"]["stats"], {"agree": 2, "object": 0, "silent": 0})
+        self.assertEqual(out["committee"]["stats"], {"recommend": 0, "agree": 2, "object": 0, "silent": 0})
 
     def test_owner_call_chain(self):
         st, out = self.get("/api/chains/d-400-oc")
@@ -414,7 +415,7 @@ class ChainServe(unittest.TestCase):
         self.assertEqual(set(rows), {"d-100-root", "d-90-up", "d-95-noteonly", "d-400-oc", "c-200-con", TOPIC})
         r = rows["d-100-root"]
         self.assertEqual((r["committee"], r["red_line"], r["notes"], r["stances"]),
-                         (True, True, 2, {"agree": 2, "object": 0, "silent": 1}))
+                         (True, True, 2, {"recommend": 1, "agree": 1, "object": 0, "silent": 1}))
         self.assertEqual(r["refs"], ["d-90-up", TOPIC, "d-95-noteonly"])
         ids = [x["id"] for x in lst["items"]]
         self.assertEqual(ids, sorted(ids, key=lambda i: (rows[i]["created_at"], i), reverse=True))
@@ -590,6 +591,106 @@ class Caps(unittest.TestCase):
         self.decision(["API"], 1)
         os.mkdir(self.p("events.jsonl"))   # a directory: any read of it would raise
         self.assertIsNotNone(self.build())
+
+
+class Hardening(unittest.TestCase):
+    """Review fixes: hidden-title replacement touches text only, stray files, least-privilege nodes."""
+
+    def setUp(self):
+        self.home = tempfile.mkdtemp(prefix="hard.", dir=TMP)
+
+    def p(self, *a):
+        return os.path.join(self.home, *a)
+
+    def base(self):
+        w(self.p("decisions", "d-1-ans.json"), {
+            "id": "d-1-ans", "kind": "question", "from": "API", "question": "Ship rollout-plan now?", "options": ["yes", "no"],
+            "context": "CONTEXT-LEAK", "summary": "SUMMARY-LEAK", "status": "relayed", "answer": "yes", "answered_by": "local",
+            "answered_at": NOW - 1000, "relayed_at": NOW - 500, "created_at": NOW - 10 ** 6, "task_id": "t-ans"})
+        w(self.p("tasks", "t-ans.json"), {"id": "t-ans", "title": "answer", "status": "active", "owner": "API",
+                                          "ticket": {"provider": "demo", "key": "DEMO-5"}, "gates": []})
+        w(self.p("tasks", "t-rel.json"), {"id": "t-rel", "title": "rollout-plan", "status": "active", "owner": "WEB",
+                                          "ticket": {"provider": "demo", "key": "DEMO-6"},
+                                          "pr": {"url": "https://example.com/rollout-plan/pull/7", "state": "open"},
+                                          "gates": [{"stage": "review", "gate": "review", "decision_id": "d-1-ans", "status": "approved"}]})
+
+    def test_hidden_titles_touch_text_only(self):
+        self.base()
+        out = chain.build(self.home, "d-1-ans", False, False, now=NOW)
+        types = sorted(n["type"] for n in out["nodes"])
+        self.assertEqual(types, sorted(["question", "answer", "relay", "task", "task", "gate", "ticket", "ticket", "pr"]), types)
+        ans = [n for n in out["nodes"] if n["type"] == "answer"][0]
+        self.assertEqual((ans["id"], ans["via"]), ("a:d-1-ans", "board"))
+        pr = [n for n in out["nodes"] if n["type"] == "pr"][0]
+        self.assertEqual((pr["id"], pr["url"]), ("pr:https://example.com/rollout-plan/pull/7", "https://example.com/rollout-plan/pull/7"))
+        q = [n for n in out["nodes"] if n["type"] == "question"][0]
+        self.assertEqual((q["kind"], q["question"]), ("question", "Ship DEMO-6 now?"), "text is still replaced")
+        self.assertEqual(sorted(n["title"] for n in out["nodes"] if n["type"] == "task"), ["DEMO-5", "DEMO-6"])
+        self.assertEqual({e["type"] for e in out["edges"]} >= {"answers", "gates", "led_to"}, True)
+        self.assertEqual(out["root"]["kind"], "question")
+
+    def test_question_and_task_nodes_least_privilege(self):
+        self.base()
+        out = chain.build(self.home, "d-1-ans", True, True, now=NOW)
+        blob = json.dumps(out)
+        self.assertNotIn("CONTEXT-LEAK", blob)
+        self.assertNotIn("SUMMARY-LEAK", blob)
+        q = [n for n in out["nodes"] if n["type"] == "question"][0]
+        self.assertFalse({"summary", "context"} & set(q))
+        for n in out["nodes"]:
+            if n["type"] == "task":
+                self.assertNotIn("by", n)
+
+    def test_stray_decision_file_is_skipped(self):
+        self.base()
+        w(self.p("decisions", "x.json"), {"id": "x", "created_at": "soon"})
+        w(self.p("decisions", "d-2-bad.json"), {"id": "x", "created_at": NOW})
+        self.assertIsNotNone(chain.build(self.home, "d-1-ans", True, True, now=NOW))
+        ids = [r["id"] for r in chain.listing(self.home, True, True, now=NOW)["items"]]
+        self.assertEqual(ids, ["d-1-ans"])
+
+    def test_listing_hides_every_copied_title(self):
+        self.base()
+        jl(self.p("tickets", "done.jsonl"), [{"id": "dt-1", "at": NOW - 100, "provider": "demo", "key": "DEMO-8",
+                                              "title": "Walrus Cleanup", "how": "manual", "by": "local"}])
+        w(self.p("tasks", "t-take.json"), {"id": "t-take", "title": "x", "status": "active",
+                                           "ticket": {"provider": "demo", "key": "DEMO-9", "title_at_take": "Narwhal Audit"}})
+        w(self.p("messages", "m-1-tk.json"), {"id": "m-1-tk", "to": "API", "body": "b", "by": "local", "created_at": NOW - 10 ** 6,
+                                              "status": "relayed", "ticket": {"provider": "demo", "key": "DEMO-7", "title": "Okapi Sync"}})
+        w(self.p("decisions", "d-3-t.json"), {"id": "d-3-t", "kind": "question", "from": "WEB", "status": "pending",
+                                              "question": "Walrus Cleanup, Narwhal Audit or Okapi Sync first?", "created_at": NOW - 10})
+        rows = {r["id"]: r for r in chain.listing(self.home, False, False, now=NOW)["items"]}
+        self.assertEqual(rows["d-3-t"]["title"], "DEMO-8, DEMO-9 or DEMO-7 first?")
+        rows = {r["id"]: r for r in chain.listing(self.home, True, True, now=NOW)["items"]}
+        self.assertEqual(rows["d-3-t"]["title"], "Walrus Cleanup, Narwhal Audit or Okapi Sync first?")
+
+    def test_consensus_topic_ref_and_link_summaries(self):
+        w(self.p("snapshot.json"), {"sessions": [{"session_id": "sid-9", "code": "OPS"}]})
+        w(self.p("decisions", "d-5-up.json"), {"id": "d-5-up", "kind": "question", "session_id": "sid-9", "question": "Up?",
+                                               "status": "pending", "created_at": NOW - 10 ** 6})
+        w(self.p("consensus", "c-6-con.json"), {"id": "c-6-con", "from": "API", "participants": ["API"], "ref": TOPIC,
+                                                "proposal": "P", "status": "pending", "votes": [], "created_at": NOW - 10})
+        w(self.p("decisions", "d-7-down.json"), {"id": "d-7-down", "kind": "question", "from": "API", "question": "Down?",
+                                                 "status": "pending", "created_at": NOW - 5, "follows": ["d-5-up"]})
+        out = chain.build(self.home, "c-6-con", False, False, now=NOW)
+        self.assertIsNone([n for n in out["nodes"] if n["type"] == "consensus"][0]["ref"])
+        self.assertEqual(out["root"]["refs"], [])
+        out = chain.build(self.home, "c-6-con", True, True, now=NOW)
+        self.assertEqual([n for n in out["nodes"] if n["type"] == "consensus"][0]["ref"], TOPIC)
+        out = chain.build(self.home, "d-7-down", True, True, now=NOW)
+        link = [n for n in out["nodes"] if n["type"] == "link"][0]
+        self.assertEqual((link["target"], link["from"]), ("d-5-up", "OPS"), "summary through decision_row (by_sid)")
+        self.assertEqual(chain.build(self.home, "d-5-up", True, True, now=NOW)["root"]["from"], "OPS")
+
+    def test_committee_fallback_binding_only_for_stances(self):
+        w(self.p("decisions", "d-8-cm.json"), {
+            "id": "d-8-cm", "kind": "question", "from": "API", "question": "Q?", "status": "relayed", "answer": "yes",
+            "answered_by": "committee", "answered_at": NOW - 100, "created_at": NOW - 10 ** 6,
+            "committee": {"participants": ["API", "WEB"], "decided_at": NOW - 100,
+                          "stances": [{"by": "WEB", "stance": "agree", "at": NOW - 200}, {"by": "OPS", "stance": "maybe", "at": NOW - 150}]}})
+        rows = {r["session"]: r for r in chain.build(self.home, "d-8-cm", True, True, now=NOW)["committee"]["rows"]}
+        self.assertTrue(rows["WEB"]["binding"])
+        self.assertNotEqual(rows.get("OPS", {}).get("binding"), True)
 
 
 def main():

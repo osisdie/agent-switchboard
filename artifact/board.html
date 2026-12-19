@@ -7758,8 +7758,9 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
           if (last.get(str(x.by)) === i) Object.assign(r, { stance: str(x.stance), reason: str(x.note) || null, at: ts(x.at) });
           else r.history.push({ stance: str(x.stance), at: ts(x.at), reason: str(x.note) || null });
         });
-        const stats = { agree: 0, object: 0, silent: 0 };
-        for (const r of rows.values()) { const s = r.stance === 'recommend' ? 'agree' : r.stance; if (Object.hasOwn(stats, s)) stats[s]++; }
+        // spec §4.3: a recommendation is its own count, not an agree
+        const stats = { recommend: 0, agree: 0, object: 0, silent: 0 };
+        for (const r of rows.values()) if (Object.hasOwn(stats, r.stance)) stats[r.stance]++;
         const task = S.tasks.find((t) => str(t.id) === str(d.task_id));
         committee = { rows: [...rows.values()], stats, formal: true, task: task ? str(task.title) : null, no_discussion: false, note_column: false };
       }
@@ -7787,7 +7788,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
         if (last.get(str(v.by)) === i) Object.assign(r, { stance: str(v.vote), reason: str(v.note) || null, at: ts(v.at) });
         else r.history.push({ stance: str(v.vote), at: ts(v.at), reason: str(v.note) || null });
       });
-      const stats = { agree: 0, object: 0, silent: 0 };
+      const stats = { recommend: 0, agree: 0, object: 0, silent: 0 };
       for (const r of rows.values()) if (Object.hasOwn(stats, r.stance)) stats[r.stance]++;
       committee = { rows: [...rows.values()], stats, formal: true, task: null, no_discussion: false, note_column: false };
       root = { id, kind: 'consensus', title: str(x.proposal), from: str(x.from), status: str(x.status), answer: null, committee: false, red_line: false, production: false, created_at: ts(x.created_at) };
