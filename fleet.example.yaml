@@ -154,6 +154,12 @@ serve:
 # Unset: alerts carry no board link. `board doctor` says whether it is accepted.
 # board_url: https://board.example.com
 
+# Decision chains (the board's Trace button, ?chain=<id>; docs/contract.md "Decision chains"): who
+# reads the sessions' discussion notes there. `deciders` (default: approvers and release managers)
+# or `viewers` (every board reader). Any other value means deciders. Others see only a count.
+# chain:
+#   notes_visible_to: deciders
+
 # System resources (lib/resources.py): the collector samples memory, swap, load, disks, OOM kills
 # and each session's processes and teammates every `interval` seconds into resources.json. Alerts
 # res:mem / res:swap / res:disk:<id> (warn -> high), res:oom:<n> and res:idle-teammates:<code>.

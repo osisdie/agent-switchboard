@@ -1049,8 +1049,18 @@ never counts, and the dangerous things still wait for you.
   board discuss show "$d"                           # the notes, oldest first
   ```
 
+- **Decision chain (read only).** A Trace button on recent decisions, committee advice and
+  consensus items opens a side drawer with how the ask came about and what followed: the question,
+  the formal stances and votes, the committee's decision, the answer and relay, and the tasks,
+  tickets, PRs and releases it led to, plus the asks it follows from. Formal records and discussion
+  notes look different, and the committee table counts formal stances only: a session that only
+  took part in the discussion shows as "not asked". Notes are for approvers and release managers
+  (fleet.yaml `chain.notes_visible_to`); everyone else sees how many are hidden. `?chain=<id>`
+  opens it directly, and a `?d=` link to an ask that is already answered opens its chain instead of
+  a notice. In the claude.ai Artifact the chain is partial (what the board carries).
+
 Details: [`docs/contract.md`](docs/contract.md), "Owner away & consensus", "Committee advice",
-"Committee decisions" and "Discussion notes".
+"Committee decisions", "Discussion notes" and "Decision chains".
 
 ### Do not disturb and automatic declines
 
@@ -1989,6 +1999,7 @@ scripts/setup-dev.sh   # points git at .githooks/ (core.hooksPath) and checks th
 | `lib/done_tickets.py` | Done tickets: the append-only log behind `board ticket done` and the board's "Done tickets" list, and the last away period |
 | `lib/releases.py` | Releases: the append-only log behind `board release` and the board's "Releases" panel (latest release per repo, what runs in each environment) |
 | `lib/discuss.py` | Discussion notes: the append-only store behind `board discuss` (notes on an ask, consensus, message or free topic; information only, never a vote) |
+| `lib/chain.py` | Decision chains: the read model behind `GET /api/chains` and the board's Trace drawer (allowlisted records, notes for deciders only, caps) |
 | `lib/guard.py`, `lib/messages.py` | Secret guardrails: the outbound scrubber and the inbound secret-request screen; board messages and replies through them (held, release, reply) |
 | `lib/cards.py` | Card extras for board-serve (`cards.json`): teammates and their tasks, the session meter, recent tool calls, the last message and prompt (approvers only), ahead/behind, time in state |
 | `lib/pomodoro.py` | Pomodoro timer and daily tallies (`pomodoro.json`) for the board and `board pomodoro` |

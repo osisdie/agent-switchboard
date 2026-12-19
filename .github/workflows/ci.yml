@@ -74,6 +74,8 @@ jobs:
         run: tests/test_committee.sh -v
       - name: discussion notes tests (board discuss, board ask --ref)
         run: python3 tests/test_discuss.py -v
+      - name: decision chain tests (lib/chain.py, /api/chains, who sees notes and ticket titles, caps)
+        run: python3 tests/test_chain.py -v
       - name: tab bell tests (hooks/tab-bell.sh, install.sh --tab-bell)
         run: tests/test_tab_bell.sh -v
       - name: resources tests
@@ -132,6 +134,8 @@ jobs:
         run: python3 tests/test_bgwork.py -v
       - name: background work page check (skips without python playwright)
         run: python3 tests/test_page_bgwork.py -v
+      - name: decision chain page check (skips without python playwright)
+        run: python3 tests/test_page_chain.py -v
       - name: askers tests
         env:
           ASKERS_REQUIRE_CRYPTO: "1"
