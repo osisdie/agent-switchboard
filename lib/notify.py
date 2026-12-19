@@ -57,6 +57,7 @@ from email.message import EmailMessage
 from email.utils import formataddr, formatdate, make_msgid
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import cards  # noqa: E402
 import fleet  # noqa: E402
 import guard  # noqa: E402
 import prefs  # noqa: E402
@@ -740,13 +741,24 @@ def permission_decision_id(session, decisions):
     return None
 
 
+def tool_line(tool_name, summary, to=None):
+    """"<tool>: <summary>" for an alert body, with the summary a board viewer may see of that tool
+    (cards.display_summary): only cards.SUMMARY_TOOLS keep it, a SendMessage shows "→ <to>", any
+    other tool its name alone. Alerts leave the machine (Slack, e-mail, LINE), and another tool's
+    summary is often its whole input (a message, text typed into a page)."""
+    shown = cards.display_summary(tool_name, (summary or "")[:200] if isinstance(summary, str) else "", to,
+                                  lambda t, n: t[:n])
+    name = tool_name if isinstance(tool_name, str) and tool_name else "tool"
+    return "%s: %s" % (name, shown) if shown else name
+
+
 def needs_you_alert(session, decisions=None):
     code = session.get("code") or "?"
     p = session.get("pending") or {}
     if p and p.get("tool_name") == "AskUserQuestion":
         body = "asks: %s" % (p.get("summary") or "")[:200]
     elif p:
-        body = "%s: %s" % (p.get("tool_name") or "tool", (p.get("summary") or "")[:200])
+        body = tool_line(p.get("tool_name"), p.get("summary"), p.get("to"))
     else:
         body = "waiting for input"
     return {"level": "warn", "key": "session:%s:needs-you" % code, "title": "%s needs you" % code, "body": body,
@@ -789,7 +801,7 @@ def decision_alert(d):
                 "body": "decide on the board (forward or decline)", "url": None}
     if d.get("kind") == "permission":
         title = "%s asks permission" % who
-        body = "%s: %s" % (d.get("tool_name") or "tool", (d.get("summary") or "")[:200])
+        body = tool_line(d.get("tool_name"), d.get("summary"), d.get("to"))
         kind = "permission"
     else:
         title = "%s asks: %s" % (who, (d.get("question") or "")[:120])

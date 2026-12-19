@@ -80,8 +80,9 @@ for `PostToolUseFailure`, and the end time. It survives `Stop`.
 Both keep the hook's summary as it is (the same `summary` and `summary_sha256` a permission prompt
 is matched and a press verified against); this private state file is the only place it is kept
 whole. What a viewer may see of it is decided by the collector (see "Tool summaries on a card").
-For a `SendMessage` both also carry `to`: the recipient (`tool_input.to`), display only, with
-control characters, spaces, quotes and backslashes removed, at most 64 chars. It is never part
+For a `SendMessage` both also carry `to`: the recipient (`tool_input.to`, a string), display only,
+with C0 control characters, space, DEL, C1 control characters (U+0000–U+0020, U+007F–U+009F), `"`
+and `\` removed, then clipped to 64 chars. It is never part
 of a summary, its hash or `pending`, and other tools never have it.
 
 `bg` (at most 40 items), `bg_source` (`stop` | `pairing` | null) and `bg_stop_at` describe the
@@ -271,8 +272,18 @@ For another tool the hook's summary is often its whole input as JSON (a message,
 plan, text typed into a page); it stays in the private state file. A page can read who a session
 is talking to from a `SendMessage` entry: its summary matches `^→ (.{1,64})$`, the recipient as the
 hook recorded it (a session code or a teammate name in practice, e.g. `/^→ ([A-Za-z0-9_.@-]{1,64})$/`
-for the common case). Not covered here: `pending.summary` and a decision's `summary` still carry
-the hook's summary for any tool, since a press is verified against them.
+for the common case).
+
+The same rule shapes the tool line of a permission alert (`notify.tool_line`, used by the
+needs-you and the permission decision alerts): `<tool>: <summary>` for an allowlisted tool, the
+tool name alone for any other, since alerts leave the machine (Slack, desktop, e-mail, LINE). An
+`AskUserQuestion` alert still shows its question, as a board ask's alert does.
+
+Still shown on the board for any tool (a press is verified against them, so they stay whole):
+`pending.summary`, a permission decision's `summary`, and the card's "doing now" line built from
+`pending.summary`. Shown on purpose: an allowlisted tool's summary, including a `Grep` pattern, a
+`WebFetch` URL and a `Bash` command; only the hook's redaction (tokens, URL credentials) and
+clean_text protect them.
 
 ### decisions/<id>.json
 ```json

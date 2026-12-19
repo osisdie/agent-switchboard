@@ -58,7 +58,10 @@ DONE_MAX = 8
 # a pattern, a query or a description) is shown in a card's "recent" and "done" lists to every
 # viewer. Any other tool shows its name only: its summary is often the tool input as JSON (a
 # message body, a prompt, a plan, text typed into a page) and stays in the private state file.
-# SendMessage shows "→ <to>" (the recipient the hook recorded), never its message.
+# SendMessage shows "→ <to>" (the recipient the hook recorded), never its message. Alerts use the
+# same rule (notify.tool_line). The allowlist trusts the tool name: an allowlisted tool whose input
+# lacks its usual field (command, file_path, ...) would get the hook's tojson fallback as its
+# summary. Low risk with these tools' current input schemas, where that field is required.
 SUMMARY_TOOLS = frozenset({"Bash", "Read", "Write", "Edit", "MultiEdit", "NotebookEdit", "Glob", "Grep",
                            "WebFetch", "WebSearch", "Agent", "Task", "Monitor"})
 TO_MAX = 64
