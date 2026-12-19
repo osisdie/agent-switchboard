@@ -385,8 +385,11 @@ eq "  nor in the snapshot's session rows" "$(jq -r '[.sessions[] | tostring | se
 # Alerts leave the machine: a permission alert's tool line follows the same allowlist. The
 # pending and the decision themselves keep the full summary (press verifies against it).
 pdec="$(grep -l '"p_sm"' "$BOARD_HOME"/decisions/*.json | head -n 1)"
+[ -n "$pdec" ] && ok "the SendMessage prompt has a decision file" || bad "the SendMessage prompt has a decision file"
 eq "the decision keeps the full summary" "$(jq -r '.summary | contains("PRIVBODY")' "${pdec:-/dev/null}")" "true"
+alerts_ran=0
 while IFS=$'\t' read -r verdict name detail; do
+  [ "$verdict" = done ] && { alerts_ran=1; continue; }
   if [ "$verdict" = ok ]; then ok "$name"; else bad "$name" "$detail"; fi
 done < <(python3 - "$REPO/lib" "${pdec:-/dev/null}" <<'PY'
 import json, sys
@@ -402,15 +405,18 @@ a = notify.needs_you_alert({"code": "PRIV", "pending": mc})
 check("alert: an mcp__ prompt (needs-you) shows the tool only", a["body"] == "mcp__playwright__browser_type" and "PRIVBODY" not in json.dumps(a), a)
 a = notify.decision_alert(dict(mc, id="d-1-x", kind="permission", **{"from": "PRIV"}))
 check("alert: an mcp__ permission decision shows the tool only", a["body"] == "mcp__playwright__browser_type" and "PRIVBODY" not in json.dumps(a), a)
+# Synthetic: pending and decisions carry no `to` today; the path is there for a caller that has one.
 a = notify.needs_you_alert({"code": "PRIV", "pending": {"tool_name": "SendMessage", "summary": "PRIVBODY", "to": "API"}})
-check("alert: a SendMessage carrying `to` shows the recipient", a["body"] == "SendMessage: \u2192 API", a)
+check("alert (synthetic `to`): a SendMessage carrying `to` shows the recipient", a["body"] == "SendMessage: \u2192 API", a)
 bash = {"tool_name": "Bash", "summary": "rm -rf build", "tool_use_id": "y"}
 check("alert: a Bash prompt still shows its command", notify.needs_you_alert({"code": "PRIV", "pending": bash})["body"] == "Bash: rm -rf build")
 check("  and so does its decision", notify.decision_alert(dict(bash, id="d-2-x", kind="permission", **{"from": "PRIV"}))["body"] == "Bash: rm -rf build")
 a = notify.needs_you_alert({"code": "PRIV", "pending": {"tool_name": "AskUserQuestion", "summary": "Which one?"}})
 check("alert: an AskUserQuestion still shows its question", a["body"] == "asks: Which one?", a)
+print("done\talert checks ran\t")
 PY
 )
+[ "$alerts_ran" = 1 ] && ok "alert checks ran to the end" || bad "alert checks ran to the end" "the python checks died before their last line"
 kill "$priv_pid" 2>/dev/null
 rm -f "${CLAUDE_SESSIONS_DIR:?}/${priv_pid:?}.json" "$BOARD_HOME/state/s-priv.json"
 find "$BOARD_HOME/decisions" -name '*.json' -exec grep -l '"s-priv"' {} + 2>/dev/null | xargs -r rm -f

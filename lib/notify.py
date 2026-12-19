@@ -745,7 +745,9 @@ def tool_line(tool_name, summary, to=None):
     """"<tool>: <summary>" for an alert body, with the summary a board viewer may see of that tool
     (cards.display_summary): only cards.SUMMARY_TOOLS keep it, a SendMessage shows "→ <to>", any
     other tool its name alone. Alerts leave the machine (Slack, e-mail, LINE), and another tool's
-    summary is often its whole input (a message, text typed into a page)."""
+    summary is often its whole input (a message, text typed into a page). A pending or a decision
+    never carries `to` today, so a SendMessage alert reads just "SendMessage"; `to` is for a caller
+    that has the recipient."""
     shown = cards.display_summary(tool_name, (summary or "")[:200] if isinstance(summary, str) else "", to,
                                   lambda t, n: t[:n])
     name = tool_name if isinstance(tool_name, str) and tool_name else "tool"
