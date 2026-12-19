@@ -1032,8 +1032,23 @@ never counts, and the dangerous things still wait for you.
   board advise decided                              # committee decisions of the last 7 days
   ```
 
-Details: [`docs/contract.md`](docs/contract.md), "Owner away & consensus", "Committee advice" and
-"Committee decisions".
+- **Discussion notes (information only).** When sessions talk a board ask over, each records its
+  proposals and concerns once with `board discuss`, next to the ask (or a consensus, a message, or a
+  free topic from `board discuss new`). A note is never a vote, an approval or part of a committee
+  decision: stance words (`agree`, `object`, `approve`, `reject`, `vote`) are refused and point to
+  `board advise` / `board consensus vote`. `--from` must be the session the command runs in; the
+  secret guard screens the text, and notes are kept 180 days (with caps per topic, per session and in
+  all). `board ask --ref <d-…|c-…|t-…>` records where a new ask came from.
+
+  ```bash
+  board discuss "$d" --from WEB --to QA --kind propose "Keep it one release, then remove it."
+  board discuss "$d" --from QA --kind concern --file concern.txt
+  board discuss "$d" --from WEB --ref DEMO-123 --ref https://example.com/pr/7   # what it led to
+  board discuss show "$d"                           # the notes, oldest first
+  ```
+
+Details: [`docs/contract.md`](docs/contract.md), "Owner away & consensus", "Committee advice",
+"Committee decisions" and "Discussion notes".
 
 ### Do not disturb and automatic declines
 
@@ -1937,7 +1952,7 @@ scripts/setup-dev.sh   # points git at .githooks/ (core.hooksPath) and checks th
 |---|---|
 | `docs/contract.md` | Binding data contract: local files, db collections, lifecycle stages & gates, relay formats, degraded mode |
 | `hooks/board-hook.sh` | Lifecycle hook: writes `state/<session_id>.json`, appends `events.jsonl`, always exits 0 |
-| `bin/board` | CLI: `ls`, `snapshot`, `ask`, `task new/stage/ls/show/set/dep/pr`, `decisions`, `answer`, `mark`, `resolve`, `limit`, `resources`, `pomodoro`, `schedule`, `press`, `notify`, `mute`, `unmute`, `notify-level`, `notify-presence`, `rc`, `session`, `away`, `consensus`, `advise`, `message`, `apikey`, `guard`, `doctor`. Exit codes: 2 = usage (also `answer --option` mismatch), 3 = press refused, 4 = answer / vote refused, 5 = press partial (keys sent, Enter not pressed), 6 = refused by the secret guard, 7 = press refused (prompt off screen), 9 = answer refused (the committee already decided it) |
+| `bin/board` | CLI: `ls`, `snapshot`, `ask`, `task new/stage/ls/show/set/dep/pr`, `decisions`, `answer`, `mark`, `resolve`, `limit`, `resources`, `pomodoro`, `schedule`, `press`, `notify`, `mute`, `unmute`, `notify-level`, `notify-presence`, `rc`, `session`, `away`, `consensus`, `advise`, `discuss`, `message`, `apikey`, `guard`, `doctor`. Exit codes: 2 = usage (also `answer --option` mismatch), 3 = press refused, 4 = answer / vote / note refused (not this session), 5 = press partial (keys sent, Enter not pressed), 6 = refused by the secret guard, 7 = press refused (prompt off screen), 9 = answer refused (the committee already decided it) |
 | `bin/board-collect` | Zero-token collector: snapshot, diff, runs `board-notify` each loop; `--baseline` on first install |
 | `bin/board-notify`, `lib/notify.py` | Alerting: `send`, `ack`, `tick`, `test`, `status`, `gate`. Adapters (slack, desktop, email, line, sns, webhook), levels, escalation, ack, quiet hours, dedupe |
 | `lib/prefs.py` | Notification controls: mutes, min levels, presence (`board mute`, `notify-level`, `notify-presence`) and the delivery rule `lib/notify.py` applies |
@@ -1971,6 +1986,7 @@ scripts/setup-dev.sh   # points git at .githooks/ (core.hooksPath) and checks th
 | `lib/tickets/` | Tickets: tracker providers (`http-json`, `fake`), routing by key, cache, rate limits, the SSRF-safe HTTP client; `board ticket get\|doctor` |
 | `lib/done_tickets.py` | Done tickets: the append-only log behind `board ticket done` and the board's "Done tickets" list, and the last away period |
 | `lib/releases.py` | Releases: the append-only log behind `board release` and the board's "Releases" panel (latest release per repo, what runs in each environment) |
+| `lib/discuss.py` | Discussion notes: the append-only store behind `board discuss` (notes on an ask, consensus, message or free topic; information only, never a vote) |
 | `lib/guard.py`, `lib/messages.py` | Secret guardrails: the outbound scrubber and the inbound secret-request screen; board messages and replies through them (held, release, reply) |
 | `lib/cards.py` | Card extras for board-serve (`cards.json`): teammates and their tasks, the session meter, recent tool calls, the last message and prompt (approvers only), ahead/behind, time in state |
 | `lib/pomodoro.py` | Pomodoro timer and daily tallies (`pomodoro.json`) for the board and `board pomodoro` |

@@ -14,6 +14,11 @@ the record then freezes with reason "decided".
   open|frozen. It is open only while the owner is away in that same episode and the decision is
   still pending; otherwise it is shown frozen (bin/board writes the freeze on `away off`).
 - view(...) / board_view(home, ids): the compact form the board page shows.
+- asked.jsonl: `sent` also appends one {did, to, kind: propose|weigh, at} line per item to
+  $BOARD_HOME/advice/asked.jsonl (0600), under the digest lock it already holds, so when each session
+  was asked outlives the away episode. It never touches an advice record or its updated_at, and its
+  name is not *.json, so records() and committee.sweep() never read it. asked(home) dedupes by
+  (did, to), keeping the first and last time. Retention: 180 days and ASKED_KEEP_LINES lines.
 - due(home, cfg, now): the digest each session should get now. Only while the owner is away; only
   board asks (kind "question", not a pane question, not a permission prompt) that are pending.
   The asking session gets "propose a recommendation" once its ask is GRACE_MS old and has none;
@@ -27,6 +32,9 @@ Usage (through `board advise ...`):
   advice.py digest [CODE] [--json]       the low-priority digest due now, one block per session
   advice.py sent DIGEST_ID [...]         BOARD sent these digests (records them; never sent twice)
   (bin/board checks first that the caller is the operator: board advise digest|sent --from BOARD)
+
+Internal (lib only, not a `board advise` command; read by the chain view later):
+  advice.py asked [ID] [--json]          when each session was asked about each decision (advice/asked.jsonl)
 """
 import contextlib
 import fcntl
@@ -48,6 +56,10 @@ LOCK_FILE = "advice-digest.lock"
 DEC_RE = re.compile(r"[A-Za-z0-9._-]{1,128}")
 CODE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 DIGEST_RE = re.compile(r"g-[0-9a-f]{12}")
+ASKED_FILE = os.path.join(DIR, "asked.jsonl")
+ASKED_KEY_RE = re.compile(r"([0-9]+):([A-Za-z0-9._-]{1,128}):(propose|weigh)")    # items_for's digest keys
+ASKED_KEEP_MS = 180 * 24 * 3600 * 1000
+ASKED_KEEP_LINES = 5000
 OPEN_STATUSES = ("pending", "unauthorized")    # a card still waiting for an approver's answer
 STANCES = ("recommend", "agree", "object")
 DEFAULT_MINUTES = 60
@@ -408,6 +420,80 @@ def digest(home, cfg, only=None, as_json=False, now=None):
     return 0
 
 
+def _asked_rows(home):
+    """(rows, clean): every whole, well-formed asked.jsonl line; clean is False when one was skipped."""
+    try:
+        with open(os.path.join(home, ASKED_FILE), "rb") as fh:
+            raw = fh.read()
+    except OSError:
+        return [], True
+    end = raw.rfind(b"\n") + 1
+    ok = end == len(raw)
+    out = []
+    for ln in raw[:end].decode("utf-8", "replace").splitlines():
+        try:
+            r = json.loads(ln)
+        except ValueError:
+            ok = False
+            continue
+        if isinstance(r, dict) and isinstance(r.get("did"), str) and isinstance(r.get("to"), str) \
+                and r.get("kind") in ("propose", "weigh") and _ms(r.get("at")):
+            out.append(r)
+        else:
+            ok = False
+    return out, ok
+
+
+def record_asked(home, to, keys, now):
+    """(advice-digest.lock held) one {did, to, kind, at} line per digest key that parses; the advice
+    records are never touched. Appends, or trims (retention, line cap) and rewrites the file."""
+    new = []
+    if not isinstance(to, str) or not CODE_RE.fullmatch(to):
+        return
+    for k in keys or []:
+        m = ASKED_KEY_RE.fullmatch(k) if isinstance(k, str) else None
+        if m and DEC_RE.fullmatch(m.group(2)):
+            new.append({"did": m.group(2), "to": to, "kind": m.group(3), "at": now})
+    if not new:
+        return
+    os.makedirs(os.path.join(home, DIR), mode=0o700, exist_ok=True)
+    path = os.path.join(home, ASKED_FILE)
+    rows, ok = _asked_rows(home)
+    keep = [r for r in rows if now - _ms(r.get("at")) < ASKED_KEEP_MS]
+    if ok and len(keep) == len(rows) and len(rows) + len(new) <= ASKED_KEEP_LINES:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        with os.fdopen(fd, "a", encoding="utf-8") as fh:
+            fh.write("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in new))
+        return
+    rows = (keep + new)[-ASKED_KEEP_LINES:]
+    tmp = "%s.tmp.%d" % (path, os.getpid())
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
+    os.replace(tmp, path)
+
+
+def asked(home, did=None, now=None):
+    """[{did, to, kind, first_at, last_at}]: when each session was asked about each decision, deduped
+    by (did, to); kind is the latest ask's (propose|weigh). Lines past retention are not shown."""
+    now = now if now is not None else now_ms()
+    out = {}
+    for r in _asked_rows(home)[0]:
+        if (did is not None and r["did"] != did) or now - _ms(r["at"]) >= ASKED_KEEP_MS:
+            continue
+        k = (r["did"], r["to"])
+        cur = out.get(k)
+        at = _ms(r["at"])
+        if cur is None:
+            out[k] = {"did": r["did"], "to": r["to"], "kind": r["kind"], "first_at": at, "last_at": at}
+            continue
+        if at < cur["first_at"]:
+            cur["first_at"] = at
+        if at >= cur["last_at"]:
+            cur["last_at"], cur["kind"] = at, r["kind"]
+    return sorted(out.values(), key=lambda v: (v["did"], v["first_at"], v["to"]))
+
+
 def sent(home, ids, now=None):
     now = now if now is not None else now_ms()
     bad = [i for i in ids if not DIGEST_RE.fullmatch(i)]
@@ -429,6 +515,10 @@ def sent(home, ids, now=None):
             for k in p.get("keys") or []:
                 if isinstance(k, str):
                     mine[k] = now
+            try:
+                record_asked(home, p["to"], p.get("keys"), now)
+            except OSError:
+                sys.stderr.write("advise sent: could not append advice/asked.jsonl; the digest is recorded\n")
             state["last"][p["to"]] = now
             # one digest in flight per session: anything else printed for it is superseded
             for g in [g for g, q in state["printed"].items() if isinstance(q, dict) and q.get("to") == p["to"]]:
@@ -546,6 +636,17 @@ def main(argv):
         except TimeoutError:
             sys.stderr.write("advise digest: the digest state is busy; run it again\n")
             return 8
+    if cmd == "asked":
+        if len(rest) > 1 or (rest and not DEC_RE.fullmatch(rest[0])):
+            sys.stderr.write("usage: advice.py asked [ID] [--json]\n")
+            return 2
+        rows = asked(home, rest[0] if rest else None)
+        if js:
+            print(json.dumps(rows, ensure_ascii=False))
+            return 0
+        for r in rows:
+            print("%s  %s  %s  first %d  last %d" % (r["did"], r["to"], r["kind"], r["first_at"], r["last_at"]))
+        return 0
     if cmd == "sent":
         try:
             return sent(home, rest)

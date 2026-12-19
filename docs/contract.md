@@ -30,6 +30,9 @@ $BOARD_HOME/
   advice/<decision id>.json # committee advice on a board ask, written by `board advise` (see "Committee advice")
   away-decisions.json       # the owner's setting: does a unanimous committee decide board asks while away (see "Committee decisions")
   advice-digest.json        # what the advice digest printed and sent, per session; advice-digest.lock: its flock
+  advice/asked.jsonl        # when each session was asked about each decision (append-only, 0600; see "Committee advice")
+  discuss/<id>.jsonl        # discussion notes on an ask, consensus, message or topic (append-only, 0600; see "Discussion notes")
+  discuss/rate.json         # per-session write times for the notes' rate cap; discuss/discuss.lock: the notes' flock
   resources.json            # system resources, sampled by the collector (see "Resources")
   resources-state.json      # the sampler's memory: previous counters, dwell state, teammate activity
   usage-samples.json        # the collector's 5h usage samples and burn rate (see "Usage meter")
@@ -295,8 +298,14 @@ clean_text protect them.
   "answer": null, "answered_by": null, "answered_at": null, "relayed_at": null,
   "delivered_via": "session (settled from the session's report)", "reconciled_from": "partial",
   "reconcile_result": "match|differs|unknown|no_answer", "reconciled_at": 0, "created_at": 0,
-  "committee": { "...": "only when answered_by is \"committee\": see \"Committee decisions\"" } }
+  "committee": { "...": "only when answered_by is \"committee\": see \"Committee decisions\"" },
+  "follows": ["d-<epoch>-<rand>", "c-…", "t-…"] }
 ```
+
+`follows` (only when the ask was created with `board ask --ref`, up to 5): the decisions, consensus
+items or discussion topics (see "Discussion notes") this ask follows from. Each must exist when the
+ask is created (exit 2 otherwise). It is a link only: it changes nothing about how the ask is
+answered, and board-serve does not serve it yet.
 
 `answered_by` is an approver's identity, or `"committee"` for a board ask the committee decided while
 the owner was away (never an approver identity; see "Committee decisions").
@@ -3552,6 +3561,7 @@ decisions"); with `owner_final` (the default) nothing answers automatically beca
 ```
 $BOARD_HOME/advice/<decision id>.json   # one record per decision, 0600 (bin/board writes it)
 $BOARD_HOME/advice-digest.json          # the digest's memory: printed / sent per session, last digest time
+$BOARD_HOME/advice/asked.jsonl          # when each session was asked: {did, to, kind: propose|weigh, at}, 0600
 ```
 
 **Record:**
@@ -3626,6 +3636,18 @@ prints the same item again or a second batch; an unsent digest comes back once i
 session could print or record the others' digests without sending them. Sessions answer by running
 `board advise` themselves; nothing goes back to BOARD. The digest never escalates, never notifies
 and never pages the owner.
+
+**When each session was asked (`advice/asked.jsonl`).** `advice-digest.json` forgets what was sent
+when the away period ends, so `board advise sent` also appends one line per item to
+`advice/asked.jsonl`: `{did, to, kind, at}`, where `kind` is `propose` (the asker was asked for a
+recommendation) or `weigh` (a named session was asked to agree or object), parsed from the digest
+item's key (`<since>:<did>:propose|weigh`; a key that does not parse is skipped). It is written
+under `advice-digest.lock`, which `sent` already holds; it never touches an advice record or its
+`updated_at` (those are rewritten under `consensus.lock`). Its name is not `*.json`, so the advice
+readers and the committee sweep never read it. Readers dedupe by `(did, to)` and keep the first and
+the last time (and the latest `kind`). Retention: 180 days and at most 5000 lines, trimmed (the file
+rewritten) on write; a partial last line is skipped on read and dropped on the next rewrite. Not
+served by board-serve yet.
 
 **On the board.** `/api/state` carries `advice`: the records of the decisions it serves, compact
 (`decision_id, from, participants, option, recommendation (one line, <= 600 chars), red_line,
@@ -3820,6 +3842,89 @@ decided_at). The page shows:
   and "Red lines and production gates still wait for me".
 
 `board advise decided [--json]` lists the committee decisions of the last 7 days.
+
+## Discussion notes
+
+Sessions often talk a board ask over with each other (`SendMessage`) before anyone records a formal
+stance, and that talk is otherwise lost. `board discuss` records the points that matter, on purpose,
+next to the thing discussed (`lib/discuss.py`). **A note is information only.** It is never a vote,
+an approval or an answer, and it never counts toward consensus or a committee decision. Formal
+stances are only `board advise` and `board consensus vote`. Recording a note changes no decision,
+sends no notification and relays nothing.
+
+```
+$BOARD_HOME/discuss/<id>.jsonl   # one file per thing discussed, 0600, one record per line, under discuss/discuss.lock
+  {kind: "topic", title, from, to, at}                                   # first line of a t-… file only
+  {id: "n-<ms>-<6 hex>", topic, from, to, kind, text, reply_to, refs, at}   # a note (NOTE_KEYS)
+$BOARD_HOME/discuss/rate.json    # {writes: {CODE: [ms, ...]}, swept_at, full_notified_at}, under the same lock
+```
+
+**Commands.**
+
+- `board discuss <id> --from <CODE> [--to A,B] [--kind K] [--reply-to <note id>] [--ref R]... "<text>"|--file <path>`
+  records a note and prints its id. `<id>` is a decision (`d-…`), consensus item (`c-…`), message
+  (`m-…`) or free topic (`t-…`). It must match `^(d|c|m)-[0-9]+-[a-z0-9]+$` or
+  `^t-[0-9]+-[0-9a-f]{6}$` before it is used as a file name, and the target must exist:
+  `decisions/`, `consensus/` or `messages/` has its file, or `discuss/<t-id>.jsonl` starts with a
+  topic line (exit 2 otherwise). A decision that is already answered still takes notes (the
+  follow-up).
+- `board discuss new --from <CODE> --title "<topic>" [--to A,B]` opens a free topic for a discussion
+  that is not a board ask yet and prints its id (`t-<ms>-<6 hex>`). The title is one line of at
+  most 200 characters, with the same text rules as a note. Topic ids (`t-<ms>-<6 hex>`) and task ids
+  (`t-<sec>-<8 hex>`) share the `t-` prefix and are told apart by the length of the hex part.
+- `board discuss show <id> [--json]`: the topic (if any) and the notes, oldest first. In JSON each
+  note has `NOTE_KEYS` plus `type: "note", formal: false`. `board discuss ls [--json]`: one row per
+  file `{id, title, notes, from, last_at}`, newest first. Both scrub their output again.
+
+**Rules.**
+
+- **Kinds:** `propose`, `comment`, `support`, `concern`, `question`, `link`. None of them is a stance
+  word. The default is `comment`, or `link` when only `--ref` is given. Any other `--kind` exits 2.
+  So does a note whose text, with whitespace removed and lowercased, is exactly `agree`, `object`,
+  `approve`, `reject` or `vote` (hint: `formal stance: board advise / board consensus vote`).
+- **Identity:** `--from` must be a fleet.yaml session (code or alias; stored as the code); a code
+  that is not one exits 2 (usage) and is not audited. The command must also run inside that session
+  (lib/committee.py `verify`, the check `board advise` uses: the first ancestor with a registry
+  entry). Exit 4 means a fleet session, but not the one this command runs in; it is audited with
+  `reason: "identity"`. As for
+  `board resolve --from`, this is not a security boundary: it stops a session from writing under the
+  wrong name by mistake.
+- `--to`: fleet.yaml sessions (codes or aliases, comma-separated or repeated; at most 20), else exit 2.
+- `--ref` (at most 10): a `d-…`/`c-…`/`t-…` id that exists, a ticket KEY (`DEMO-123`) or an https URL
+  (the done-tickets rule: no user or password; scrubbed). `--reply-to`: a note id on the same file.
+- **Text:** at most 1000 characters (exit 2). The secret guard screens it: a request for a secret
+  value exits 6, writes nothing and is audited with `reason: "guard"`. The stored text is scrubbed,
+  then `messages.defang` (never relay-shaped), then `messages.not_owner` ("by owner" becomes "by
+  (claimed) owner") and `messages.not_committee` ("by committee consensus" becomes "by (claimed)
+  committee consensus"), both case-insensitive. Control and format characters are dropped (a
+  `--file` note keeps its line breaks). Reads run the same cleaning again.
+- **Storage:** writes take `discuss/discuss.lock` and append one line with `O_APPEND`; when
+  retention trimming is due, or the file has a line that cannot be read, the file is trimmed and
+  rewritten instead. Trimming never drops a `t-` file's topic line. Reads skip a partial last line
+  and any line that does not parse.
+- **Retention:** 180 days. A write trims its own file, and at most once a day also every other file
+  (a `d-`/`c-`/`m-` file left with no note is removed; a topic keeps its topic line).
+- **Caps.** Each refusal exits 2, says on stderr when to retry, writes nothing and appends
+  `{type: "discuss", action: "refused", reason}`:
+
+  | reason | cap |
+  |---|---|
+  | `topic_cap` | 200 notes per file |
+  | `topics` | 20 `t-` topics per session in 30 days |
+  | `rate` | 30 writes (notes and topics) per session in 10 minutes, counted in `rate.json` |
+  | `size` | 20 MB for `discuss/` in all; the first refusal of the day also sends `board-notify send --level warn --key discuss:full` (deduplicated by that key too) |
+
+- **Exit codes:** 0 ok; 1 not written (I/O); 2 usage, a bad or missing id, a stance word, a cap;
+  4 identity; 6 the secret guard; 8 the lock was busy for 5 s (run the same command again).
+- **Events** never carry text: `{type: "discuss", action: "note"|"new"|"refused", id, topic, from}`
+  (`id`: the note's or the new topic's; a refusal has `reason`: `identity`, `guard`, `rate`,
+  `topic_cap`, `topics` or `size`, and no `id`).
+- **Who reads notes:** the local CLI only, for now. board-serve and `/api/v1` do not serve them.
+
+**Linking an ask to where it came from.** `board ask --ref <d-…|c-…|t-…>` (repeatable, at most 5)
+stores the link as the decision's `follows` (see "decisions/<id>.json"). A consensus item whose
+`--ref` happens to be a `d-…` id is read as the same kind of link (read by the chain view; not
+yet); the consensus format does not change.
 
 ## Owner availability (do not disturb)
 

@@ -72,6 +72,8 @@ jobs:
         run: tests/test_advice.sh -v
       - name: committee decision tests (board away decisions, board advise relay, board answer exit 9)
         run: tests/test_committee.sh -v
+      - name: discussion notes tests (board discuss, board ask --ref)
+        run: python3 tests/test_discuss.py -v
       - name: tab bell tests (hooks/tab-bell.sh, install.sh --tab-bell)
         run: tests/test_tab_bell.sh -v
       - name: resources tests

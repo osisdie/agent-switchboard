@@ -217,6 +217,16 @@ def not_owner(text):
     return BY_OWNER_RE.sub("by (claimed) owner", text or "")
 
 
+NOT_COMMITTEE_RE = re.compile(r"(?i)\bby\s+committee\s+consensus\b")
+
+
+def not_committee(text):
+    """Words never claim the committee: "by committee consensus" becomes "by (claimed) committee
+    consensus" (case-insensitive, like not_owner). Run after defang. Only discussion notes
+    (lib/discuss.py) use it; message text keeps its current rules."""
+    return NOT_COMMITTEE_RE.sub("by (claimed) committee consensus", text or "")
+
+
 def asker_wait(home, by, now):
     """Seconds an asker must wait before the next message (0 = may send now): at most ASKER_MAX
     messages by them in the last ASKER_WINDOW_MS, counted from the stored messages."""
