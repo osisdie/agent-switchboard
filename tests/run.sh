@@ -1739,6 +1739,76 @@ d="$(askq tu_nf "$Q2F")"; "$B" answer "$d" --options 2,2 --by user-1 >/dev/null
 seqpress tu_nf "$(mq_q1)" "$(mq_q1)" "$(mq_q2)" "$(mq_head ☒ ☒; printf '  Color:  Blue\n  Size:   Large\n\n  ❯ 1. Submit answers\n    2. Cancel\n')"
 eq "old tab bar, header-line review -> ok" "$?/$(keys_sent)" "0/send-keys -t %42 2|send-keys -t %42 2|send-keys -t %42 1|"
 qdone tu_nf
+# The real shape of a 2.1.35x form (from a sanitised live capture): CJK headers, the review's
+# answers padded to one column by display width ("語言:      …", "外掛邊界:  …"), a long CJK
+# free-text answer wrapped under that column.
+QCJK="$(jq -cn '[{question: "新系統的主要程式語言，要怎麼分工？", header: "語言", multiSelect: false,
+  options: [{label: "TS 主體＋Rust 熱點（建議）", description: "底座與外掛都用 TypeScript，Rust 只寫吃 CPU 的函式庫"},
+            {label: "Rust 核心＋TS 外掛", description: "底座用 Rust，外掛用 TS"},
+            {label: "全 TypeScript", description: "不引入 Rust，效能熱點用現成套件"}]},
+  {question: "外掛和主程式之間的邊界要怎麼劃？", header: "外掛邊界", multiSelect: false,
+  options: [{label: "自家模組同程序（建議）", description: "同一個程序，介面用型別約束"},
+            {label: "獨立程序", description: "外掛各自一個程序，用 RPC 溝通"}]},
+  {question: "這份設計文件要寫到多細？", header: "文件深度", multiSelect: false,
+  options: [{label: "決策版（建議）", description: "只寫決定與理由"},
+            {label: "完整版", description: "連實作細節一起寫"}]}]')"
+CJKT="考慮混合使用兩種語言，完整評估請先讀 /home/user/notes/example.md 再決定分工，效能熱點另外列一份清單，等基準測試結果出來後再討論是否值得引入第二種語言"
+cjk_head() { printf '  Planning: /home/user/plans/example-plan.md\n\n  Ask  語言%s   外掛邊界%s   文件深度%s   Submit\n\n' "$1" "$2" "$3"; }
+# cjk_q N [ROW] — question N; ROW: the focused free-text row's text (question 1 only)
+cjk_q() {
+  local f1="❯" ft=" "
+  [ -n "${2:-}" ] && { f1=" "; ft="❯"; }
+  case "$1" in
+    1) cjk_head '' '' ''
+       printf '  新系統的主要程式語言，要怎麼分工？\n  %s 1. TS 主體＋Rust 熱點（建議）\n       底座與外掛都用 TypeScript，Rust 只寫吃 CPU 的函式庫\n    2. Rust 核心＋TS 外掛\n       底座用 Rust，外掛用 TS\n    3. 全 TypeScript\n       不引入 Rust，效能熱點用現成套件\n  %s 4. %s\n' "$f1" "$ft" "${2:-Type something else}" ;;
+    2) cjk_head ' ✔' '' ''
+       printf '  外掛和主程式之間的邊界要怎麼劃？\n  ❯ 1. 自家模組同程序（建議）\n       同一個程序，介面用型別約束\n    2. 獨立程序\n       外掛各自一個程序，用 RPC 溝通\n    3. Type something else\n' ;;
+    3) cjk_head ' ✔' ' ✔' ''
+       printf '  這份設計文件要寫到多細？\n  ❯ 1. 決策版（建議）\n       只寫決定與理由\n    2. 完整版\n       連實作細節一起寫\n    3. Type something else\n' ;;
+  esac
+  printf '\n%s\n' "$NQ_FOOT"
+}
+cjk_review() { cjk_head ' ✔' ' ✔' ' ✔'
+  printf '  語言:      考慮混合使用兩種語言，完整評估請先讀 /home/user/notes/example.md 再決定分工，效能熱點另外\n'
+  printf '             列一份清單，等基準測試結果出來後再討論是否值得引入第二種語言\n'
+  printf '  外掛邊界:  自家模組同程序（建議）\n  文件深度:  決策版（建議）\n\n  ❯ 1. Submit answers\n    2. Cancel\n\n%s\n' "$NQ_FOOT"; }
+d="$(askq tu_nh "$QCJK")"
+formf "$(jq -cn --arg t "$CJKT" '[{text: $t}, {option: 1}, {option: 1}]')" "$d"
+eq "CJK form: text on question 1 recorded, relay press" "$?|$(dj "$d" '"\(.answer_options | join(","))|\(.relay)"')" "0|4,1,1|press"
+seqpress tu_nh "$(cjk_q 1)" "$(cjk_q 1)" "$(cjk_q 1 'Type something else')" "$(cjk_q 1 "${CJKT:0:50}")" "$(cjk_q 2)" "$(cjk_q 3)" "$(cjk_review)"
+eq "2.1.35x CJK form (real shape): free text, width-padded headers, wrapped answer -> ok, submitted" "$?/$(keys_sent)" \
+  "0/send-keys -t %42 4|send-keys -t %42 -l -- $CJKT|send-keys -t %42 Enter|send-keys -t %42 1|send-keys -t %42 1|send-keys -t %42 1|"
+eq "...relayed" "$(dj "$d" .status)" "relayed"
+qdone tu_nh
+# A multi-select question on the 2.1.35x form: left with no box checked it is not listed on the
+# review (only the other headers); with boxes, "Header:  B, A" in the order they were checked.
+Q3M="$(jq -c '.[1] = {question: "Which toppings for the banner party?", header: "Toppings", multiSelect: true,
+  options: [{label: "Cheese", description: "melted"}, {label: "Olives", description: "briny"}]}' <<<"$Q3F")"
+nm_head() { printf '  Planning: /home/user/plans/example-plan.md\n\n  Ask  Color%s   Toppings%s   Shape%s   Submit\n\n' "$1" "$2" "$3"; }
+# nm_q N [BOX1 BOX2] — question N; for 2, each box " " or "✔"
+nm_q() {
+  case "$1" in
+    1) nm_head '' '' ''; printf '  Which color for the banner?\n  ❯ 1. Red\n       warm\n    2. Blue\n       cool\n    3. Green\n       natural\n    4. Type something else\n' ;;
+    2) nm_head ' ✔' '' ''; printf '  Which toppings for the banner party?\n  ❯ 1. [%s] Cheese\n         melted\n    2. [%s] Olives\n         briny\n    3. [ ] Type something else\n       Next\n' "${2:- }" "${3:- }" ;;
+    3) nm_head ' ✔' "$4" ''; printf '  Which shape for the banner?\n  ❯ 1. Round\n       soft\n    2. Square\n       sharp\n    3. Type something else\n' ;;
+  esac
+  printf '\n%s\n' "$NQ_FOOT"
+}
+nm_review() { nm_head ' ✔' "$1" ' ✔'; shift; printf '%s\n' "$@"; printf '\n  ❯ 1. Submit answers\n    2. Cancel\n\n%s\n' "$NQ_FOOT"; }
+d="$(askq tu_ni "$Q3M")"
+formf '[{"option":2},{"labels":[]},{"option":1}]' "$d"
+eq "multi-select left empty in a form: recorded" "$?|$(dj "$d" '.answer_options | tojson')" '0|[2,[],1]'
+seqpress tu_ni "$(nm_q 1)" "$(nm_q 1)" "$(nm_q 2)" "$(nm_q 3 '' '' '' '')" "$(nm_review '' '  Color:  Blue' '  Shape:  Round')"
+eq "2.1.35x review: an unanswered multi-select not listed -> ok, submitted" "$?/$(keys_sent)" \
+  "0/send-keys -t %42 2|send-keys -t %42 Right|send-keys -t %42 1|send-keys -t %42 1|"
+qdone tu_ni
+d="$(askq tu_nj "$Q3M")"
+formf '[{"option":2},{"labels":["Cheese","Olives"]},{"option":1}]' "$d"
+seqpress tu_nj "$(nm_q 1)" "$(nm_q 1)" "$(nm_q 2)" "$(nm_q 2 ✔ ' ')" "$(nm_q 2 ✔ ✔)" "$(nm_q 3 '' '' '' ' ✔')" \
+  "$(nm_review ' ✔' '  Color:     Blue' '  Toppings:  Olives, Cheese' '  Shape:     Round')"
+eq "2.1.35x review: a multi-select answer 'Olives, Cheese' (any order) -> ok, submitted" "$?/$(keys_sent)" \
+  "0/send-keys -t %42 2|send-keys -t %42 1|send-keys -t %42 2|send-keys -t %42 Right|send-keys -t %42 1|send-keys -t %42 1|"
+qdone tu_nj
 
 # ---- Claude Code 2.1.3xx draws a question holding a newline in a box: every line of it starts
 # with "│" (U+2502), the lines it wraps too (mid-word in CJK text), on the question screen and on

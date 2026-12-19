@@ -655,9 +655,10 @@ is read in the newer layout (below).
   the wrong order or for another question, an extra line (a heading, a warning, a line for a
   question left unanswered), a wrapped line not indented past the headers, and a form in which a
   question has no stored header, a header cut short or redacted, or two questions share a header
-  (whitespace removed) or one header and `:` starts another. Then its digit N. **Enter is never sent on the review screen.** Before the first digit, a
-  screen that shows another state of the form (no tab bar, another question, its options or
-  footer missing) while the state is re-read and still shows this prompt waiting → exit 7,
+  (whitespace removed) or one header and `:` starts another. Then its digit N. **Enter is never
+  sent on the review screen.** Before the first digit, a screen that shows another state of the
+  form (no tab bar, another question, its options or footer missing) while the state is re-read
+  and still shows this prompt waiting → exit 7,
   nothing sent, pending again and counted (`press_not_visible`, `answer_options` and
   `answer_texts` cleared), as for a hidden picker, with `press_note_code: "form_elsewhere"` when
   the screen shows another question of the form; once the session moved on → exit 3. A question
