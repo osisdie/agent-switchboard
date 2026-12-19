@@ -64,9 +64,10 @@ $BOARD_HOME/
   "pending": { "tool_use_id": "...", "tool_name": "Bash", "summary": "first 200 chars of input (redacted)",
                "summary_truncated": false, "summary_len": 57, "summary_sha256": "<hex of the full input>",
                "ambiguous": false, "decision_id": "d-..." } | null,
-  "recent_pre": [ {"tool_use_id": "...", "tool_name": "Bash", "summary": "...", "at": 0, ...} ],
+  "recent_pre": [ {"tool_use_id": "...", "tool_name": "Bash", "summary": "...", "at": 0, ...,
+                   "to": "API (SendMessage only)"} ],
   "recent_done": [ {"tool": "Bash", "summary": "npm test (redacted, <= 120 chars)", "ms": 1840,
-                    "ok": true, "at": 1731500000000} ],
+                    "ok": true, "at": 1731500000000, "to": "API (SendMessage only)"} ],
   "updated_at": 1731500000000 }
 ```
 
@@ -75,6 +76,13 @@ $BOARD_HOME/
 built in the same jq call and state file write: the tool name, the in-flight entry's redacted
 summary clipped to 120 chars, the duration since its `PreToolUse` (`null` if unknown), `ok: false`
 for `PostToolUseFailure`, and the end time. It survives `Stop`.
+
+Both keep the hook's summary as it is (the same `summary` and `summary_sha256` a permission prompt
+is matched and a press verified against); this private state file is the only place it is kept
+whole. What a viewer may see of it is decided by the collector (see "Tool summaries on a card").
+For a `SendMessage` both also carry `to`: the recipient (`tool_input.to`), display only, with
+control characters, spaces, quotes and backslashes removed, at most 64 chars. It is never part
+of a summary, its hash or `pending`, and other tools never have it.
 
 `bg` (at most 40 items), `bg_source` (`stop` | `pairing` | null) and `bg_stop_at` describe the
 session's background work (see "Background work"). The extra jq that keeps them is compiled only
@@ -149,8 +157,9 @@ definition sends it on its own events. A teammate that runs as its own `claude` 
     on a new branch), cached per cwd for 30 s in `$BOARD_HOME/gitinfo.json`.
     Never the path itself.
   - `last_event`, `notification_type`: from the hook state file.
-  - `recent`: the last 3 tool calls in flight (the hook's `recent_pre`): tool name and the hook's
-    redacted summary, at most 160 chars. Self-hosted board only: the operator never mirrors it.
+  - `recent`: the last 3 tool calls in flight (the hook's `recent_pre`): tool name and the
+    summary a viewer may see (see "Tool summaries on a card"), at most 160 chars. Self-hosted
+    board only: the operator never mirrors it.
 - **`rc`** (Remote Control, see "Remote Control"): `on` is whether the running process has a
   `bridgeSessionId` (`null` when offline); `want` / `source` come from `rc-prefs.json`, then
   `fleet.yaml`, then the default (on); `pending` is true when an explicit board choice (`source`
@@ -224,7 +233,8 @@ operator never mirrors it to the Artifact, and no alert carries any of it.
   `#{pane_pid}` from the same batched `tmux list-panes -a`. `busy` is `true` for a braille spinner
   glyph, `false` for `✳`, `null` when unknown.
 - **`meter`**: `$BOARD_HOME/statusline/<session_id>.json` (see "Usage meter"), dropped after 24 h.
-- **`done`**: the hook's `recent_done`, run through the secret guard and clean_text again.
+- **`done`**: the hook's `recent_done`, run through the secret guard and clean_text again; the
+  summary is the one a viewer may see (see "Tool summaries on a card"), `null` when there is none.
 - **`doing` / `prompt`**: from the session transcript, `<projects>/<cwd, each non-alphanumeric
   character as ->/<sessionId>.jsonl`, else a glob over `<projects>/*/<sessionId>.jsonl` (retried
   at most once a minute). `<projects>` is `CLAUDE_PROJECTS_DIR`, else `projects` next to the
@@ -244,6 +254,25 @@ operator never mirrors it to the Artifact, and no alert carries any of it.
 **Who sees what.** `doing` and `prompt` are approver-only: `/api/state` (and its SSE stream) drops
 them for anyone not in `approvers`, the rule `account` uses, and puts `card.private: "hidden"`
 instead. Everything in `card` also passes the guard's `scrub_tree` like the rest of the state.
+
+#### Tool summaries on a card
+
+`recent` (snapshot) and `done` (cards.json) reach every viewer of the board, approver or not
+(`/api/v1` and MCP keys included), so they show a tool's summary only where it is the field a
+human recognizes. One allowlist (`cards.SUMMARY_TOOLS`) serves both:
+
+| Tool | Summary shown |
+|---|---|
+| `Bash`, `Read`, `Write`, `Edit`, `MultiEdit`, `NotebookEdit`, `Glob`, `Grep`, `WebFetch`, `WebSearch`, `Agent`, `Task`, `Monitor` | the hook's redacted summary (a command, a path, a URL, a pattern, a query or a description), clipped |
+| `SendMessage` | `→ <to>`: the recipient the hook recorded, never the message; `""` / `null` without one |
+| any other tool (`mcp__*`, `CronCreate`, `ScheduleWakeup`, `ExitPlanMode`, `TodoWrite`, `Workflow`, `Skill`, `TaskCreate`, ...) | `""` in `recent`, `null` in `done`: the tool name only |
+
+For another tool the hook's summary is often its whole input as JSON (a message, a prompt, a
+plan, text typed into a page); it stays in the private state file. A page can read who a session
+is talking to from a `SendMessage` entry: its summary matches `^→ (.{1,64})$`, the recipient as the
+hook recorded it (a session code or a teammate name in practice, e.g. `/^→ ([A-Za-z0-9_.@-]{1,64})$/`
+for the common case). Not covered here: `pending.summary` and a decision's `summary` still carry
+the hook's summary for any tool, since a press is verified against them.
 
 ### decisions/<id>.json
 ```json
@@ -2700,7 +2729,7 @@ calls an existing approver-only route after a confirm step.
 | key | shows | press | second action (approvers, board-serve and demo only, after a confirm) |
 |---|---|---|---|
 | HITL | sessions waiting and the longest wait (open decisions, then needs-you sessions without one); a green ✓ when nothing waits | scroll to the longest-waiting decision card and focus it (its answer field, else the card; never an option button), like `?d=`. Again within 5 s: the next one, oldest first | ✓✓ in the corner, or a long press (≥ 0.8 s): acknowledge all open alerts (`POST /api/alerts/ack`) |
-| S1–S8 | the first eight sessions in board order, offline ones last: code, state colour, time since the last update, title. A waiting key blinks: purple for a question, orange for a plan (`ExitPlanMode` or a lifecycle gate), red for a permission | the decision of the prompt the pane shows, else the session's oldest pending decision, else its card (opened) | ↗ the Remote Control link (everyone who sees the link on the card) |
+| S1–S8 | the first eight sessions in board order, offline ones last: code, state colour, time since the last update, title. A waiting key blinks: purple for a question (a board ask or an `AskUserQuestion` picker), orange for a plan (`ExitPlanMode` or a lifecycle gate), red for a permission | the decision of the prompt the pane shows, else the session's oldest pending decision, else its card (opened) | ↗ the Remote Control link (everyone who sees the link on the card) |
 | 5h, 7d | usage rings with the reset countdown; dimmed when `usage.updated_at` is over 15 min old | focus the usage meter (opens its popover) | — |
 | 5h burn | `⚠ 1h 29m to the 5h limit`, `pace OK`, `pace …` (too few samples) or stale, with the slope in %/h | as 5h | — |
 | System | the resources level, mem and swap bars, the OOM badge | scroll to Resources | — |

@@ -346,6 +346,35 @@ class Recent(Base):
         self.assertLessEqual(len(done[1]["summary"]), 120)
         self.assertEqual(len(done), 2)
 
+    def test_done_ring_allowlist(self):
+        """Only cards.SUMMARY_TOOLS keep their summary; SendMessage shows "→ <to>"; any other tool
+        (its summary is often the tool input as JSON) shows its name only."""
+        write(os.path.join(HOME, "state", "s-cp.json"), json.dumps({"recent_done": [
+            {"tool": "Grep", "summary": "needle", "ok": True, "at": NOW},
+            {"tool": "SendMessage", "summary": '{"to":"API","message":"BODY one"}', "to": "API", "ok": True, "at": NOW},
+            {"tool": "SendMessage", "summary": '{"message":"BODY two"}', "ok": True, "at": NOW},
+            {"tool": "CronCreate", "summary": '{"prompt":"BODY three"}', "ok": True, "at": NOW},
+            {"tool": "mcp__demo__fill_form", "summary": '{"text":"BODY four"}', "ok": True, "at": NOW},
+            {"tool": "TaskCreate", "summary": "BODY five", "ok": True, "at": NOW},
+            {"tool": "Agent", "summary": "Review the diff", "ok": True, "at": NOW}]}))
+        done = step([row()])["sessions"]["CP"]["done"]
+        self.assertEqual([d["tool"] for d in done], ["Grep", "SendMessage", "SendMessage", "CronCreate",
+                                                     "mcp__demo__fill_form", "TaskCreate", "Agent"])
+        self.assertEqual([d["summary"] for d in done], ["needle", "\u2192 API", None, None, None, None, "Review the diff"])
+        self.assertNotIn("BODY", read(os.path.join(HOME, "cards.json")))
+
+    def test_display_summary(self):
+        ds = lambda tool, summary="s", to=None: cards.display_summary(tool, summary, to, collect.clean_text)  # noqa: E731
+        for tool in ("Bash", "Read", "Write", "Edit", "MultiEdit", "NotebookEdit", "Glob", "Grep",
+                     "WebFetch", "WebSearch", "Agent", "Task", "Monitor"):
+            self.assertEqual(ds(tool), "s", tool)
+        for tool in ("ExitPlanMode", "TodoWrite", "Workflow", "Skill", "ScheduleWakeup", "mcp__x__y", "", None, 3):
+            self.assertEqual(ds(tool), "", tool)
+        self.assertEqual(ds("SendMessage", to="team-lead"), "\u2192 team-lead")
+        self.assertEqual(ds("SendMessage", to="x" * 100), "\u2192 " + "x" * 64)
+        self.assertEqual(ds("SendMessage", to=""), "")
+        self.assertEqual(ds("SendMessage", to=["API"]), "")
+
 
 class Branch(Base):
     def test_ahead_behind(self):

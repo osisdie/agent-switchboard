@@ -422,6 +422,12 @@ update() {
           else {} end)) as $si
     | ($o.recent_pre // []) as $recent
     | ($o.pending // null) as $pend
+    # Display only: the recipient of a SendMessage (cleaned like a background id, at most 64), which
+    # a card shows as "→ <to>" in place of the message. Never part of a summary, its hash or pending.
+    | ( if $tn == "SendMessage" then
+          ($in.tool_input.to? // "") | if type == "string" then . else "" end
+          | gsub("[\u0000-\u0020\u007f-\u009f\"\\\\]+"; "") | .[0:64]
+        else "" end ) as $to
     # Which PreToolUse does a permission prompt belong to? Never guess: when several in-flight
     # tool uses could match, the prompt is "ambiguous" and gets no pressable decision.
     | ( if $tu != "" then {tool_use_id: $tu, tool_name: $tn} + $si
@@ -475,7 +481,8 @@ update() {
         then $dec_id else null end ) as $new_dec
     | ( if $new_dec != null then $t.pending + {decision_id: $new_dec} else $t.pending end ) as $pending
     | ( if $ev == "PreToolUse" and $tu != "" then
-          ($recent + [{tool_use_id: $tu, tool_name: $tn, at: $now} + $si]) | .[-8:]
+          ($recent + [{tool_use_id: $tu, tool_name: $tn, at: $now} + $si
+                      + (if $to != "" then {to: $to} else {} end)]) | .[-8:]
         elif ($ev == "PostToolUse" or $ev == "PostToolUseFailure") and $tu != "" then
           [ $recent[] | select(.tool_use_id != $tu) ]
         elif $ev == "SessionEnd" or $ev == "Stop" or $ev == "StopFailure" then []
@@ -488,7 +495,9 @@ update() {
               tool: ($tn | if . == "" then ($pre.tool_name // "") else . end | .[0:40]),
               summary: (($pre.summary // $si.summary // "") | .[0:120]),
               ms: (if ($pre.at | type) == "number" and $now >= $pre.at then $now - $pre.at else null end),
-              ok: ($ev == "PostToolUse"), at: $now }]) | .[-8:]
+              ok: ($ev == "PostToolUse"), at: $now }
+              + ((($pre.to // "") | if . != "" then . else $to end) as $dto
+                 | if $dto != "" then {to: $dto} else {} end)]) | .[-8:]
         else ($o.recent_done // []) end ) as $done
     | ( { session_id: $in.session_id,
           pid: (if $pid > 0 then $pid else ($o.pid // null) end),

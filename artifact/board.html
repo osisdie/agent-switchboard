@@ -6238,7 +6238,11 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   }
   function waitKind(s) {
     const p = s.pending && typeof s.pending === 'object' ? s.pending : null;
-    if (p) return str(p.tool_name) === 'ExitPlanMode' ? 'plan' : 'permission';
+    if (p) {
+      const tn = str(p.tool_name);
+      if (tn === 'ExitPlanMode') return 'plan';
+      return tn === 'AskUserQuestion' ? 'question' : 'permission';  // a picker is a question, not a permission
+    }
     const d = sessionDecisions(s).sort((a, b) => ts(a.created_at) - ts(b.created_at))[0];
     return d ? decKind(d) : 'question';
   }

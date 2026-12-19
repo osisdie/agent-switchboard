@@ -314,11 +314,15 @@ def git_info(home, cwds, now):
 
 
 def recent_tools(st):
-    """The tool calls in flight (the hook's recent_pre), newest last: tool name + clipped summary."""
+    """The tool calls in flight (the hook's recent_pre), newest last: tool name + the summary a viewer
+    may see (cards.display_summary: only cards.SUMMARY_TOOLS keep theirs, SendMessage shows "→ <to>")."""
     out = []
     for r in (st.get("recent_pre") or [])[-RECENT_MAX:]:
         if isinstance(r, dict) and r.get("tool_name"):
-            out.append({"tool": clean_text(r["tool_name"], 40), "summary": clean_text(r.get("summary"), SUMMARY_MAX)})
+            tool = r["tool_name"] if isinstance(r["tool_name"], str) else ""
+            out.append({"tool": clean_text(tool, 40),
+                        "summary": cards.display_summary(tool, clean_text(r.get("summary"), SUMMARY_MAX),
+                                                         r.get("to"), clean_text)})
     return out
 
 

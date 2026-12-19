@@ -334,6 +334,60 @@ rm -f "${CLAUDE_SESSIONS_DIR:?}/${solo_pid:?}.json"
 cp "$T/fleet.yaml.bak" "$BOARD_CONFIG_DIR/fleet.yaml"
 "$REPO/bin/board-collect" --once --no-notify
 
+echo "collector: tool summaries every viewer sees"
+# Only the allowlisted tools (a command, a path, a pattern...) keep their summary in recent and
+# card.done; any other tool's input (a message body, a prompt, text typed into a page) stays in the
+# private state file. SendMessage shows "→ <to>". The full-input hash and pending never change.
+cp "$BOARD_CONFIG_DIR/fleet.yaml" "$T/fleet.yaml.bak"
+printf '  - code: PRIV\n    cwd: /w/priv\n' >> "$BOARD_CONFIG_DIR/fleet.yaml"
+sleep 600 & priv_pid=$!
+echo "{\"pid\":$priv_pid,\"sessionId\":\"s-priv\",\"cwd\":\"/w\",\"name\":\"PRIV\",\"status\":\"busy\",\"startedAt\":12}" > "$CLAUDE_SESSIONS_DIR/$priv_pid.json"
+phook() { printf '%s' "$1" | "$HOOK"; }
+pst() { jq -r "$1" "$BOARD_HOME/state/s-priv.json"; }
+pev() {  # pev EVENT TOOL ID INPUT_JSON
+  phook "{\"session_id\":\"s-priv\",\"hook_event_name\":\"$1\",\"tool_name\":\"$2\",\"tool_use_id\":\"$3\",\"tool_input\":$4}"
+}
+SM_IN='{"to":"API","message":"PRIVBODY-sendmessage the plan is ready","summary":"PRIVBODY-summary"}'
+CR_IN='{"cron":"*/5 * * * *","prompt":"PRIVBODY-cron check the queue","recurring":true}'
+MC_IN='{"element":"Password","ref":"e12","text":"PRIVBODY-typed-secret"}'
+fullsha() { printf '%s' "$1" | jq -j 'tojson' | sha256sum | cut -d' ' -f1; }
+for spec in "SendMessage|p_sm|$SM_IN" "CronCreate|p_cr|$CR_IN" "mcp__playwright__browser_type|p_mc|$MC_IN"; do
+  IFS='|' read -r tn id in <<<"$spec"
+  pev PreToolUse "$tn" "$id" "$in"
+done
+eq "the hook still hashes the full input (SendMessage)" "$(pst '.recent_pre[] | select(.tool_use_id == "p_sm") | .summary_sha256')" "$(fullsha "$SM_IN")"
+eq "  (CronCreate)" "$(pst '.recent_pre[] | select(.tool_use_id == "p_cr") | .summary_sha256')" "$(fullsha "$CR_IN")"
+eq "  (mcp__ tool)" "$(pst '.recent_pre[] | select(.tool_use_id == "p_mc") | .summary_sha256')" "$(fullsha "$MC_IN")"
+eq "recent_pre records the SendMessage recipient" "$(pst '.recent_pre[] | select(.tool_use_id == "p_sm") | .to')" "API"
+eq "  and no recipient for another tool" "$(pst '[.recent_pre[] | select(has("to"))] | length')" "1"
+eq "no pending from tool calls" "$(pst .pending)" "null"
+"$REPO/bin/board-collect" --once --no-notify
+eq "recent: tool names kept" "$(sj PRIV '[.recent[].tool] | join(",")')" "SendMessage,CronCreate,mcp__playwright__browser_type"
+eq "recent: SendMessage shows → <to>, others nothing" "$(sj PRIV '[.recent[].summary] | join("|")')" "→ API||"
+grep -q PRIVBODY "$snap" && bad "recent: no tool input in the snapshot" || ok "recent: no tool input in the snapshot"
+# A permission prompt for the SendMessage: pending carries the full summary and its hash, as before.
+phook "{\"session_id\":\"s-priv\",\"hook_event_name\":\"PermissionRequest\",\"tool_name\":\"SendMessage\",\"tool_input\":$SM_IN}"
+eq "pending matched by the full-input hash" "$(pst .pending.tool_use_id)" "p_sm"
+eq "  pending summary_sha256 unchanged" "$(pst .pending.summary_sha256)" "$(fullsha "$SM_IN")"
+eq "  pending has no display field" "$(pst '.pending | has("to")')" "false"
+for spec in "SendMessage|p_sm|$SM_IN" "CronCreate|p_cr|$CR_IN" "mcp__playwright__browser_type|p_mc|$MC_IN"; do
+  IFS='|' read -r tn id in <<<"$spec"
+  pev PostToolUse "$tn" "$id" "$in"
+done
+eq "recent_done keeps the recipient" "$(pst '[.recent_done[] | .to // "-"] | join(",")')" "API,-,-"
+"$REPO/bin/board-collect" --once --no-notify
+cj() { jq -r --arg c "$1" ".sessions[\$c] | $2" "$BOARD_HOME/cards.json"; }
+eq "card.done: tool names kept" "$(cj PRIV '[.done[].tool] | join(",")')" "SendMessage,CronCreate,mcp__playwright__browser_type"
+eq "card.done: SendMessage shows → <to>, others nothing" "$(cj PRIV '[.done[] | .summary // ""] | join("|")')" "→ API||"
+grep -q PRIVBODY "$BOARD_HOME/cards.json" && bad "card.done: no tool input in cards.json" || ok "card.done: no tool input in cards.json"
+# (The permission decision and pending still carry the full summary: press verifies against it.)
+eq "  nor in the snapshot's session rows" "$(jq -r '[.sessions[] | tostring | select(contains("PRIVBODY"))] | length' "$snap")" "0"
+kill "$priv_pid" 2>/dev/null
+rm -f "${CLAUDE_SESSIONS_DIR:?}/${priv_pid:?}.json" "$BOARD_HOME/state/s-priv.json"
+find "$BOARD_HOME/decisions" -name '*.json' -exec grep -l '"s-priv"' {} + 2>/dev/null | xargs -r rm -f
+cp "$T/fleet.yaml.bak" "$BOARD_CONFIG_DIR/fleet.yaml"
+"$REPO/bin/board-collect" --once --no-notify
+
 out="$("$REPO/bin/board" ls)"
 if grep -q "needs-you" <<<"$out" && grep -q "Bash: rm -rf build" <<<"$out"; then ok "board ls"; else bad "board ls" "$out"; fi
 

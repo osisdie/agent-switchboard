@@ -562,6 +562,17 @@ def main():
             check("  the wave runs once and is gone", pg.evaluate("() => document.querySelectorAll('#deck-grid .dwave').length") == 0)
             k = by_key(pg.evaluate(KEYS_JS))
             check("  the key now blinks orange (plan)", "waiting" in k["s1"]["cls"] and "w-plan" in k["s1"]["cls"], k["s1"]["cls"])
+            # An AskUserQuestion picker on screen is a question, not a permission prompt.
+            write(state_file, {"session_id": sid, "state": "needs-you", "tmux_pane": "%42", "updated_at": int(time.time() * 1000),
+                               "pending": {"tool_use_id": "tu_2", "tool_name": "AskUserQuestion", "summary": "Which one?", "summary_sha256": "y"}})
+            collect()
+            for _ in range(40):
+                k = by_key(pg.evaluate(KEYS_JS))
+                if "w-plan" not in k["s1"]["cls"]:
+                    break
+                pg.wait_for_timeout(100)
+            check("  a pending AskUserQuestion blinks as a question", "waiting" in k["s1"]["cls"] and "w-question" in k["s1"]["cls"]
+                  and "w-permission" not in k["s1"]["cls"], k["s1"]["cls"])
             # acknowledge all: long press -> confirm -> POST /api/alerts/ack
             write(os.path.join(home, "alerts.json"), {"session:CP:needs-you": {"level": "warn", "first_at": now, "last_at": now, "acked_at": None},
                                                        "decision:d-1-x": {"level": "high", "first_at": now, "last_at": now, "acked_at": None}})
