@@ -51,12 +51,17 @@ def check(name, cond, detail=None):
             print("       " + str(detail)[:600])
 
 
-def panel_id(code):
-    """board.html panelId(): readable part + the djb2 hash in base 36."""
+def djb2(code):
+    """board.html djb2(): over the code points, unsigned 32-bit."""
     x = 5381
     for ch in code:
         x = ((x * 33) ^ ord(ch)) & 0xFFFFFFFF
-    digits, n = "", x
+    return x
+
+
+def panel_id(code):
+    """board.html panelId(): readable part + the djb2 hash in base 36."""
+    digits, n = "", djb2(code)
     while True:
         n, r = divmod(n, 36)
         digits = "0123456789abcdefghijklmnopqrstuvwxyz"[r] + digits
@@ -108,6 +113,8 @@ TEXTS_JS = """() => {
   return out;
 }"""
 
+FOLDS_JS = """() => Object.fromEntries([...document.querySelectorAll('section.sec')].filter((s) => !s.hidden).map((s) => [s.id, s.classList.contains('sec-folded')]))"""
+
 RUNNING_JS = """() => document.getAnimations().filter((a) => a.playState === 'running' && a.effect && a.effect.target
   && a.effect.target.closest && a.effect.target.closest('#office')).length"""
 
@@ -119,14 +126,22 @@ CONTRAST_JS = """() => {
   const rgb = (c) => { const m = c.match(/[\\d.]+/g).map(Number); return m.slice(0, 3); };
   const lum = (c) => { const [r, g, b] = rgb(c).map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
   const ratio = (el) => { const s = getComputedStyle(el), a = lum(s.color), b = lum(s.backgroundColor); return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05); };
+  const pair = (a, b) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
   const chip = document.querySelector('#of-filters .of-chip[aria-pressed="true"]'), badge = document.querySelector('#of-bell b');
-  return { chip: chip ? ratio(chip) : 0, badge: badge ? ratio(badge) : 0, bg: getComputedStyle(document.body).backgroundColor };
+  // the text beside an empty chair, against both floor tile colours (resolved through a probe)
+  const gone = document.querySelector('#of-desks .of-gone'), probe = document.createElement('i');
+  document.getElementById('of-desks').append(probe);
+  const tile = (v) => { probe.style.color = 'var(' + v + ')'; return getComputedStyle(probe).color; };
+  const g = gone ? Math.min(pair(getComputedStyle(gone).color, tile('--office-floor-a')), pair(getComputedStyle(gone).color, tile('--office-floor-b'))) : 0;
+  probe.remove();
+  return { chip: chip ? ratio(chip) : 0, badge: badge ? ratio(badge) : 0, gone: g, bg: getComputedStyle(document.body).backgroundColor };
 }"""
 
 
-def claude_stub():
-    """The Artifact page: a stubbed claude.ai db with sessions (no card, no recent), one pending decision."""
-    return """(() => {
+def claude_stub(empty=False):
+    """The Artifact page: a stubbed claude.ai db with sessions (no card, no recent), one pending
+    decision; empty: no sessions at all."""
+    return ("""(() => {
   const snap = (docs) => ({ docs, metadata: { fromCache: false } });
   const now = Date.now();
   const data = { sessions: [
@@ -143,7 +158,7 @@ def claude_stub():
   const user = { id: async () => 'u_x', canEdit: async () => true, isOwner: async () => true, can: async () => null,
     me: async () => ({ id: 'u_x', name: '', avatarUrl: '', color: '#777', email: null, isOwner: true, canEdit: true }) };
   window.claude = { use: (n) => Promise.resolve(n === 'user' ? user : n === 'db' ? { collection: query, doc } : null) };
-})();"""
+})();""").replace("const query = (path)", "if (%s) data.sessions = [];\n  const query = (path)" % ("true" if empty else "false"))
 
 
 def main():
@@ -225,9 +240,11 @@ def main():
         check("the bell counts the bench", o["bell"] == "🛎3", o["bell"])
         check("📜 N pending links to Decisions with the same count", re.fullmatch(r"📜 (\d+) pending → Decisions", o["dec"]) is not None
               and re.fullmatch(r"📜 (\d+) pending → Decisions", o["dec"]).group(1) == o["navDec"], (o["dec"], o["navDec"]))
-        check("the same characters every time (djb2 of the code)",
-              pg.evaluate("() => document.querySelector('#of-desks .of-desk[data-code=\"DOCS\"] .of-chibi').innerHTML")
-              == pg.evaluate("() => document.querySelector('#of-desks .of-desk[data-code=\"DOCS\"] .of-chibi').innerHTML"))
+        shirt = "hsl(%d 55%% 58%%)" % (djb2("DOCS") % 360)
+        fills = pg.evaluate("() => [...document.querySelectorAll('#of-desks .of-desk[data-code=\"DOCS\"] .of-chibi rect')].map((r) => r.getAttribute('fill'))")
+        check("the character's colour comes from djb2 of the code", fills[:1] == [shirt], (shirt, fills))
+        chibi_js = "() => document.querySelector('#of-desks .of-desk[data-code=\"DOCS\"] .of-chibi').outerHTML"
+        chibi = pg.evaluate(chibi_js)
         check("the element budget at 1280 px: under 1500", o["count"] < 1500, o["count"])
         r = pg.evaluate(OVERFLOW_JS)
         check("  no horizontal scroll at 1280 px", r["sw"] <= r["vw"] and r["osw"] <= r["ocw"] and not r["out"], r)
@@ -282,8 +299,30 @@ def main():
         pg.reload()
         pg.wait_for_function("() => document.querySelectorAll('#board-cols article').length > 0", timeout=20000)
         check("opened once, it stays open after a reload", not pg.evaluate("() => document.getElementById('office').classList.contains('sec-folded')"))
+        pg.evaluate("() => document.getElementById('office').scrollIntoView({ block: 'start' })")
+        pg.wait_for_function("() => !!document.querySelector('#of-desks .of-desk[data-code=\"DOCS\"] .of-chibi')", timeout=20000)
+        check("  the same character after the reload", pg.evaluate(chibi_js) == chibi)
         pg.evaluate("() => document.getElementById('nav-fold-all').click()")
         check("  Collapse all folds it", pg.evaluate("() => document.getElementById('office').classList.contains('sec-folded')"))
+        pg.close()
+
+        print("fold storage: older pages and bad values")
+        pg = new_page("try { localStorage.setItem('switchboard.secFolded', JSON.stringify({ ids: ['lessons'] })); } catch (e) {}")
+        pg.goto(PAGE + "?demo=1")
+        pg.wait_for_function("() => document.querySelectorAll('#board-cols article').length > 0", timeout=20000)
+        f = pg.evaluate(FOLDS_JS)
+        check("a value from before the Office: the Office and Lessons folded, the rest open",
+              f["office"] and f["lessons"] and not any(v for k, v in f.items() if k not in ("office", "lessons")), f)
+        pg.evaluate("() => document.getElementById('nav-unfold-all').click()")
+        st = pg.evaluate("() => JSON.parse(localStorage.getItem('switchboard.secFolded'))")
+        check("Expand all opens the Office and stores it as open", not pg.evaluate(FOLDS_JS)["office"] and st.get("open") == ["office"]
+              and "office" not in st.get("ids", []), st)
+        pg.close()
+        pg = new_page("try { localStorage.setItem('switchboard.secFolded', '{not json'); } catch (e) {}")
+        pg.goto(PAGE + "?demo=1")
+        pg.wait_for_function("() => document.querySelectorAll('#board-cols article').length > 0", timeout=20000)
+        f = pg.evaluate(FOLDS_JS)
+        check("a malformed value: the Office folded, the rest open", f["office"] and not any(v for k, v in f.items() if k != "office"), f)
         pg.close()
 
         print("dark mode")
@@ -291,10 +330,12 @@ def main():
         open_office(pg)
         c = pg.evaluate(CONTRAST_JS)
         check("dark: the active chip is at least 4.5:1", c["chip"] >= 4.5, c)
+        check("dark: the → 🛎 / → 🛋 text on the floor tiles is at least 4.5:1", c["gone"] >= 4.5, c)
         check("dark: the bench badge is at least 4.5:1", c["badge"] >= 4.5, c)
         pg.emulate_media(color_scheme="light")
         c = pg.evaluate(CONTRAST_JS)
         check("light: chip and badge at least 4.5:1", c["chip"] >= 4.5 and c["badge"] >= 4.5, c)
+        check("light: the → 🛎 / → 🛋 text on the floor tiles is at least 4.5:1", c["gone"] >= 4.5, c)
         check("motion: the characters animate when allowed", pg.evaluate(RUNNING_JS) > 0, pg.evaluate(RUNNING_JS))
         pg.close()
 
@@ -399,6 +440,17 @@ def main():
               and b.get("OPS") == ("rest", "💤 Idle"), b)
         check("  no ✉️ and no summary", not any("✉️" in d["marks"] for d in o["desks"]) and "secret-ish" not in o["text"], [d["marks"] for d in o["desks"]])
         check("  the 📜 link counts the pending decision", o["dec"] == "📜 1 pending → Decisions", o["dec"])
+        pg.close()
+
+        print("no sessions at all, on a phone")
+        pg = new_page(claude_stub(empty=True), viewport={"width": 390, "height": 860})
+        pg.goto(PAGE)
+        pg.wait_for_function("() => document.getElementById('of-dec').isConnected && !document.getElementById('board-empty').hidden", timeout=20000)
+        pg.click("#office .sec-fold")
+        pg.evaluate("() => document.getElementById('office').scrollIntoView({ block: 'start' })")
+        pg.wait_for_function("() => !document.getElementById('of-floor-none').hidden", timeout=20000)
+        r = pg.evaluate("() => { const n = document.getElementById('of-floor-none'); return [n.textContent, n.getClientRects().length > 0, document.querySelectorAll('#of-floor *').length]; }")
+        check("the floor list says there are no sessions yet", r == ["No sessions yet.", True, 0], r)
         pg.close()
 
         check("no page errors", not errors, errors)

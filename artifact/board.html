@@ -1367,20 +1367,21 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   --office-desk: #b98a55; --office-desk-top: #d4a96f; --office-plate: #fff8e6; --office-plate-ink: var(--ink);
   --office-bubble: #ffffff; --office-bubble-ink: #22262c; --office-skin: #f6d2b3; --office-shade: rgb(60 40 20 / .18);
   --office-sofa: hsl(200 30% 55%); --office-chair: #8c6a45; --office-on-accent: var(--cord-ink); --office-alert: var(--heat);
+  --office-floor-ink: #5a4630;   /* text on the floor tiles: >= 4.5:1 on both tile colours */
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) #office {
     --office-floor-a: #262a31; --office-floor-b: #21242a; --office-line: #3d4552;
     --office-desk: #5f4630; --office-desk-top: #7a5a3a; --office-plate: #2a2f37;
     --office-bubble: #2c323b; --office-bubble-ink: #e5eaf1; --office-skin: #e8c3a2; --office-shade: rgb(0 0 0 / .45);
-    --office-sofa: hsl(200 22% 35%); --office-chair: #a4835c;
+    --office-sofa: hsl(200 22% 35%); --office-chair: #a4835c; --office-floor-ink: #c8cfd9;
   }
 }
 :root[data-theme="dark"] #office {
   --office-floor-a: #262a31; --office-floor-b: #21242a; --office-line: #3d4552;
   --office-desk: #5f4630; --office-desk-top: #7a5a3a; --office-plate: #2a2f37;
   --office-bubble: #2c323b; --office-bubble-ink: #e5eaf1; --office-skin: #e8c3a2; --office-shade: rgb(0 0 0 / .45);
-  --office-sofa: hsl(200 22% 35%); --office-chair: #a4835c;
+  --office-sofa: hsl(200 22% 35%); --office-chair: #a4835c; --office-floor-ink: #c8cfd9;
 }
 #office.of-paused *, #office.of-paused *::before, #office.of-paused *::after { animation-play-state: paused !important; }
 #office .of-body { display: grid; gap: 10px; min-width: 0; }
@@ -1412,7 +1413,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
 #office .of-desk-top { width: 92%; height: 26px; background: var(--office-desk-top); border-radius: 8px 8px 3px 3px; box-shadow: 0 6px 0 var(--office-desk), 0 10px 10px var(--office-shade); display: flex; align-items: center; justify-content: flex-end; padding: 0 8px; font-size: 13px; gap: 4px; }
 #office .of-plate { margin-top: 12px; font-family: var(--f-mono); font-weight: 600; font-size: 12px; padding: 1px 8px; border-radius: 6px; background: var(--office-plate); color: var(--office-plate-ink); border: 1px solid var(--office-line); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #office .of-offline .of-plate { color: var(--muted); text-decoration: line-through; }
-#office .of-gone { font-size: 12px; color: var(--muted); margin-bottom: 4px; display: inline-flex; flex-direction: column; align-items: center; gap: 2px; }
+#office .of-gone { font-size: 12px; color: var(--office-floor-ink); margin-bottom: 4px; display: inline-flex; flex-direction: column; align-items: center; gap: 2px; }
 
 /* characters */
 #office .of-chr { border: 0; background: none; padding: 0; cursor: pointer; position: relative; display: inline-flex; flex-direction: column; align-items: center; color: inherit; font: inherit; border-radius: 10px; max-width: 100%; }
@@ -1676,6 +1677,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
         <div class="of-zone of-z-rest" role="group" aria-labelledby="of-h-rest"><h3 id="of-h-rest"><span aria-hidden="true">🛋 </span><span data-i18n>Break room (usage limit · long idle)</span></h3><div class="of-sofa" id="of-rest"></div><p class="of-none" id="of-rest-none" data-i18n>The break room is empty.</p></div>
       </div>
       <div class="of-floor" id="of-floor"></div>
+      <p class="of-none" id="of-floor-none" hidden data-i18n>No sessions yet.</p>
     </div>
   </section>
 
@@ -7278,7 +7280,8 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   const ofFloor = () => !!(ofFloorMq && ofFloorMq.matches);
   // Since when it is in this state: the card's state_since, else the last update (the mirror has no card).
   function ofSince(s) { const c = ofMirror() ? null : cardOf(s); return ts(c && c.state_since) || ts(s.updated_at); }
-  const ofLimited = (s) => !!(s.limit && typeof s.limit === 'object') || !!(S.operator && S.operator.limit);
+  // The same limit the card's chip shows (limitOf), or the operator's own.
+  const ofLimited = (s) => !!limitOf(s) || !!(S.operator && S.operator.limit);
   function ofPlace(s, now) {
     const col = colOf(s);
     if (col === 'offline') return 'out';
@@ -7393,7 +7396,8 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     return h('div', { class: 'of-desk' + (place === 'out' ? ' of-offline' : '') + (ofMatch(s) ? '' : ' of-dim'), dataset: { code: str(s.code) } },
       who, h('div', { class: 'of-desk-top', 'aria-hidden': 'true', text: marks }), h('span', { class: 'of-plate', 'aria-hidden': 'true', text: str(s.code) }));
   }
-  const ofMiniSig = (s, place) => JSON.stringify([ofBubble(s, place), s.state, ofMatch(s)]);
+  // ofSince: a new prompt with the same bubble starts the bench's "N min" again
+  const ofMiniSig = (s, place) => JSON.stringify([ofBubble(s, place), s.state, ofMatch(s), place === 'bench' ? ofSince(s) : 0]);
   function ofMini(s, place) {
     const el = ofCharacter(s, place, 'of-mini');
     if (!ofMatch(s)) el.classList.add('of-dim');
@@ -7427,6 +7431,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     if (floor) {
       for (const id of ['#of-desks', '#of-bench', '#of-rest']) $(id).replaceChildren();
       const areas = OF_AREAS.map(([z, name]) => ({ z, name, list: S.sessions.filter((s) => places.get(s) === z) })).filter((a) => a.list.length);
+      $('#of-floor-none').hidden = S.sessions.length > 0;
       reconcile($('#of-floor'), areas, (a) => a.z, (a) => JSON.stringify(a.list.map((s) => [s.code, s.state, ofBubble(s, a.z), ofMatch(s)])), (a) => h('div', { class: 'of-area' },
         h('h3', { text: tr(a.name) }),
         h('ul', null, a.list.map((s) => {
@@ -7438,6 +7443,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
         }))));
     } else {
       $('#of-floor').replaceChildren();
+      $('#of-floor-none').hidden = true;
       reconcile($('#of-desks'), S.sessions, (s) => str(s.code), (s) => ofDeskSig(s, places.get(s)), (s) => ofDesk(s, places.get(s)));
       reconcile($('#of-bench'), bench, (s) => str(s.code), (s) => ofMiniSig(s, 'bench'), (s) => ofMini(s, 'bench'));
       const rest = S.sessions.filter((s) => places.get(s) === 'rest');
@@ -8197,11 +8203,11 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       }, feedFailed('sessions'));
       db.collection('decisions').orderBy('created_at', 'desc').limit(200).onSnapshot((snap) => {
         S.decisions = docs(snap);
-        S.got.decisions = true; maybeLoaded(snap); renderHeader(); renderDecisions(); renderTasks(); openLinked();
+        S.got.decisions = true; maybeLoaded(snap); renderHeader(); renderDecisions(); renderTasks(); renderOffice(); openLinked();
       }, feedFailed('decisions'));
       db.collection('messages').orderBy('created_at', 'desc').limit(MSG_DB_LIMIT).onSnapshot((snap) => {
         S.messages = docs(snap); S.got.messages = true;
-        syncReplySubs(); renderHeader(); renderMessages(); openLinked();
+        syncReplySubs(); renderHeader(); renderMessages(); renderOffice(); openLinked();
       }, feedFailed('messages'));
       db.doc('meta/operator').onSnapshot((snap) => { S.operator = snap.exists ? snap.data() : null; S.got.operator = true; renderAll(); }, feedFailed('operator status'));
       db.collection('tasks').orderBy('updated_at', 'desc').limit(50).onSnapshot((snap) => {
