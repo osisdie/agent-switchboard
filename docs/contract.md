@@ -512,7 +512,8 @@ The outcome is compared with the board's recorded answer and the result kept in
 - Keys: an option sends its number (`1`–`8`), which selects it at once in the picker (measured on
   Claude Code's picker: digits select, they do not only move).
 - Free text: before any key, row N = options + 1 within the last `press.lines` lines must match
-  `press.free_text_label` (default `Type something`), else exit 3. Then it sends N, and needs a
+  `press.free_text_label` (default `Type something( else)?`: Claude Code 2.1.35x labels the row
+  `Type something else`), else exit 3. Then it sends N, and needs a
   focused `^\s*(❯|>|›)\s*N\.` row with that label in the last `press.lines` lines; types the text
   with `send-keys -l` (a trailing `;` is sent as `\;`, which tmux would otherwise eat; text ending
   in `\;` is never typeable, so it relays by message); then needs a focused row N **containing**
@@ -590,6 +591,14 @@ text), on the question screen and on the review screen; on a narrow pane the foo
 (`… · Esc to` / `cancel`, or `… · esc to` / `cancel`), which `press.question_regex` still
 matches on its first line.
 
+Claude Code 2.1.35x draws the same form differently: the tab bar is `  Ask  Color ✔   Size   Submit`
+(no arrows or boxes; the current tab in reverse video, an answered one with ` ✔` after its name),
+the free-text row is `Type something else`, and the review screen has no heading: one
+`  <header>:<spaces><answer>` line per answered question (the header is the question's stored
+`header`, its tab name), a blank line, `❯ 1. Submit answers`, `2. Cancel` and the picker footer.
+The default `press.tabbar_regex` matches both tab bars; a review screen without `press.review_regex`
+is read in the newer layout (below).
+
 - `board answer <id> --form-file <path> --by <who>`: the same with free text for some questions.
   The file holds `[{"question_index": 0, "option": 2}, {"question_index": 1, "text": "..."}, ...]`:
   one entry per question, in order (`question_index` optional, but when given it must be the
@@ -636,7 +645,17 @@ matches on its first line.
   (`press.question_regex`); after the footer only blank lines, rules and one wrapped tail of it
   (`cancel`): the line right below the footer and the last non-blank line, 1–3 words of ASCII
   letters (at most 12 each, `·` between them). No numbered row and no second footer after the
-  footer; any other line → no submit. Then its digit N. **Enter is never sent on the review screen.** Before the first digit, a
+  footer; any other line → no submit. A review screen that does not match `press.review_regex`
+  (2.1.35x) is read the same way except for the answers: from the first non-blank line, one line
+  per answered question in order, all at one indentation, whose text (whitespace removed) starts
+  with that question's stored header and `:`; the rest of the line is the answer, compared exactly
+  as above. A line indented deeper (not a `●`, `│`, `⚠`, `→` or numbered row) continues the answer
+  above it (a wrapped answer, assumed drawn under the answer column) and is joined to it. Then only
+  blank lines up to the submit row. Anything else → no submit: a header missing its line, a line in
+  the wrong order or for another question, an extra line (a heading, a warning, a line for a
+  question left unanswered), a wrapped line not indented past the headers, and a form in which a
+  question has no stored header, a header cut short or redacted, or two questions share a header
+  (whitespace removed) or one header and `:` starts another. Then its digit N. **Enter is never sent on the review screen.** Before the first digit, a
   screen that shows another state of the form (no tab bar, another question, its options or
   footer missing) while the state is re-read and still shows this prompt waiting → exit 7,
   nothing sent, pending again and counted (`press_not_visible`, `answer_options` and
