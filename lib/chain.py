@@ -135,8 +135,7 @@ TASK_KEYS = ("id", "title", "status", "gates", "pr", "ticket")
 GATE_KEYS = ("stage", "gate", "decision_id", "status")
 GATE_STATUSES = ("pending", "approved", "rejected", "skipped")
 PR_STATES = ("open", "merged", "closed")
-# Spec §4.3: a recommendation is its own count, not an agree (the mock: WEB recommends, API agrees →
-# "agree 1 · object 0 · no stance 1").
+# A recommendation is its own count, not an agree (docs/contract.md "Decision chains", committee).
 STANCE_COUNT = {"recommend": "recommend", "agree": "agree", "object": "object"}
 VOTE_COUNT = {"agree": "agree", "object": "object"}
 VISIBLE = ("deciders", "viewers")
@@ -761,9 +760,9 @@ class _Chain:
             # the committee block's own stances when the advice record is gone
             if committee.is_committee(d) and not stance_nodes:
                 for x in committee.compact(d["committee"])["stances"]:
-                    r = row(x["by"])
                     if x["stance"] not in advice.STANCES:
                         continue
+                    r = row(x["by"])
                     r.update({"stance": x["stance"], "reason": x["note"], "at": x["at"], "binding": True})
                     r["role"] = r["role"] or "asked"
         elif kind == "consensus":
@@ -845,15 +844,25 @@ class _Chain:
         self.edges = [e for e in self.edges if not e.get("note") and self._end_ok(e["from"]) and self._end_ok(e["to"])]
 
 
-# The free-text fields a copied task or ticket title can show up in. Everything else (type, id, kind,
-# via, stance, url, ...) is structure and is never rewritten.
-TEXT_KEYS = frozenset(("question", "context", "title", "body", "text", "reason", "answer", "task_title", "proposal",
-                       "rationale", "resolve_note", "summary", "task"))
+# Structure a hidden-title rewrite never touches: types, ids, codes, enums, times, urls, session
+# codes. Every other string (inside lists too) is treated as text and rewritten, so a new free-text
+# field is covered by default (fail closed).
+STRUCT_KEYS = frozenset((
+    "type", "id", "kind", "via", "stance", "vote", "url", "key", "provider", "status", "from", "to", "by", "at",
+    "dir", "target", "role", "binding", "formal", "latest", "depth", "refs", "reply_to", "topic", "thread",
+    "decision", "state", "relay", "note_kind", "how", "source", "stage", "gate", "status_reason", "release_kind",
+    "repo", "tag", "env", "session", "participants", "relayed_to", "routed_to", "asker", "event", "mode",
+    "red_lines", "asked_kind", "answered_via", "notes_visible", "away_route"))
+
+
+def _structural(k):
+    return k in STRUCT_KEYS or k.endswith(("_id", "_at", "_by"))
 
 
 def _replace_hidden(obj, hidden):
-    """Every copy of a hidden task or ticket title in a text field becomes its KEY: an exact value, and
-    inside longer text for titles of four characters or more."""
+    """Every copy of a hidden task or ticket title becomes its KEY, in every string that is not
+    structure (STRUCT_KEYS, *_id, *_at, *_by): an exact value, and inside longer text for titles of
+    four characters or more."""
     if not hidden:
         return obj
     long = sorted((t for t in hidden if len(t) >= 4), key=len, reverse=True)
@@ -866,13 +875,13 @@ def _replace_hidden(obj, hidden):
                 s = s.replace(t, hidden[t])
         return s
 
-    def walk(o, text=False):
+    def walk(o, struct=False):
         if isinstance(o, str):
-            return fix(o) if text else o
+            return o if struct else fix(o)
         if isinstance(o, dict):
-            return {k: walk(v, k in TEXT_KEYS) for k, v in o.items()}
+            return {k: walk(v, _structural(k)) for k, v in o.items()}
         if isinstance(o, list):
-            return [walk(v, text) for v in o]
+            return [walk(v, struct) for v in o]
         return o
     return walk(obj)
 
@@ -1031,7 +1040,7 @@ def root_row(data, rid, reader, notes_ok, now, adv_view=None, away_rec=None, by_
             if x in VOTE_COUNT:
                 counts[VOTE_COUNT[x]] += 1
         counts["silent"] = len([p for p in who if p not in latest])
-        ref = _visible_ref(_con_ref(data["consensus"][rid]), notes_ok)
+        ref = _con_ref(data["consensus"][rid])   # a d- id only: never a free topic
         base.update({"kind": "consensus", "title": v["proposal"], "from": v["from"], "status": v["status"],
                      "answer": None, "answered_by": None, "answered_via": None, "committee": False, "red_line": False,
                      "production": False, "participants": who, "stances": counts, "refs": [ref] if ref else [],

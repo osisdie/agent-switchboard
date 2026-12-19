@@ -359,7 +359,7 @@ class ChainServe(unittest.TestCase):
                          "only notes: never a stance")
         self.assertEqual(rows["WEB"]["notes"], 1)
         self.assertEqual(t["stats"], {"recommend": 1, "agree": 1, "object": 0, "silent": 1},
-                         "notes never count; a recommendation is not an agree (spec §4.3)")
+                         "notes never count; a recommendation is not an agree (contract: Decision chains)")
         self.assertTrue(rows["API"]["binding"])
         self.assertTrue(t["note_column"])
         self.as_viewer()
@@ -628,6 +628,59 @@ class Hardening(unittest.TestCase):
         self.assertEqual(sorted(n["title"] for n in out["nodes"] if n["type"] == "task"), ["DEMO-5", "DEMO-6"])
         self.assertEqual({e["type"] for e in out["edges"]} >= {"answers", "gates", "led_to"}, True)
         self.assertEqual(out["root"]["kind"], "question")
+
+    def test_hidden_title_in_every_free_text_field(self):
+        """Fail closed: a ticket title copied into any free-text field reaches no non-reader."""
+        title = "Capybara Rollout Plan"
+        w(self.p("tasks", "t-cap.json"), {"id": "t-cap", "title": title, "status": "active",
+                                          "ticket": {"provider": "demo", "key": "DEMO-40"}, "gates": []})
+        w(self.p("decisions", "d-10-cap.json"), {
+            "id": "d-10-cap", "kind": "question", "from": "API", "question": "Which first?", "options": [title, "later"],
+            "status": "relayed", "answer": title, "answered_by": "committee", "answered_at": NOW - 100,
+            "relayed_at": NOW - 50, "created_at": NOW - 10 ** 6, "task_id": "t-cap", "resolve_note": "per " + title,
+            "committee": {"participants": ["API", "WEB"], "recommended_by": "WEB", "option": title,
+                          "rationale": "do %s first" % title, "decided_at": NOW - 100,
+                          "stances": [{"by": "WEB", "stance": "recommend", "at": NOW - 300, "note": "because " + title},
+                                      {"by": "API", "stance": "agree", "at": NOW - 200, "note": title}]}})
+        w(self.p("advice", "d-10-cap.json"), {
+            "decision_id": "d-10-cap", "from": "WEB", "participants": ["API", "WEB"], "option": title,
+            "recommendation": "start with " + title, "created_at": NOW - 400, "updated_at": NOW - 200,
+            "stances": [{"by": "WEB", "stance": "recommend", "at": NOW - 300, "note": "because " + title, "binding": BIND},
+                        {"by": "API", "stance": "object", "at": NOW - 250, "note": "not " + title, "binding": BIND},
+                        {"by": "API", "stance": "agree", "at": NOW - 200, "note": "ok " + title, "binding": BIND}]})
+        w(self.p("consensus", "c-11-cap.json"), {
+            "id": "c-11-cap", "from": "API", "participants": ["API", "WEB"], "ref": "d-10-cap", "proposal": "Ship " + title,
+            "status": "agreed", "created_at": NOW - 90, "decided_at": NOW - 80,
+            "votes": [{"by": "API", "vote": "agree", "at": NOW - 90, "note": "for " + title},
+                      {"by": "WEB", "vote": "agree", "at": NOW - 80, "note": title}]})
+        w(self.p("messages", "m-12-cap.json"), {
+            "id": "m-12-cap", "to": "API", "body": "about " + title, "by": "local", "created_at": NOW - 70,
+            "status": "declined", "release_note": "released: " + title, "held_reason": "held: " + title,
+            "declined_reason": "declined: " + title})
+        w(self.p("messages", "m-12-cap", "replies", "r-%d-aaaaaa.json" % (NOW - 60)),
+          {"from": "API", "body": "reply on " + title, "created_at": NOW - 60})
+        jl(self.p("discuss", "m-12-cap.jsonl"), [note(NOW - 55, "m-12-cap", "WEB", "note on " + title)])
+        for reader in (True, False):
+            outs = [chain.build(self.home, r, reader, reader, now=NOW) for r in ("d-10-cap", "c-11-cap", "m-12-cap")]
+            outs.append(chain.listing(self.home, reader, reader, now=NOW))
+            blob = json.dumps(outs)
+            if reader:
+                self.assertIn(title, blob, "a reader still reads it")
+                continue
+            self.assertNotIn(title, blob)
+            self.assertNotIn("Capybara", blob)
+        d = chain.build(self.home, "d-10-cap", False, False, now=NOW)
+        q = [n for n in d["nodes"] if n["type"] == "question"][0]
+        self.assertEqual(q["options"], ["DEMO-40", "later"])
+        st = {n["stance"]: n for n in d["nodes"] if n["type"] == "stance" and n["latest"]}
+        self.assertEqual((st["recommend"]["option"], st["recommend"]["reason"]), ("DEMO-40", "because DEMO-40"))
+        cm = [n for n in d["nodes"] if n["type"] == "committee"][0]
+        self.assertEqual((cm["option"], cm["stances"][0]["note"]), ("DEMO-40", "because DEMO-40"))
+        self.assertEqual({n["type"] for n in d["nodes"]} >= {"question", "stance", "committee", "answer", "relay", "task"}, True)
+        m = chain.build(self.home, "m-12-cap", False, False, now=NOW)
+        msg = [n for n in m["nodes"] if n["type"] == "message"][0]
+        self.assertEqual((msg["id"], msg["status"], msg["held_reason"], msg["declined_reason"], msg["release_note"]),
+                         ("msg:m-12-cap", "declined", "held: DEMO-40", "declined: DEMO-40", "released: DEMO-40"))
 
     def test_question_and_task_nodes_least_privilege(self):
         self.base()
