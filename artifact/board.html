@@ -3299,6 +3299,8 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     if (col === 'offline') return { text: ts(s.updated_at) ? tr('Offline, last seen {ago}', { ago: rel(ts(s.updated_at)) }) : tr('Offline') };
     if (col === 'needs') {
       if (p && str(p.tool_name) === 'ExitPlanMode') return { waiting: true, text: tr('Waiting: plan approval') + (p.summary ? ' · ' + clip(p.summary, 120) : '') };
+      // An AskUserQuestion picker is a question (as in waitKind), not a permission prompt.
+      if (p && str(p.tool_name) === 'AskUserQuestion') return { waiting: true, text: p.summary ? tr('Waiting: {what}', { what: clip(p.summary, 120) }) : tr('Waiting for you in the session') };
       if (p) return { waiting: true, text: tr('Waiting: permission for {tool}', { tool: str(p.tool_name) || tr('a tool') }) + (p.summary ? ' · ' + clip(p.summary, 120) : '') };
       const q = sessionDecisions(s).find((d) => d.kind !== 'permission');
       return { waiting: true, text: q ? tr('Waiting: {what}', { what: clip(q.question, 120) }) : tr('Waiting for you in the session') };
@@ -6238,7 +6240,11 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   }
   function waitKind(s) {
     const p = s.pending && typeof s.pending === 'object' ? s.pending : null;
-    if (p) return str(p.tool_name) === 'ExitPlanMode' ? 'plan' : 'permission';
+    if (p) {
+      const tn = str(p.tool_name);
+      if (tn === 'ExitPlanMode') return 'plan';
+      return tn === 'AskUserQuestion' ? 'question' : 'permission';  // a picker is a question, not a permission
+    }
     const d = sessionDecisions(s).sort((a, b) => ts(a.created_at) - ts(b.created_at))[0];
     return d ? decKind(d) : 'question';
   }

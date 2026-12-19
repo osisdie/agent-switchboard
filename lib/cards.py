@@ -54,6 +54,17 @@ PROMPT_MAX = 120
 SUBJECT_MAX = 100
 DONE_SUMMARY_MAX = 120
 DONE_MAX = 8
+# The tools whose summary (the field the hook takes from the tool input: a command, a path, a URL,
+# a pattern, a query or a description) is shown in a card's "recent" and "done" lists to every
+# viewer. Any other tool shows its name only: its summary is often the tool input as JSON (a
+# message body, a prompt, a plan, text typed into a page) and stays in the private state file.
+# SendMessage shows "→ <to>" (the recipient the hook recorded), never its message. Alerts use the
+# same rule (notify.tool_line). The allowlist trusts the tool name: an allowlisted tool whose input
+# lacks its usual field (command, file_path, ...) would get the hook's tojson fallback as its
+# summary. Low risk with these tools' current input schemas, where that field is required.
+SUMMARY_TOOLS = frozenset({"Bash", "Read", "Write", "Edit", "MultiEdit", "NotebookEdit", "Glob", "Grep",
+                           "WebFetch", "WebSearch", "Agent", "Task", "Monitor"})
+TO_MAX = 64
 METER_MAX_AGE_MS = 24 * 3600 * 1000
 PRUNE_AGE_MS = 24 * 3600 * 1000     # statusline/<sid>.json and state/<sid>.json of gone sessions
 PRUNE_EVERY_MS = 10 * 60 * 1000     # the prune scans two directories at most this often
@@ -174,13 +185,27 @@ def meter(home, sid, now):
 
 # ------------------------------------------------------------------ recent activity
 
+def display_summary(tool, summary, to, clean):
+    """The summary every viewer may see for one tool call (SUMMARY_TOOLS): the clipped summary for
+    an allowlisted tool, "→ <to>" for SendMessage (or "" without a recipient), "" otherwise."""
+    if not isinstance(tool, str):
+        return ""
+    if tool in SUMMARY_TOOLS:
+        return summary
+    if tool == "SendMessage":
+        dest = clean(to[:TO_MAX], TO_MAX) if isinstance(to, str) else ""
+        return "\u2192 " + dest if dest else ""
+    return ""
+
+
 def done_ring(st, clean):
     out = []
     for r in (st.get("recent_done") or [])[-DONE_MAX:] if isinstance(st, dict) else []:
         if not isinstance(r, dict) or not r.get("tool"):
             continue
         out.append({"tool": clean(str(r["tool"]), 40) or "?",
-                    "summary": safe_text(r.get("summary"), DONE_SUMMARY_MAX, clean),
+                    "summary": display_summary(str(r["tool"]), safe_text(r.get("summary"), DONE_SUMMARY_MAX, clean),
+                                               r.get("to"), clean) or None,
                     "ms": r["ms"] if isinstance(r.get("ms"), int) and r["ms"] >= 0 else None,
                     "ok": r.get("ok") is not False,
                     "at": r["at"] if isinstance(r.get("at"), int) else None})
