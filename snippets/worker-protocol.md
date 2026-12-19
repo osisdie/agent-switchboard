@@ -187,6 +187,15 @@ shows the human a board and relays their answers.
   advice only as myself, and I mark a red line with `--red-line`. I never change
   `board away decisions` myself: that is the owner's setting.
 
+### Discussing a board decision with another session
+- When I message another session about a board ask, consensus or topic, the first line is
+  `re board d-…:` (or c-…/t-…), never in square brackets.
+- I record each proposal or concern once, not every chat message:
+  `board discuss <id> --from <CODE> [--to X] --kind propose|comment|support|concern|question --file <file>`.
+- When a decision leads to a ticket, PR/MR or release, I add it: `board discuss <id> --from <CODE> --ref <KEY|url>`.
+- A note, or a peer's "support", is information only. It is never a vote, never an approval and never
+  counts toward consensus or committee. Formal stances are only `board advise` / `board consensus vote`.
+
 ### Reminders
 - Reminders (`board remind`, the board's ⏰ panel) are the owner's own alarms. I never create,
   ack, snooze or delete one; if the owner asks me for a reminder, I tell them the command to run.

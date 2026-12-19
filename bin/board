@@ -6,8 +6,9 @@
 #   board ls [--refresh]                       table of sessions from snapshot.json
 #   board snapshot [--refresh]                 print snapshot.json
 #   board ask --from CODE "question"|--file PATH [--option X]... [--context T|--context-file PATH]
-#             [--task ID] [--stage S] [--gate G] [--artifact REF]
-#                                              create a question (or gate) decision, print its id
+#             [--task ID] [--stage S] [--gate G] [--artifact REF] [--ref d-…|c-…|t-…]...
+#                                              create a question (or gate) decision, print its id;
+#                                              --ref: where it came from (follows)
 #   board decisions [--status S] [--json]      list decisions
 #   board answer ID ANSWER|--answer-file PATH --by WHO [--option N]
 #   board answer ID --options I,J|--form-file PATH --by WHO
@@ -98,6 +99,12 @@
 #                                              Once the owner opts in (`board away decisions
 #                                              committee`), a unanimous recommendation becomes the
 #                                              decision and BOARD relays it (advise relay)
+#   board discuss ID --from CODE [--to A,B] [--kind propose|comment|support|concern|question|link]
+#                 [--reply-to NOTE_ID] [--ref d-…|c-…|t-…|KEY|https://…]... "text"|--file PATH
+#   board discuss new --from CODE --title "topic" [--to A,B] | show ID [--json] | ls [--json]
+#                                              discussion notes on an ask, consensus, message or
+#                                              free topic (lib/discuss.py): information only, never
+#                                              a vote; --from must be the session this runs in
 #   board rc on|off CODE|all [--by NAME] [--no-apply]
 #                                              Remote Control: store the choice (fleet-up uses it
 #                                              at start) and apply it to running sessions that
@@ -186,9 +193,10 @@
 #             option to `away status`; `answer --option N` whose label is not ANSWER),
 #             3 press refused: screen/state mismatch (no keys sent),
 #             4 refused: not authorized (answer: not an approver; press: no approver's answer;
-#             consensus: not a participant, or --from is not this tmux session),
+#             consensus: not a participant, or --from is not this tmux session;
+#             discuss: --from is not the session this runs in),
 #             5 press stopped part-way (free text: some keys sent, Enter not pressed),
-#             6 refused by the secret guard (`answer`, `away --said`: asks for a secret value),
+#             6 refused by the secret guard (`answer`, `away --said`, `discuss`: asks for a secret value),
 #             7 press refused: the prompt still waits but is not on screen (e.g. the pane is
 #             scrolled up); no keys sent but the scroll key, the decision is pending again;
 #             `rc`: 3 refused (nothing sent), 5 stopped part-way, 6 sent but not confirmed;
@@ -332,8 +340,10 @@ sub_usage() {  # sub_usage COMMAND [SUBCOMMAND]
     snapshot) echo "usage: board snapshot [--refresh]"
         echo "  print snapshot.json (--refresh rebuilds it first)" ;;
     ask) echo "usage: board ask --from CODE \"question\"|--file PATH [--option X]... [--context T|--context-file PATH]"
-        echo "                 [--task ID] [--stage S] [--gate G] [--artifact REF]"
+        echo "                 [--task ID] [--stage S] [--gate G] [--artifact REF] [--ref d-…|c-…|t-…]..."
         echo "  create a decision and print its id. With --task/--gate it is a gate decision"
+        echo "  --ref (up to 5): the decision, consensus or discussion topic this ask follows from; it"
+        echo "  must exist (exit 2 otherwise) and is stored as follows."
         echo "  (defaults: stage = the task's stage, gate = owner, options = approve / request changes)."
         echo "  stages: $STAGES"
         echo "  exit 8: the task was busy (or its gate could not be written); nothing was created, run"
@@ -570,6 +580,7 @@ sub_usage() {  # sub_usage COMMAND [SUBCOMMAND]
     "advise sent") echo "usage: board advise sent --from BOARD DIGEST_ID...   (the operator only; exit 1: not printed in the last 30 minutes)" ;;
     "advise relay") echo "usage: board advise relay --from BOARD [ID] [--json]   (the operator only; '== ID ASKER [red-line|production-gate]', then the exact [BOARD decision] line; after sending: board mark ID relayed)" ;;
     "advise decided") echo "usage: board advise decided [--json]   (committee decisions of the last 7 days)" ;;
+    discuss|"discuss "*) python3 "$REPO/lib/discuss.py" --help ;;
     ticket) python3 "$REPO/lib/tickets/cli.py" --help ;;
     "release probe"*) python3 "$REPO/lib/release_probe.py" probe --help ;;
     release|"release "*) python3 "$REPO/lib/releases.py" --help ;;
@@ -657,11 +668,12 @@ new_id() {  # new_id PREFIX NOW_MS
 
 cmd_ask() {
   need_jq
-  local from="" question="" context="" task="" stage="" gate="" artifact="" opts=()
+  local from="" question="" context="" task="" stage="" gate="" artifact="" opts=() refs=()
   while [ $# -gt 0 ]; do
     case "$1" in
       --from) shift; from="${1:-}" ;;
       --option) shift; opts+=("${1:-}") ;;
+      --ref) shift; refs+=("${1:-}") ;;
       --context) shift; context="${1:-}" ;;
       --context-file) shift; context="$(from_file --context-file "${1:-}")" || exit 1 ;;
       --file) shift; [ -z "$question" ] || die "ask: only one question"; question="$(from_file --file "${1:-}")" || exit 1 ;;
@@ -679,6 +691,18 @@ cmd_ask() {
     exit 2
   }
   [ -z "$stage" ] || valid_stage "$stage" || die "ask: unknown stage '$stage' (one of: $STAGES)"
+  # --ref: the decision, consensus or discussion topic this ask follows from (a link, never a vote)
+  local follows="[]" r
+  if [ ${#refs[@]} -gt 0 ]; then
+    [ ${#refs[@]} -le 5 ] || { echo "board: ask: at most 5 --ref" >&2; exit 2; }
+    for r in "${refs[@]}"; do
+      if ! [[ $r =~ ^[dc]-[0-9]+-[a-z0-9]+$ || $r =~ ^t-[0-9]+-[0-9a-f]{6}$ ]]; then
+        echo "board: ask: --ref is a decision (d-…), consensus (c-…) or discussion topic (t-…) id" >&2; exit 2
+      fi
+      python3 "$REPO/lib/discuss.py" exists "$r" || { echo "board: ask: --ref $r: no such decision, consensus or topic" >&2; exit 2; }
+    done
+    follows="$(printf '%s\n' "${refs[@]}" | jq -R . | jq -sc 'unique')"
+  fi
   local tf=""
   if [ -n "$task" ]; then
     tf="$(task_path "$task")"
@@ -702,12 +726,13 @@ cmd_ask() {
   local dec_json
   dec_json="$(jq -n --arg id "$id" --arg from "$from" --arg q "$question" \
     --arg ctx "$context" --argjson opts "$opts_json" --argjson now "$now" \
-    --arg task "$task" --arg stage "$stage" --arg gate "$gate" --arg art "$artifact" '
+    --arg task "$task" --arg stage "$stage" --arg gate "$gate" --arg art "$artifact" --argjson follows "$follows" '
     def nz: if . == "" then null else . end;
     { id: $id, kind: "question", from: $from, question: $q, options: $opts,
       context: ($ctx | nz),
       status: "pending", answer: null, answered_by: null, answered_at: null, relayed_at: null,
       created_at: $now }
+    + (if ($follows | length) > 0 then { follows: $follows } else {} end)
     + (if $task != "" or $gate != "" or $stage != "" then
          { task_id: ($task | nz), stage: ($stage | nz), gate: ($gate | nz), artifact_ref: ($art | nz) }
        else {} end)' | { python3 "$GUARD" scrub-json || [ $? = 3 ]; })"
@@ -3504,7 +3529,7 @@ case "$sub" in
     if wants_help "$@"; then sub_usage "$sub"; exit 0; fi ;;
   # proposals, notes and the owner's words are free text: only -h/--help right after the
   # subcommand (or instead of it) asks for help.
-  away|consensus|mute|release)
+  away|consensus|mute|release|discuss)
     case "${1:-}" in -h|--help) sub_usage "$sub"; exit 0 ;; esac
     case "${2:-}" in -h|--help) sub_usage "$sub" "$1"; exit 0 ;; esac ;;
   advise)
@@ -3552,6 +3577,12 @@ case "$sub" in
   away) guarded cmd_away "$@" ;;
   consensus) guarded cmd_consensus "$@" ;;
   advise) cmd_advise "$@" ;;
+  discuss)
+    case "${1:-}" in
+      show|ls) guarded python3 "$REPO/lib/discuss.py" "$@" ;;
+      "") python3 "$REPO/lib/discuss.py" --help >&2; exit 2 ;;
+      *) python3 "$REPO/lib/discuss.py" "$@" ;;
+    esac ;;
   rc) cmd_rc "$@" ;;
   session) cmd_session "$@" ;;
   resume) [ $# -gt 0 ] || { sub_usage resume >&2; exit 2; }; exec python3 "$REPO/lib/resume.py" "$@" ;;

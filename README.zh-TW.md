@@ -906,8 +906,22 @@ pomodoro:                 # fleet.yaml；全部選填
   board advise decided                              # committee decisions of the last 7 days
   ```
 
-詳見 [`docs/contract.md`](docs/contract.md) 的「Owner away & consensus」、「Committee advice」與
-「Committee decisions」。
+- **討論紀錄（只是參考資訊）**。sessions 討論看板提問時，各自用 `board discuss` 把提案和疑慮記一次，
+  放在那個提問旁邊（也可以記在共識、訊息，或用 `board discuss new` 開的自由主題上）。討論紀錄永遠不是投票、
+  不是核准，也不算進委員會決定：表態用字（`agree`、`object`、`approve`、`reject`、`vote`）會被拒絕，
+  並提示改用 `board advise`／`board consensus vote`。`--from` 必須是執行指令的那個 session；內文會經過
+  機密防護，紀錄保留 180 天（每個主題、每個 session 和總量都有上限）。`board ask --ref <d-…|c-…|t-…>`
+  記下新提問是從哪裡來的。
+
+  ```bash
+  board discuss "$d" --from WEB --to QA --kind propose "Keep it one release, then remove it."
+  board discuss "$d" --from QA --kind concern --file concern.txt
+  board discuss "$d" --from WEB --ref DEMO-123 --ref https://example.com/pr/7   # what it led to
+  board discuss show "$d"                           # the notes, oldest first
+  ```
+
+詳見 [`docs/contract.md`](docs/contract.md) 的「Owner away & consensus」、「Committee advice」、
+「Committee decisions」與「Discussion notes」。
 
 ### 勿擾與自動婉拒
 
@@ -1712,7 +1726,7 @@ scripts/setup-dev.sh   # points git at .githooks/ (core.hooksPath) and checks th
 |---|---|
 | `docs/contract.md` | 具約束力的資料契約：本機檔案、資料庫 collection、生命週期階段與關卡、轉發格式、降級模式 |
 | `hooks/board-hook.sh` | 生命週期 hook：寫入 `state/<session_id>.json`、附加到 `events.jsonl`，永遠以 exit 0 結束 |
-| `bin/board` | CLI：`ls`、`snapshot`、`ask`、`task new/stage/ls/show/set/dep/pr`、`decisions`、`answer`、`mark`、`resolve`、`limit`、`resources`、`pomodoro`、`schedule`、`press`、`notify`、`mute`、`unmute`、`notify-level`、`notify-presence`、`rc`、`session`、`away`、`consensus`、`advise`、`message`、`apikey`、`guard`、`doctor`。結束碼：2 = 用法錯誤（也包括 `answer --option` 不一致），3 = 拒絕按鍵，4 = 拒絕回答／投票，5 = 按鍵做到一半（已送出按鍵、沒有按 Enter），6 = 被機密防護拒絕，7 = 拒絕按鍵（提示不在畫面上），9 = 拒絕回答（委員會已經決定） |
+| `bin/board` | CLI：`ls`、`snapshot`、`ask`、`task new/stage/ls/show/set/dep/pr`、`decisions`、`answer`、`mark`、`resolve`、`limit`、`resources`、`pomodoro`、`schedule`、`press`、`notify`、`mute`、`unmute`、`notify-level`、`notify-presence`、`rc`、`session`、`away`、`consensus`、`advise`、`discuss`、`message`、`apikey`、`guard`、`doctor`。結束碼：2 = 用法錯誤（也包括 `answer --option` 不一致），3 = 拒絕按鍵，4 = 拒絕回答／投票／討論紀錄（不是這個 session），5 = 按鍵做到一半（已送出按鍵、沒有按 Enter），6 = 被機密防護拒絕，7 = 拒絕按鍵（提示不在畫面上），9 = 拒絕回答（委員會已經決定） |
 | `bin/board-collect` | 不耗 token 的收集器：snapshot、diff，每一輪執行 `board-notify`；首次安裝時用 `--baseline` |
 | `bin/board-notify`、`lib/notify.py` | 告警：`send`、`ack`、`tick`、`test`、`status`、`gate`。轉接器（slack、desktop、email、line、sns、webhook）、等級、升級、確認、勿擾時段、去除重複 |
 | `lib/prefs.py` | 通知控制：靜音、最低等級、在場（`board mute`、`notify-level`、`notify-presence`），以及 `lib/notify.py` 套用的送出規則 |
@@ -1746,6 +1760,7 @@ scripts/setup-dev.sh   # points git at .githooks/ (core.hooksPath) and checks th
 | `lib/tickets/` | 工單：追蹤系統 provider（`http-json`、`fake`）、依 key 路由、快取、速率限制、防 SSRF 的 HTTP 用戶端；`board ticket get\|doctor` |
 | `lib/done_tickets.py` | 已完成的工單：`board ticket done` 與看板「已完成的工單」清單背後的只增紀錄，以及上一段不在期間 |
 | `lib/releases.py` | 版本發布：`board release` 與看板「版本發布」區塊背後的只增紀錄（每個 repo 的最新版本、各環境跑的版本） |
+| `lib/discuss.py` | 討論紀錄：`board discuss` 背後的只增紀錄（看板提問、共識、訊息或自由主題上的討論；只是參考資訊，永遠不是投票） |
 | `lib/guard.py`、`lib/messages.py` | 機密防護：對外的去除機密與對內的要機密篩檢；看板訊息與回覆都經過它們（攔下、放行、回覆） |
 | `lib/cards.py` | board-serve 用的卡片補充資訊（`cards.json`）：teammate 與其任務、session 用量、最近的工具呼叫、最後一則訊息與指示（僅核可者）、領先／落後、狀態持續時間 |
 | `lib/pomodoro.py` | 番茄鐘計時與每日統計（`pomodoro.json`），供看板和 `board pomodoro` 使用 |

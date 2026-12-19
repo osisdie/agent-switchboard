@@ -172,7 +172,72 @@ d4b="$("$B" ask --from API "And the topic name?")"
 eq "a new item while a digest is in flight: no second batch" "$(digest "$later" API --json | jq length)" "0"
 w="$(BOARD_NOW_MS="$later" python3 "$REPO/lib/serve.py" --watch --once)"
 grep -q "^advice API due$" <<<"$w" && bad "  and no new watch line for it" "$w" || ok "  and no new watch line for it"
+adv_before="$(cat "$BOARD_HOME/advice/$d1.json")"
 sent "$later" "$gid" >/dev/null; eq "sent records it" "$?" "0"
+# advice/asked.jsonl: when each session was asked (kept after the away episode ends)
+ASKED="$BOARD_HOME/advice/asked.jsonl"
+eq "sent appends asked.jsonl: one line per item" \
+  "$(jq -s -r --arg a "$d4" --arg b "$d1" --argjson at "$later" '[.[] | select(.to == "API" and .at == $at) | .did + ":" + .kind]
+     | sort | join(",") == ([$a + ":propose", $b + ":weigh"] | sort | join(","))' "$ASKED")" "true"
+eq "  keys are did, to, kind, at only" "$(jq -s -r '[.[] | keys | join(",")] | unique | join("|")' "$ASKED")" "at,did,kind,to"
+eq "  mode 0600" "$(stat -c %a "$ASKED")" "600"
+eq "  the advice record (and its updated_at) is untouched" "$(cat "$BOARD_HOME/advice/$d1.json")" "$adv_before"
+eq "  records() and sweep() never read it" "$(python3 - "$REPO" <<'PY'
+import glob, os, sys
+sys.path.insert(0, os.path.join(sys.argv[1], "lib"))
+import advice, committee, fleet
+home = fleet.board_home()
+ids = {rec["decision_id"] for rec, _d in advice.records(home)}
+names = {os.path.basename(p) for p in glob.glob(os.path.join(home, advice.DIR, "*.json"))}
+with committee.locked(home):
+    swept = committee.sweep(home)
+print("asked" not in ids and "asked.jsonl" not in names and not any("asked" in d for d in swept) and len(ids) == len(names))
+PY
+)" "True"
+"$B" advise ls --json >/dev/null; eq "  advise ls still works beside it" "$?" "0"
+dedupe="$(python3 - "$REPO" "$d1" "$later" <<'PY'
+import json, os, sys
+sys.path.insert(0, os.path.join(sys.argv[1], "lib"))
+import advice, fleet
+home, did, at = fleet.board_home(), sys.argv[2], int(sys.argv[3])
+with advice.locked(home):
+    advice.record_asked(home, "API", ["%d:%s:propose" % (at, did), "garbage", "1:../x:weigh", "1:%s:vote" % did], at + 5000)
+rows = [r for r in advice.asked(home, did) if r["to"] == "API"]
+print(json.dumps([[r["first_at"] - at, r["last_at"] - at, r["kind"]] for r in rows]))
+PY
+)"
+eq "  read deduped by (did, to): first and last time, the latest kind" "$dedupe" '[[0, 5000, "propose"]]'
+eq "  keys that do not parse are skipped" "$(grep -c 'garbage\|\.\./x\|vote' "$ASKED")" "0"
+eq "  advice.py asked --json" "$(python3 "$REPO/lib/advice.py" asked "$d1" --json | jq -r '[.[] | .to] | join(",")')" "API"
+retain="$(python3 - "$REPO" "$later" <<'PY'
+import json, os, sys
+sys.path.insert(0, os.path.join(sys.argv[1], "lib"))
+import advice, fleet
+home, at = fleet.board_home(), int(sys.argv[2])
+p = os.path.join(home, advice.ASKED_FILE)
+with open(p) as fh:
+    saved = fh.read()
+with open(p, "a") as fh:
+    fh.write(json.dumps({"did": "d-1-old", "to": "QA", "kind": "weigh", "at": at - advice.ASKED_KEEP_MS - 1}) + "\n")
+    fh.write('{"did": "d-1-partial", "to"')
+with advice.locked(home):
+    advice.record_asked(home, "QA", ["1:d-2-new:weigh"], at)
+with open(p) as fh:
+    txt = fh.read()
+ok1 = "d-1-old" not in txt and "d-1-partial" not in txt and "d-2-new" in txt and txt.endswith("\n")
+old = advice.ASKED_KEEP_LINES
+advice.ASKED_KEEP_LINES = 3
+with advice.locked(home):
+    advice.record_asked(home, "QA", ["1:d-3-cap:weigh"], at)
+with open(p) as fh:
+    n = len(fh.read().splitlines())
+advice.ASKED_KEEP_LINES = old
+with open(p, "w") as fh:
+    fh.write(saved)
+print(ok1, n)
+PY
+)"
+eq "  retention: old lines and a partial last line dropped on rewrite; the line cap holds" "$retain" "True 3"
 sent "$later" "$gid" >/dev/null 2>&1; eq "  the same id twice: exit 1" "$?" "1"
 sent "$later" "nope" >/dev/null 2>&1; eq "  a malformed id: exit 2" "$?" "2"
 eq "no second digest within digest_minutes" "$(digest $((later + 60000)) API --json | jq length)" "0"
