@@ -216,8 +216,10 @@ serve:
 # `board press` safety settings: a key is only sent when the last `lines` lines of the pane
 # match `prompt_regex` (permission prompts) or `question_regex` (an AskUserQuestion picker; its
 # option is chosen with its number key, free text through "Type something"). A form of several
-# questions: only lines after its tab bar (`tabbar_regex`) count; it ends on a review screen
-# (`review_regex`) whose `submit_label` row (plain text, not a pattern) is picked by its number.
+# questions: only lines after its tab bar (`tabbar_regex`: "←  ☐ Color  ✔ Submit  →" or, Claude
+# Code 2.1.35x, "  Ask  Color ✔   Size   Submit") count; it ends on a review screen (`review_regex`,
+# or 2.1.35x's "Header:  answer" lines, which need no pattern) whose `submit_label` row (plain
+# text, not a pattern) is picked by its number.
 # A multi-select question ("1. [ ] label" rows): only the boxes that differ from the answer are
 # toggled by their numbers, then `next_key` (Right or Tab) moves on.
 press:
@@ -225,8 +227,8 @@ press:
   # the picker footer, either order and case: "Enter to select · ↑/↓ to navigate · Esc to cancel"
   # or "↑/↓ to navigate · enter to select · esc to cancel" (grep -E and awk: no inline flags)
   question_regex: '[Ee]nter to select.*navigate|navigate.*[Ee]nter to select'
-  free_text_label: 'Type something'
-  tabbar_regex: '^[[:space:]]*←.*(☐|☒).*Submit.*→'
+  free_text_label: 'Type something( else)?'
+  tabbar_regex: '^[[:space:]]*(←.*(☐|☒).*Submit.*→|Ask[[:space:]][[:space:]]+[^[:space:]](.*[^[:space:]])?[[:space:]][[:space:]]+Submit[[:space:]]*$)'
   review_regex: 'Review your answers'
   focus_regex: '(❯|>|›)'   # the marker of the focused picker row
   submit_label: 'Submit answers'

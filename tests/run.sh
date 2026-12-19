@@ -1653,6 +1653,163 @@ seqpress tu_tc "$(mq3_q 1)" "$(mq3_q 1)" "$(mq3_q 2)" "$(mq3_q 2 'Type something
 eq "a wrapped text on the review is joined -> ok, submitted" "$?/$(keys_sent | grep -o 'send-keys -t %42 1|$')" "0/send-keys -t %42 1|"
 qdone tu_tc
 
+# ---- Claude Code 2.1.35x draws the form differently (sanitised from a live pane): the tab bar is
+# "  Ask  Color   Size   Submit" (no arrows or boxes; the current tab in reverse video, an answered
+# one with " ✔" after its name), the free-text row is "Type something else", and the review screen
+# has no heading: one "  Header:  answer" line per question, a blank line, then the rows and footer.
+NQ_FOOT="  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel"
+nq_head() { printf '  Planning: /home/user/plans/example-plan.md\n\n  Ask  Color%s   Size%s   Shape%s   Submit\n\n' "$1" "$2" "$3"; }
+# nq_q N [ROW] — question N of Q3F (Q2F for N <= 2) as 2.1.35x draws it; ROW: the focused
+# free-text row's text (else option 1 focused)
+nq_q() {
+  local n="$1" row="${2:-}" f1="❯" ft=" " t a b c da db dc
+  [ -n "$row" ] && { f1=" "; ft="❯"; }
+  case "$n" in
+    1) nq_head '' '' ''; t="Which color for the banner?"; a=Red; da=warm; b=Blue; db=cool; c=Green; dc=natural ;;
+    2) nq_head ' ✔' '' ''; t="Which size for the banner?"; a=Small; da=compact; b=Large; db=wide; c="" ;;
+    3) nq_head ' ✔' ' ✔' ''; t="Which shape for the banner?"; a=Round; da=soft; b=Square; db=sharp; c="" ;;
+  esac
+  printf '  %s\n  %s 1. %s\n       %s\n    2. %s\n       %s\n' "$t" "$f1" "$a" "$da" "$b" "$db"
+  if [ -n "$c" ]; then printf '    3. %s\n       %s\n  %s 4. %s\n' "$c" "$dc" "$ft" "${row:-Type something else}"
+  else printf '  %s 3. %s\n' "$ft" "${row:-Type something else}"; fi
+  printf '\n%s\n' "$NQ_FOOT"
+}
+# nq_review LINES... — the review screen: each argument one line under the tab bar, as given
+nq_review() { nq_head ' ✔' ' ✔' ' ✔'; printf '%s\n' "$@"; printf '\n  ❯ 1. Submit answers\n    2. Cancel\n\n%s\n' "$NQ_FOOT"; }
+nq2_review() { nq_head ' ✔' ' ✔' ''; printf '%s\n' "$@"; printf '\n  ❯ 1. Submit answers\n    2. Cancel\n\n%s\n' "$NQ_FOOT"; }
+NQ_TB="$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import fleet; print(fleet.DEFAULTS["press"]["tabbar_regex"])' "$REPO/lib")"
+eq "2.1.35x tab bar matches the default press.tabbar_regex (grep -E, awk in C)" \
+  "$(nq_q 1 | grep -cE -- "$NQ_TB")/$(nq_q 1 | SB_RE="$NQ_TB" LC_ALL=C awk '$0 ~ ENVIRON["SB_RE"] { k++ } END { print k + 0 }')" "1/1"
+eq "...and so does the old one, not a sentence ending in Submit" \
+  "$(mq_q1 | grep -cE -- "$NQ_TB")/$(printf '  Ask me which one to Submit\n  Ask  x\n' | grep -cE -- "$NQ_TB")" "1/0"
+d="$(askq tu_n1 "$Q2F")"; "$B" answer "$d" --options 2,2 --by user-1 >/dev/null
+seqpress tu_n1 "$(nq_q 1)" "$(nq_q 1)" "$(nq_q 2)" "$(nq2_review '  Color:  Blue' '  Size:   Large')"
+eq "2.1.35x form: new tab bar, review by header lines -> ok, digits then Submit" "$?/$(keys_sent)" "0/send-keys -t %42 2|send-keys -t %42 2|send-keys -t %42 1|"
+eq "...never Enter, decision relayed" "$(grep -c 'Enter' "$FAKE_TMUX_LOG")/$(dj "$d" .status)" "0/relayed"
+qdone tu_n1
+# nq_refuse ID NAME REVIEW-LINES... — the 2.1.35x review of Q2F answered 2,2 refuses: nothing submitted
+nq_refuse() {
+  local id="$1" name="$2" d; shift 2
+  d="$(askq "$id" "$Q2F")"; "$B" answer "$d" --options 2,2 --by user-1 >/dev/null
+  seqpress "$id" "$(nq_q 1)" "$(nq_q 1)" "$(nq_q 2)" "$(nq2_review "$@")"
+  eq "2.1.35x review: $name -> exit 5, nothing submitted" "$?/$(keys_sent)" "5/send-keys -t %42 2|send-keys -t %42 2|"
+  qdone "$id"
+}
+nq_refuse tu_n2 "another answer" '  Color:  Green' '  Size:   Large'
+nq_refuse tu_n3 "an answer that only starts with the chosen label" '  Color:  Blueberry' '  Size:   Large'
+nq_refuse tu_n4 "an answer missing" '  Color:  Blue'
+nq_refuse tu_n5 "the questions swapped" '  Size:   Large' '  Color:  Blue'
+nq_refuse tu_n6 "a header missing its colon" '  Color   Blue' '  Size:   Large'
+nq_refuse tu_n7 "a warning line above the answers" '  ⚠ Some questions are unanswered' '  Color:  Blue' '  Size:   Large'
+nq_refuse tu_n8 "a third answer line" '  Color:  Blue' '  Size:   Large' '  Shape:  Round'
+nq_refuse tu_n9 "a line between the answers and the submit row" "$(printf '  Color:  Blue\n  Size:   Large\n\n  Ready to submit?')"
+nq_refuse tu_na "an answer wrapped with no indent" '  Color:  Blue' '  Size:   Large' 'r'
+# A free-text answer on the 2.1.35x form: "Type something else" takes it; a long one wraps on the
+# review, its continuation under the answer column, and is joined before comparing.
+d="$(askq tu_nb "$Q3F")"
+formf "[{\"option\":2},{\"text\":\"$LONGT\"},{\"option\":1}]" "$d"
+seqpress tu_nb "$(nq_q 1)" "$(nq_q 1)" "$(nq_q 2)" "$(nq_q 2 'Type something else')" "$(nq_q 2 "${LONGT:0:60}")" "$(nq_q 3)" \
+  "$(nq_review '  Color:  Blue' '  Size:   a long answer that the review screen of the form has to wrap onto a' '          second line because it is wide' '  Shape:  Round')"
+eq "2.1.35x form: free text via 'Type something else', wrapped review line joined -> ok" "$?/$(keys_sent)" \
+  "0/send-keys -t %42 2|send-keys -t %42 3|send-keys -t %42 -l -- $LONGT|send-keys -t %42 Enter|send-keys -t %42 1|send-keys -t %42 1|"
+qdone tu_nb
+d="$(askq tu_nc "$Q3F")"
+formf "[{\"option\":2},{\"text\":\"$LONGT\"},{\"option\":1}]" "$d"
+seqpress tu_nc "$(nq_q 1)" "$(nq_q 1)" "$(nq_q 2)" "$(nq_q 2 'Type something else')" "$(nq_q 2 "${LONGT:0:60}")" "$(nq_q 3)" \
+  "$(nq_review '  Color:  Blue' '  Size:   a long answer that the review screen of the form has to wrap onto a' '  second line because it is wide' '  Shape:  Round')"
+eq "2.1.35x review: a wrapped line not indented past the headers -> exit 5, nothing submitted" "$?/$(keys_sent | grep -c 'send-keys -t %42 1|send-keys -t %42 1|$')" "5/0"
+qdone tu_nc
+# The review is checked by each question's stored header: none (or two the same) -> nothing submitted.
+d="$(askq tu_nd "$(jq -c 'del(.[1].header)' <<<"$Q2F")")"; "$B" answer "$d" --options 2,2 --by user-1 >/dev/null
+seqpress tu_nd "$(nq_q 1)" "$(nq_q 1)" "$(nq_q 2)" "$(nq2_review '  Color:  Blue' '  Q2:     Large')"
+eq "2.1.35x review: a question with no header -> exit 5, nothing submitted" "$?/$(keys_sent)" "5/send-keys -t %42 2|send-keys -t %42 2|"
+qdone tu_nd
+d="$(askq tu_ne "$(jq -c '.[1].header = "Color"' <<<"$Q2F")")"; "$B" answer "$d" --options 2,2 --by user-1 >/dev/null
+seqpress tu_ne "$(nq_q 1)" "$(nq_q 1)" "$(nq_q 2)" "$(nq2_review '  Color:  Blue' '  Color:  Large')"
+eq "2.1.35x review: two questions with the same header -> exit 5, nothing submitted" "$?/$(keys_sent)" "5/send-keys -t %42 2|send-keys -t %42 2|"
+eq "...the reason names it" "$(jq -s -r '[.[] | select(.type=="press")] | last | .reason' "$BOARD_HOME/events.jsonl")" \
+  "two questions have the same header: the review screen cannot be checked; nothing submitted"
+qdone tu_ne
+d="$(askq tu_ng "$(jq -c '.[0].header = "Color" | .[1].header = "Color: Size"' <<<"$Q2F")")"; "$B" answer "$d" --options 2,2 --by user-1 >/dev/null
+seqpress tu_ng "$(nq_q 1)" "$(nq_q 1)" "$(nq_q 2)" "$(nq2_review '  Color:  Blue' '  Color: Size:  Large')"
+eq "2.1.35x review: one header with ':' starts another -> exit 5, nothing submitted" "$?/$(keys_sent)" "5/send-keys -t %42 2|send-keys -t %42 2|"
+qdone tu_ng
+# The old layout's tab bar with the new review (or the reverse) is checked the same way.
+d="$(askq tu_nf "$Q2F")"; "$B" answer "$d" --options 2,2 --by user-1 >/dev/null
+seqpress tu_nf "$(mq_q1)" "$(mq_q1)" "$(mq_q2)" "$(mq_head ☒ ☒; printf '  Color:  Blue\n  Size:   Large\n\n  ❯ 1. Submit answers\n    2. Cancel\n')"
+eq "old tab bar, header-line review -> ok" "$?/$(keys_sent)" "0/send-keys -t %42 2|send-keys -t %42 2|send-keys -t %42 1|"
+qdone tu_nf
+# The real shape of a 2.1.35x form (from a sanitised live capture): CJK headers, the review's
+# answers padded to one column by display width ("語言:      …", "外掛邊界:  …"), a long CJK
+# free-text answer wrapped under that column.
+QCJK="$(jq -cn '[{question: "新系統的主要程式語言，要怎麼分工？", header: "語言", multiSelect: false,
+  options: [{label: "TS 主體＋Rust 熱點（建議）", description: "底座與外掛都用 TypeScript，Rust 只寫吃 CPU 的函式庫"},
+            {label: "Rust 核心＋TS 外掛", description: "底座用 Rust，外掛用 TS"},
+            {label: "全 TypeScript", description: "不引入 Rust，效能熱點用現成套件"}]},
+  {question: "外掛和主程式之間的邊界要怎麼劃？", header: "外掛邊界", multiSelect: false,
+  options: [{label: "自家模組同程序（建議）", description: "同一個程序，介面用型別約束"},
+            {label: "獨立程序", description: "外掛各自一個程序，用 RPC 溝通"}]},
+  {question: "這份設計文件要寫到多細？", header: "文件深度", multiSelect: false,
+  options: [{label: "決策版（建議）", description: "只寫決定與理由"},
+            {label: "完整版", description: "連實作細節一起寫"}]}]')"
+CJKT="考慮混合使用兩種語言，完整評估請先讀 /home/user/notes/example.md 再決定分工，效能熱點另外列一份清單，等基準測試結果出來後再討論是否值得引入第二種語言"
+cjk_head() { printf '  Planning: /home/user/plans/example-plan.md\n\n  Ask  語言%s   外掛邊界%s   文件深度%s   Submit\n\n' "$1" "$2" "$3"; }
+# cjk_q N [ROW] — question N; ROW: the focused free-text row's text (question 1 only)
+cjk_q() {
+  local f1="❯" ft=" "
+  [ -n "${2:-}" ] && { f1=" "; ft="❯"; }
+  case "$1" in
+    1) cjk_head '' '' ''
+       printf '  新系統的主要程式語言，要怎麼分工？\n  %s 1. TS 主體＋Rust 熱點（建議）\n       底座與外掛都用 TypeScript，Rust 只寫吃 CPU 的函式庫\n    2. Rust 核心＋TS 外掛\n       底座用 Rust，外掛用 TS\n    3. 全 TypeScript\n       不引入 Rust，效能熱點用現成套件\n  %s 4. %s\n' "$f1" "$ft" "${2:-Type something else}" ;;
+    2) cjk_head ' ✔' '' ''
+       printf '  外掛和主程式之間的邊界要怎麼劃？\n  ❯ 1. 自家模組同程序（建議）\n       同一個程序，介面用型別約束\n    2. 獨立程序\n       外掛各自一個程序，用 RPC 溝通\n    3. Type something else\n' ;;
+    3) cjk_head ' ✔' ' ✔' ''
+       printf '  這份設計文件要寫到多細？\n  ❯ 1. 決策版（建議）\n       只寫決定與理由\n    2. 完整版\n       連實作細節一起寫\n    3. Type something else\n' ;;
+  esac
+  printf '\n%s\n' "$NQ_FOOT"
+}
+cjk_review() { cjk_head ' ✔' ' ✔' ' ✔'
+  printf '  語言:      考慮混合使用兩種語言，完整評估請先讀 /home/user/notes/example.md 再決定分工，效能熱點另外\n'
+  printf '             列一份清單，等基準測試結果出來後再討論是否值得引入第二種語言\n'
+  printf '  外掛邊界:  自家模組同程序（建議）\n  文件深度:  決策版（建議）\n\n  ❯ 1. Submit answers\n    2. Cancel\n\n%s\n' "$NQ_FOOT"; }
+d="$(askq tu_nh "$QCJK")"
+formf "$(jq -cn --arg t "$CJKT" '[{text: $t}, {option: 1}, {option: 1}]')" "$d"
+eq "CJK form: text on question 1 recorded, relay press" "$?|$(dj "$d" '"\(.answer_options | join(","))|\(.relay)"')" "0|4,1,1|press"
+seqpress tu_nh "$(cjk_q 1)" "$(cjk_q 1)" "$(cjk_q 1 'Type something else')" "$(cjk_q 1 "${CJKT:0:50}")" "$(cjk_q 2)" "$(cjk_q 3)" "$(cjk_review)"
+eq "2.1.35x CJK form (real shape): free text, width-padded headers, wrapped answer -> ok, submitted" "$?/$(keys_sent)" \
+  "0/send-keys -t %42 4|send-keys -t %42 -l -- $CJKT|send-keys -t %42 Enter|send-keys -t %42 1|send-keys -t %42 1|send-keys -t %42 1|"
+eq "...relayed" "$(dj "$d" .status)" "relayed"
+qdone tu_nh
+# A multi-select question on the 2.1.35x form: left with no box checked it is not listed on the
+# review (only the other headers); with boxes, "Header:  B, A" in the order they were checked.
+Q3M="$(jq -c '.[1] = {question: "Which toppings for the banner party?", header: "Toppings", multiSelect: true,
+  options: [{label: "Cheese", description: "melted"}, {label: "Olives", description: "briny"}]}' <<<"$Q3F")"
+nm_head() { printf '  Planning: /home/user/plans/example-plan.md\n\n  Ask  Color%s   Toppings%s   Shape%s   Submit\n\n' "$1" "$2" "$3"; }
+# nm_q N [BOX1 BOX2] — question N; for 2, each box " " or "✔"
+nm_q() {
+  case "$1" in
+    1) nm_head '' '' ''; printf '  Which color for the banner?\n  ❯ 1. Red\n       warm\n    2. Blue\n       cool\n    3. Green\n       natural\n    4. Type something else\n' ;;
+    2) nm_head ' ✔' '' ''; printf '  Which toppings for the banner party?\n  ❯ 1. [%s] Cheese\n         melted\n    2. [%s] Olives\n         briny\n    3. [ ] Type something else\n       Next\n' "${2:- }" "${3:- }" ;;
+    3) nm_head ' ✔' "$4" ''; printf '  Which shape for the banner?\n  ❯ 1. Round\n       soft\n    2. Square\n       sharp\n    3. Type something else\n' ;;
+  esac
+  printf '\n%s\n' "$NQ_FOOT"
+}
+nm_review() { nm_head ' ✔' "$1" ' ✔'; shift; printf '%s\n' "$@"; printf '\n  ❯ 1. Submit answers\n    2. Cancel\n\n%s\n' "$NQ_FOOT"; }
+d="$(askq tu_ni "$Q3M")"
+formf '[{"option":2},{"labels":[]},{"option":1}]' "$d"
+eq "multi-select left empty in a form: recorded" "$?|$(dj "$d" '.answer_options | tojson')" '0|[2,[],1]'
+seqpress tu_ni "$(nm_q 1)" "$(nm_q 1)" "$(nm_q 2)" "$(nm_q 3 '' '' '' '')" "$(nm_review '' '  Color:  Blue' '  Shape:  Round')"
+eq "2.1.35x review: an unanswered multi-select not listed -> ok, submitted" "$?/$(keys_sent)" \
+  "0/send-keys -t %42 2|send-keys -t %42 Right|send-keys -t %42 1|send-keys -t %42 1|"
+qdone tu_ni
+d="$(askq tu_nj "$Q3M")"
+formf '[{"option":2},{"labels":["Cheese","Olives"]},{"option":1}]' "$d"
+seqpress tu_nj "$(nm_q 1)" "$(nm_q 1)" "$(nm_q 2)" "$(nm_q 2 ✔ ' ')" "$(nm_q 2 ✔ ✔)" "$(nm_q 3 '' '' '' ' ✔')" \
+  "$(nm_review ' ✔' '  Color:     Blue' '  Toppings:  Olives, Cheese' '  Shape:     Round')"
+eq "2.1.35x review: a multi-select answer 'Olives, Cheese' (any order) -> ok, submitted" "$?/$(keys_sent)" \
+  "0/send-keys -t %42 2|send-keys -t %42 1|send-keys -t %42 2|send-keys -t %42 Right|send-keys -t %42 1|send-keys -t %42 1|"
+qdone tu_nj
+
 # ---- Claude Code 2.1.3xx draws a question holding a newline in a box: every line of it starts
 # with "│" (U+2502), the lines it wraps too (mid-word in CJK text), on the question screen and on
 # the review screen; the picker footer wraps on a narrow pane ("... Esc to" / "cancel"). The "│"

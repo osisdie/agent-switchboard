@@ -46,11 +46,15 @@ DEFAULTS = {
         # navigate · Esc to cancel" (older Claude Code) or "↑/↓ to navigate · enter to select · esc
         # to cancel" (2.1.34x). Both phrases on one line. Read by grep -E and awk: no inline flags.
         "question_regex": r"[Ee]nter to select.*navigate|navigate.*[Ee]nter to select",
-        # The picker row that takes free text ("4. Type something.").
-        "free_text_label": r"Type something",
-        # A form of several questions: the tab bar above it ("←  ☐ Color  ☐ Size  ✔ Submit  →"), the
-        # review screen after the last question, and its submit row ("1. Submit answers").
-        "tabbar_regex": r"^[[:space:]]*←.*(☐|☒).*Submit.*→",
+        # The picker row that takes free text ("4. Type something." or, 2.1.35x, "4. Type something
+        # else").
+        "free_text_label": r"Type something( else)?",
+        # A form of several questions: the tab bar above it, "←  ☐ Color  ☐ Size  ✔ Submit  →" or
+        # (2.1.35x) "  Ask  Color ✔   Size   Submit" (no arrows or boxes), the review screen after
+        # the last question ("Review your answers", or 2.1.35x's "Header:  answer" lines, which
+        # need no pattern), and its submit row ("1. Submit answers"). awk reads the tab bar
+        # pattern too: no intervals ({2,}).
+        "tabbar_regex": r"^[[:space:]]*(←.*(☐|☒).*Submit.*→|Ask[[:space:]][[:space:]]+[^[:space:]](.*[^[:space:]])?[[:space:]][[:space:]]+Submit[[:space:]]*$)",
         "review_regex": r"Review your answers",
         "focus_regex": r"(❯|>|›)",
         "submit_label": r"Submit answers",

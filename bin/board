@@ -1939,8 +1939,10 @@ press_scrollback() {
 # hold the same answer_options and answer_texts, and every key sent for an option or a submit row
 # must be one digit 1-9, else it stops (exit 3 before the first key, 5 after).
 # A form of several questions, as Claude Code draws it: a tab bar ("←  ☐ Color  ☐ Size  ✔ Submit
-# →"), one question at a time (a digit picks an option and moves on to the next question), then a
-# review screen ("Review your answers": each question and "→ label") with "1. Submit answers".
+# →", or from 2.1.35x "  Ask  Color ✔   Size   Submit"), one question at a time (a digit picks an
+# option and moves on to the next question), then a review screen ("Review your answers": each
+# question and "→ label"; from 2.1.35x no heading, one "Header:  label" line per question) with
+# "1. Submit answers".
 # Only the lines after the last tab bar count, anywhere on the visible pane (not only the last
 # press.lines: a tall review screen can push its tab bar above them): the session's own text above
 # (the prompt that asked for the form) may repeat the questions. For each question: its start and
@@ -2132,18 +2134,93 @@ press_multi() {
     [ "$ok" = 1 ] || { why="the typed text is not on the focused \"Type something\" row of question $(($1 + 1)); Enter not pressed"; return 1; }
   }
   # check_review — RAW is a fresh capture of the review screen: every question in order, exactly
-  # one "→ label" line per question equal to the chosen label, and one Submit row: the focused row
+  # one "→ label" line per question equal to the chosen label (Claude Code 2.1.35x, no
+  # press.review_regex heading: one "Header:  label" line per question, review_new), and one
+  # Submit row: the focused row
   # of the last numbered block (after the answers). Below it the TUI draws only blank lines, the
   # block's other rows ("2. Cancel"), horizontal rules (box-drawing lines, "────") and, last, the
   # picker footer (press.question_regex). After the footer only blank lines, rules and one wrapped
   # tail of it ("cancel") may follow: on the line right below the footer, the last non-blank line,
   # 1-3 words of ASCII letters (12 at most each, "·" between them). No numbered row and no second
   # footer after it; any other line refuses. Sets DIGIT, or WHY when not.
+  # review_new — RAW is the review screen as Claude Code 2.1.35x draws it, with no heading (so
+  # not press.review_regex): one line per answered question, in order, all at one indentation,
+  # "<header>:<spaces><answer>" (the question's stored header, its tab name), then blank lines,
+  # then the submit row (checked by check_review). An answer the screen wraps is assumed to
+  # continue on lines indented deeper than the header lines (under the answer column), not a
+  # "●", "│", "⚠", "→" or numbered row; they are joined to it. Each line is paired with the next
+  # answered question's header by position, never found by a substring of the screen. Fills BA
+  # (the answers, whitespace removed as nows does), else WHY. Refused, nothing submitted:
+  # - a question with no stored header, or one cut short or redacted ([REDACTED]);
+  # - two questions whose headers are the same (whitespace removed), or one of which with ":"
+  #   starts the other;
+  # - any line that is none of the above (a heading, a warning, a line for a question left
+  #   unanswered, an answer wrapped some other way).
+  review_new() {
+    local -a eh=() allh=()
+    local h t2 u seg lead ind="" ph=0 j=0 ca="" got=0 flat
+    for ((t2 = 0; t2 < n; t2++)); do
+      h="$(dj -r --argjson i "$t2" '.questions[$i].header // "" | tostring' | nows)"
+      if [ -z "$h" ] || [[ $h == *"[REDACTED"* ]] \
+         || [ "$(dj -r --argjson i "$t2" '.questions[$i].header_clipped == true')" = true ]; then
+        why="the review screen did not appear (no \"Review your answers\", and question"
+        why="$why $((t2 + 1)) has no header to check the review by)"
+        return 1
+      fi
+      allh+=("$h")
+      [ "$(dj -r --argjson i "$t2" '.answer_options[$i] == []')" = true ] || eh+=("$h")
+    done
+    # Two headers the same ("Size" twice), or one line that could start with either ("A" and
+    # "A:B" read "A:B: x" both ways): a line could be paired with the wrong question. Compared
+    # pair by pair, byte for byte (no sort: a locale's collation could merge distinct headers).
+    for ((t2 = 0; t2 < ${#allh[@]}; t2++)); do
+      for ((u = 0; u < ${#allh[@]}; u++)); do
+        [ "$t2" != "$u" ] || continue
+        if [ "${allh[$t2]}" = "${allh[$u]}" ]; then
+          why="two questions have the same header: the review screen cannot be checked"; return 1
+        fi
+        [[ ${allh[$u]}: == "${allh[$t2]}:"* ]] \
+          && { why="two questions have headers alike: the review screen cannot be checked"; return 1; }
+      done
+    done
+    while IFS= read -r seg; do
+      if [[ $seg =~ ^[[:space:]]*$ ]]; then
+        if [ "$ph" = 1 ]; then ba+=("$ca"); ph=2; fi
+        continue
+      fi
+      if [ "$ph" = 0 ]; then ph=1; [ "${#eh[@]}" = 0 ] && ph=2; fi
+      if [ "$ph" = 2 ]; then  # only blank lines between the answers and the submit row
+        [[ $seg == *"$submit"* ]] && { got=1; break; }
+        why="the review screen shows a line that is not an answer"; return 1
+      fi
+      lead="${seg%%[![:space:]]*}"
+      [ -n "$ind" ] || ind="${#lead}"
+      flat="$(nows <<<"$seg")"
+      if [ "${#lead}" = "$ind" ]; then
+        if [ "$j" -ge "${#eh[@]}" ] || [[ $flat != "${eh[$j]}:"* ]]; then
+          if [ "$j" = 0 ]; then why="the review screen did not appear"
+          else why="the review screen shows another line where answered question $((j + 1))"
+               why="$why belongs"; fi
+          return 1
+        fi
+        [ "$j" -gt 0 ] && ba+=("$ca")
+        ca="${flat#"${eh[$j]}:"}"; j=$((j + 1))
+      elif [ "${#lead}" -gt "$ind" ] && [ "$j" -gt 0 ] \
+           && ! [[ $seg =~ ^[[:space:]]*(●|│|⚠|→|((${focus})[[:space:]]*)?[1-9]\.) ]]; then
+        ca="$ca$flat"
+      else
+        why="the review screen shows a line that is not an answer"; return 1
+      fi
+    done <<<"$raw"
+    [ "$got" = 1 ] || { why="no \"$submit\" row under the answers on the review screen"; return 1; }
+  }
   check_review() {
-    local q seg lbl
+    local q seg lbl layout=old
+    local -a bq=() ba=()
     raw="$(form_region)" || { why="no review screen after the last question"; return 1; }
     [ "$raw" != "$prev" ] || { why="the review screen did not appear (the screen did not change)"; return 1; }
-    grep -Eq -- "$review" <<<"$raw" || { why="the review screen did not appear"; return 1; }
+    # Claude Code 2.1.35x: no heading, "Header:  answer" lines (review_new).
+    if ! grep -Eq -- "$review" <<<"$raw"; then review_new || return 1; layout=new; fi
     # The review lists each answered question (its lines: " ● …", a boxed one " │ ● …" / " │ …",
     # a wrapped one, with or without the "●") with its answer right under it ("→" line). Each answer
     # is paired with the block of lines directly above it, back to the previous answer or blank
@@ -2156,9 +2233,8 @@ press_multi() {
     # under the "→") and not a "●", "│" (a boxed question), "⚠", "→" or numbered row (a focused
     # one too, "❯ 1."), so the submit row is never read as part of an answer:
     # those lines are joined to it, so a long typed text or list of labels compares whole.
-    local -a bq=() ba=()
     local st=0 cq="" ca=""
-    while IFS= read -r seg; do
+    if [ "$layout" = old ]; then while IFS= read -r seg; do
       if [ "$st" = 2 ]; then
         if [[ $seg =~ ^[[:space:]]{3,}[^[:space:]] ]] \
            && ! [[ $seg =~ ^[[:space:]]*(●|│|⚠|→|((${focus})[[:space:]]*)?[1-9]\.) ]]; then
@@ -2178,14 +2254,17 @@ press_multi() {
       fi
     done <<<"$raw"
     if [ "$st" = 2 ]; then cq="${cq/●/}"; bq+=("$(nows <<<"$cq")"); ba+=("$(nows <<<"$ca")"); fi
+    fi
     local na j=0 k labs qfull
     na="$(dj -r '[.answer_options[] | select(. != [])] | length')"
     [ "${#ba[@]}" = "$na" ] || { why="the review screen shows ${#ba[@]} answers for $na answered questions"; return 1; }
     for ((t = 0; t < n; t++)); do
       [ "$(dj -r --argjson i "$t" '.answer_options[$i] == []')" = true ] && continue
-      # The question above the answer: all of it, or the stored start of a clipped one.
+      # The question above the answer: all of it, or the stored start of a clipped one (the new
+      # layout's header was paired by review_new).
       q="$(qkey "$t")"; qfull="$(dj -r --argjson i "$t" '.questions[$i].question // ""' | nows)"
-      if [ "$q" = "$qfull" ]; then [ "${bq[$j]}" = "$q" ]; else [ -n "$q" ] && [[ ${bq[$j]} == "$q"* ]]; fi \
+      if [ "$layout" = new ]; then :
+      elif [ "$q" = "$qfull" ]; then [ "${bq[$j]}" = "$q" ]; else [ -n "$q" ] && [[ ${bq[$j]} == "$q"* ]]; fi \
         || { why="the review screen shows another question where question $((t + 1)) belongs"; return 1; }
       if [ "$(dj -r --argjson i "$t" '.answer_options[$i] | type')" = array ]; then
         # Every set of this question's labels the line could be read as (any order, ", "
