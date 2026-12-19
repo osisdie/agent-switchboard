@@ -389,7 +389,7 @@ pdec="$(grep -l '"p_sm"' "$BOARD_HOME"/decisions/*.json | head -n 1)"
 eq "the decision keeps the full summary" "$(jq -r '.summary | contains("PRIVBODY")' "${pdec:-/dev/null}")" "true"
 alerts_ran=0
 while IFS=$'\t' read -r verdict name detail; do
-  [ "$verdict" = done ] && { alerts_ran=1; continue; }
+  [ "$verdict" = "done" ] && { alerts_ran=1; continue; }
   if [ "$verdict" = ok ]; then ok "$name"; else bad "$name" "$detail"; fi
 done < <(python3 - "$REPO/lib" "${pdec:-/dev/null}" <<'PY'
 import json, sys
@@ -419,7 +419,7 @@ PY
 [ "$alerts_ran" = 1 ] && ok "alert checks ran to the end" || bad "alert checks ran to the end" "the python checks died before their last line"
 kill "$priv_pid" 2>/dev/null
 rm -f "${CLAUDE_SESSIONS_DIR:?}/${priv_pid:?}.json" "$BOARD_HOME/state/s-priv.json"
-find "$BOARD_HOME/decisions" -name '*.json' -exec grep -l '"s-priv"' {} + 2>/dev/null | xargs -r rm -f
+grep -rlZ --include='*.json' '"s-priv"' "$BOARD_HOME/decisions" 2>/dev/null | xargs -0 -r rm -f
 cp "$T/fleet.yaml.bak" "$BOARD_CONFIG_DIR/fleet.yaml"
 "$REPO/bin/board-collect" --once --no-notify
 
