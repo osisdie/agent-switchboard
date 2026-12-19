@@ -1,0 +1,464 @@
+#!/usr/bin/env python3
+"""tests/test_page_office.py — optional headless check of the Office section in artifact/board.html:
+one original geometric chibi per session at a fixed desk (fleet order), the waiting bench for
+sessions that need you, the break room for usage limits and long idle, an empty desk for an offline
+session, icon-and-phrase bubbles (never a tool summary), the filter chips and the code search
+(dimmed, never moved), a click opening the session's card (revealSession, the panelId card), the
+📜 link to Decisions, the 30 s clock, zh-TW, the phone floor list at 390 px with no horizontal
+scroll, reduced motion, dark-mode contrast, the element budget and the Artifact mirror (no card, no
+recent tools).
+
+Needs python playwright and a Chromium it can launch; without them it prints "skipped" and
+exits 0, so it never blocks anyone. CI does not run it.
+
+  python3 tests/test_page_office.py [-v]
+
+PLAYWRIGHT_CHROMIUM_EXECUTABLE points at a specific Chromium / headless shell when the one
+playwright expects is not installed. Uses only the demo and a stubbed Artifact db; never touches
+~/.agent-switchboard.
+"""
+import json
+import os
+import re
+import shutil
+import sys
+import tempfile
+
+REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+PAGE_FILE = os.path.join(REPO, "artifact", "board.html")
+PAGE = "file://" + PAGE_FILE
+VERBOSE = "-v" in sys.argv[1:]
+
+try:
+    from playwright.sync_api import sync_playwright
+except ImportError:
+    print("skipped: python playwright is not installed")
+    sys.exit(0)
+
+passed = failed = 0
+
+
+def check(name, cond, detail=None):
+    global passed, failed
+    if cond:
+        passed += 1
+        if VERBOSE:
+            print("  ok   " + name)
+    else:
+        failed += 1
+        print("  FAIL " + name)
+        if detail is not None:
+            print("       " + str(detail)[:600])
+
+
+def djb2(code):
+    """board.html djb2(): over the code points, unsigned 32-bit."""
+    x = 5381
+    for ch in code:
+        x = ((x * 33) ^ ord(ch)) & 0xFFFFFFFF
+    return x
+
+
+def panel_id(code):
+    """board.html panelId(): readable part + the djb2 hash in base 36."""
+    digits, n = "", djb2(code)
+    while True:
+        n, r = divmod(n, 36)
+        digits = "0123456789abcdefghijklmnopqrstuvwxyz"[r] + digits
+        if n == 0:
+            break
+    return "sd-" + re.sub(r"[^A-Za-z0-9_-]", "_", code)[:40] + "-" + digits
+
+
+def dictionary():
+    src = open(PAGE_FILE, encoding="utf-8").read()
+    body = src[src.index("function ZH_TW() {"):]
+    body = body[body.index("return {") + len("return "):body.index("\n    };") + 6]
+    return json.loads(re.sub(r",\s*}$", "}", body.strip()))
+
+
+def template_re(s):
+    parts = re.split(r"\{\w+\}", s.strip())
+    return re.compile("^" + ".+?".join(re.escape(p) for p in parts) + "$", re.S)
+
+
+DEMO_CODES = ["API", "WEB", "CP", "DOCS", "OPS", "QA", "DATA", "MOBILE"]
+
+# Every session: where its desk is, whether a chibi sits there, where its character is, the bubble.
+OFFICE_JS = """() => {
+  const q = (s, r = document) => [...r.querySelectorAll(s)];
+  const desks = q('#of-desks > .of-desk').map((d) => ({ code: d.dataset.code, offline: d.classList.contains('of-offline'), dim: d.classList.contains('of-dim'),
+    chibi: !!d.querySelector('.of-chibi'), chair: !!d.querySelector('.of-empty'), marks: d.querySelector('.of-desk-top').textContent }));
+  const chars = {};
+  for (const b of q('#office .of-chr[data-code]')) {
+    if (!b.querySelector('.of-chibi')) continue;
+    chars[b.dataset.code] = { place: b.dataset.place, area: b.closest('#of-bench') ? 'bench' : b.closest('#of-rest') ? 'rest' : b.closest('#of-desks') ? 'desk' : b.closest('#of-floor') ? 'floor' : '',
+      bubble: (b.querySelector('.of-bubble, .of-ln2') || {}).textContent || '', label: b.getAttribute('aria-label'), dim: b.classList.contains('of-dim') || !!b.closest('.of-dim'),
+      anim: b.className };
+  }
+  return { desks, chars, folded: document.getElementById('office').classList.contains('sec-folded'),
+    count: document.querySelectorAll('#office *').length, text: document.getElementById('office').innerText,
+    dec: document.getElementById('of-dec').textContent, navDec: document.getElementById('nav-dec').textContent,
+    badge: document.getElementById('nav-office').textContent, hot: document.getElementById('nav-office').classList.contains('hot'),
+    bell: document.getElementById('of-bell').textContent, chips: q('#of-filters .of-chip').map((c) => [c.dataset.ofFilter, c.getAttribute('aria-pressed'), c.textContent]) };
+}"""
+
+# Visible text and UI attributes inside #office (outside elements that state their own language).
+TEXTS_JS = """() => {
+  const out = [], root = document.getElementById('office');
+  const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  for (let n = w.nextNode(); n; n = w.nextNode()) { const t = n.textContent.trim(); if (t) out.push(t); }
+  for (const el of root.querySelectorAll('[title], [placeholder], [aria-label]'))
+    for (const a of ['title', 'placeholder', 'aria-label']) { const v = el.getAttribute(a); if (v && v.trim()) out.push(v.trim()); }
+  return out;
+}"""
+
+FOLDS_JS = """() => Object.fromEntries([...document.querySelectorAll('section.sec')].filter((s) => !s.hidden).map((s) => [s.id, s.classList.contains('sec-folded')]))"""
+
+RUNNING_JS = """() => document.getAnimations().filter((a) => a.playState === 'running' && a.effect && a.effect.target
+  && a.effect.target.closest && a.effect.target.closest('#office')).length"""
+
+OVERFLOW_JS = """() => { const vw = innerWidth, out = [];
+  for (const el of document.querySelectorAll('#office *')) { const r = el.getBoundingClientRect(); if (r.width && (r.right > vw + 0.5 || r.left < -0.5)) out.push(el.tagName + '.' + el.getAttribute('class') + ' ' + Math.round(r.left) + '-' + Math.round(r.right)); }
+  return { sw: document.scrollingElement.scrollWidth, vw, osw: document.getElementById('office').scrollWidth, ocw: document.getElementById('office').clientWidth, out: out.slice(0, 8) }; }"""
+
+CONTRAST_JS = """() => {
+  const rgb = (c) => { const m = c.match(/[\\d.]+/g).map(Number); return m.slice(0, 3); };
+  const lum = (c) => { const [r, g, b] = rgb(c).map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+  const ratio = (el) => { const s = getComputedStyle(el), a = lum(s.color), b = lum(s.backgroundColor); return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05); };
+  const pair = (a, b) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
+  const chip = document.querySelector('#of-filters .of-chip[aria-pressed="true"]'), badge = document.querySelector('#of-bell b');
+  // the text beside an empty chair, against both floor tile colours (resolved through a probe)
+  const gone = document.querySelector('#of-desks .of-gone'), probe = document.createElement('i');
+  document.getElementById('of-desks').append(probe);
+  const tile = (v) => { probe.style.color = 'var(' + v + ')'; return getComputedStyle(probe).color; };
+  const g = gone ? Math.min(pair(getComputedStyle(gone).color, tile('--office-floor-a')), pair(getComputedStyle(gone).color, tile('--office-floor-b'))) : 0;
+  probe.remove();
+  return { chip: chip ? ratio(chip) : 0, badge: badge ? ratio(badge) : 0, gone: g, bg: getComputedStyle(document.body).backgroundColor };
+}"""
+
+
+def claude_stub(empty=False):
+    """The Artifact page: a stubbed claude.ai db with sessions (no card, no recent), one pending
+    decision; empty: no sessions at all."""
+    return ("""(() => {
+  const snap = (docs) => ({ docs, metadata: { fromCache: false } });
+  const now = Date.now();
+  const data = { sessions: [
+    { code: 'API', state: 'working', title: 'Paginate', remote_url: null, pending: null, updated_at: now - 60000 },
+    { code: 'WEB', state: 'needs-you', title: 'Settings', remote_url: null, pending: { tool_name: 'Bash', summary: 'secret-ish command' }, updated_at: now - 90000 },
+    { code: 'OPS', state: 'done', title: 'Deploy', remote_url: null, pending: null, updated_at: now - 40 * 60000 } ],
+    decisions: [{ id: 'd-1-stub', kind: 'question', from: 'WEB', question: 'Which one?', status: 'pending', created_at: now - 60000 }],
+    messages: [{ id: 'm-1-stub', to: 'API', body: 'hello', status: 'relayed', relayed_to: ['API'], created_at: now - 60000 }] };
+  const query = (path) => { const q = { orderBy: () => q, limit: () => q, where: () => q,
+    onSnapshot(cb) { setTimeout(() => cb(snap((data[path] || []).map((d) => ({ id: d.id || d.code, exists: true, data: () => d })))), 0); return () => {}; } }; return q; };
+  const docs = { 'meta/operator': { heartbeat_at: now, approver_ids: ['u_x'] } };
+  const doc = (path) => ({ onSnapshot(cb) { const d = docs[path] || null; setTimeout(() => cb({ exists: !!d, data: () => d }), 0); return () => {}; },
+    set: async () => {}, update: async () => {} });
+  const user = { id: async () => 'u_x', canEdit: async () => true, isOwner: async () => true, can: async () => null,
+    me: async () => ({ id: 'u_x', name: '', avatarUrl: '', color: '#777', email: null, isOwner: true, canEdit: true }) };
+  window.claude = { use: (n) => Promise.resolve(n === 'user' ? user : n === 'db' ? { collection: query, doc } : null) };
+})();""").replace("const query = (path)", "if (%s) data.sessions = [];\n  const query = (path)" % ("true" if empty else "false"))
+
+
+def main():
+    zh = dictionary()
+    en_res = [(k, template_re(k)) for k, v in zh.items() if k.strip() != v.strip() and re.search(r"[A-Za-z]{2}", re.sub(r"\{\w+\}", "", k))]
+    with sync_playwright() as p:
+        try:
+            browser = p.chromium.launch(headless=True, executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE") or None)
+        except Exception as exc:  # noqa: BLE001 - no browser installed: skip, don't fail
+            print("skipped: cannot launch Chromium (%s)" % str(exc).splitlines()[0][:160])
+            return 0
+        errors = []
+
+        def new_page(init=None, **kw):
+            ctx = browser.new_context(**dict({"viewport": {"width": 1280, "height": 900}, "timezone_id": "UTC"}, **kw))
+            if init:
+                ctx.add_init_script(init)
+            ctx.route("https://fonts.googleapis.com/**", lambda r: r.fulfill(status=200, content_type="text/css", body=""))
+            ctx.route("https://fonts.gstatic.com/**", lambda r: r.fulfill(status=404, body=""))
+            pg = ctx.new_page()
+            pg.on("pageerror", lambda e: errors.append(str(e)))
+            pg.on("console", lambda m: errors.append(m.text) if m.type == "error" and not m.text.startswith("Failed to load resource") else None)
+            return pg
+
+        def open_office(pg, url=PAGE + "?demo=1"):
+            pg.goto(url)
+            pg.wait_for_function("() => document.querySelectorAll('#board-cols article').length > 0", timeout=20000)
+            if pg.evaluate("() => document.getElementById('office').classList.contains('sec-folded')"):
+                pg.click("#office .sec-fold")
+            pg.evaluate("() => document.getElementById('office').scrollIntoView({ block: 'start' })")
+            pg.wait_for_function("() => document.querySelectorAll('#office .of-chr[data-code]').length > 0", timeout=20000)
+            pg.wait_for_timeout(150)
+
+        print("demo: folded by default")
+        pg = new_page()
+        pg.goto(PAGE + "?demo=1")
+        pg.wait_for_function("() => document.querySelectorAll('#board-cols article').length > 0", timeout=20000)
+        pg.wait_for_timeout(300)
+        o = pg.evaluate(OFFICE_JS)
+        check("the Office starts folded", o["folded"], o["folded"])
+        check("  nothing is drawn while folded", not o["chars"] and not o["desks"], o["count"])
+        check("  a nav link before Decisions, its badge counts the bench (hot)",
+              pg.evaluate("() => [...document.querySelectorAll('#nav-list a')].map((a) => a.getAttribute('href')).slice(0, 2)") == ["#office", "#decisions"]
+              and o["badge"] == "3" and o["hot"], o["badge"])
+        check("  the section sits after the Deck and before Decisions",
+              pg.evaluate("""() => { const o = document.getElementById('office'); return !!(document.getElementById('deck').compareDocumentPosition(o) & 4)
+                && !!(o.compareDocumentPosition(document.getElementById('decisions')) & 4); }"""))
+        check("  the rest of the board is unchanged: Decisions and Board open",
+              not pg.evaluate("() => document.getElementById('decisions').classList.contains('sec-folded') || document.getElementById('board').classList.contains('sec-folded')"))
+
+        print("demo: the room")
+        pg.click("#office .sec-fold")
+        pg.evaluate("() => document.getElementById('office').scrollIntoView({ block: 'start' })")
+        pg.wait_for_function("() => document.querySelectorAll('#office .of-chr[data-code]').length > 0", timeout=20000)
+        pg.wait_for_timeout(150)
+        o = pg.evaluate(OFFICE_JS)
+        check("opened: one desk per session, in fleet order", [d["code"] for d in o["desks"]] == DEMO_CODES, [d["code"] for d in o["desks"]])
+        online = [c for c in DEMO_CODES if c != "MOBILE"]
+        check("every session that runs has a character", sorted(o["chars"]) == sorted(online), sorted(o["chars"]))
+        bench = sorted(c for c, v in o["chars"].items() if v["area"] == "bench")
+        check("needs-you sessions sit on the waiting bench", bench == ["API", "CP", "WEB"], bench)
+        desk = {d["code"]: d for d in o["desks"]}
+        check("  their desks are empty chairs", all(desk[c]["chair"] and not desk[c]["chibi"] for c in bench), [desk[c] for c in bench])
+        check("offline is an empty desk (no character, struck name plate)", desk["MOBILE"]["offline"] and desk["MOBILE"]["chair"] and not desk["MOBILE"]["chibi"], desk["MOBILE"])
+        check("working sessions stay at their desks", o["chars"]["DOCS"]["area"] == "desk" and o["chars"]["OPS"]["area"] == "desk", o["chars"].get("DOCS"))
+        check("a usage limit and long idle go to the break room", o["chars"]["DATA"]["area"] == "rest" and o["chars"]["QA"]["area"] == "rest",
+              (o["chars"].get("DATA"), o["chars"].get("QA")))
+        b = {c: v["bubble"] for c, v in o["chars"].items()}
+        check("bubbles: permission with the tool name, question, plan",
+              b["API"] == "🔑 Permission: Bash" and b["WEB"] == "❓ Waiting for you" and b["CP"] == "📜 Plan approval", b)
+        check("bubbles: editing, a command, usage limit, idle",
+              b["DOCS"] == "✏️ Editing" and b["OPS"] == "⚙️ Running a command" and b["DATA"] == "⏳ Usage limit" and b["QA"] == "💤 Idle", b)
+        check("never a tool summary in the office", not any(x in o["text"] for x in ("npm run migrate", "kubectl", "configuration.md", "upgrade-v2")), o["text"][:300])
+        check("unread board messages put ✉️ on the desk", "✉️" in desk["DOCS"]["marks"] and "✉️" not in desk["CP"]["marks"], [(d["code"], d["marks"]) for d in o["desks"]])
+        check("a pending production gate puts 🚩 on its desk", "🚩" in desk["OPS"]["marks"], desk["OPS"]["marks"])
+        check("animation classes by state", "of-st-working" in o["chars"]["DOCS"]["anim"] and "of-st-needs" in o["chars"]["API"]["anim"]
+              and "of-st-sleep" in o["chars"]["QA"]["anim"], [o["chars"][c]["anim"] for c in ("DOCS", "API", "QA")])
+        check("labels say who, the state and the bubble", o["chars"]["API"]["label"] == "API: Needs you · Permission: Bash. Opens its card", o["chars"]["API"]["label"])
+        check("the bell counts the bench", o["bell"] == "🛎3", o["bell"])
+        check("📜 N pending links to Decisions with the same count", re.fullmatch(r"📜 (\d+) pending → Decisions", o["dec"]) is not None
+              and re.fullmatch(r"📜 (\d+) pending → Decisions", o["dec"]).group(1) == o["navDec"], (o["dec"], o["navDec"]))
+        shirt = "hsl(%d 55%% 58%%)" % (djb2("DOCS") % 360)
+        fills = pg.evaluate("() => [...document.querySelectorAll('#of-desks .of-desk[data-code=\"DOCS\"] .of-chibi rect')].map((r) => r.getAttribute('fill'))")
+        check("the character's colour comes from djb2 of the code", fills[:1] == [shirt], (shirt, fills))
+        chibi_js = "() => document.querySelector('#of-desks .of-desk[data-code=\"DOCS\"] .of-chibi').outerHTML"
+        chibi = pg.evaluate(chibi_js)
+        check("the element budget at 1280 px: under 1500", o["count"] < 1500, o["count"])
+        r = pg.evaluate(OVERFLOW_JS)
+        check("  no horizontal scroll at 1280 px", r["sw"] <= r["vw"] and r["osw"] <= r["ocw"] and not r["out"], r)
+
+        print("keyed updates")
+        pg.evaluate("() => { for (const e of document.querySelectorAll('#office .of-chr')) e.__keep = 1; }")
+        pg.click('#of-filters .of-chip[data-of-filter="all"]')
+        pg.wait_for_timeout(100)
+        check("a re-render keeps the same nodes (no replayed animation)",
+              pg.evaluate("() => [...document.querySelectorAll('#office .of-chr')].every((e) => e.__keep === 1)"))
+
+        print("filter")
+        pg.click('#of-filters .of-chip[data-of-filter="working"]')
+        pg.wait_for_timeout(100)
+        o2 = pg.evaluate(OFFICE_JS)
+        dim = {d["code"]: d["dim"] for d in o2["desks"]}
+        check("Busy: other desks fade, the busy ones do not", not dim["DOCS"] and not dim["OPS"] and all(dim[c] for c in DEMO_CODES if c not in ("DOCS", "OPS")), dim)
+        check("  nobody moves", [d["code"] for d in o2["desks"]] == DEMO_CODES and sorted(c for c, v in o2["chars"].items() if v["area"] == "bench") == ["API", "CP", "WEB"])
+        check("  the bench fades too", all(o2["chars"][c]["dim"] for c in ("API", "WEB", "CP")))
+        check("  the chip is pressed, with its count", ["working", "true", "Busy 2"] in o2["chips"], o2["chips"])
+        check("  kept in this browser", pg.evaluate("() => localStorage.getItem('switchboard.officeFilter')") == "working")
+        pg.click('#of-filters .of-chip[data-of-filter="all"]')
+        pg.fill("#of-q", "ap")
+        pg.wait_for_timeout(100)
+        dim = {d["code"]: d["dim"] for d in pg.evaluate(OFFICE_JS)["desks"]}
+        check("the code search fades the rest", not dim["API"] and all(dim[c] for c in DEMO_CODES if c != "API"), dim)
+        pg.fill("#of-q", "")
+        pg.wait_for_timeout(100)
+
+        print("click a character")
+        pg.click('#of-desks .of-chr[data-code="DOCS"]')
+        pid = panel_id("DOCS")
+        try:   # the page scrolls smoothly: wait until the card is in view
+            pg.wait_for_function("""(id) => { const p = document.getElementById(id), a = p && p.closest('article'), b = a && a.getBoundingClientRect();
+              return !!b && b.bottom > 0 && b.top < innerHeight; }""", arg=pid, timeout=5000)
+        except Exception:  # noqa: BLE001 - reported by the check below
+            pass
+        r = pg.evaluate("""(id) => { const p = document.getElementById(id), a = p && p.closest('article'), b = a && a.getBoundingClientRect();
+          return { found: !!p, shown: !!p && p.getClientRects().length > 0, inView: !!b && b.bottom > 0 && b.top < innerHeight,
+            board: !document.getElementById('board').classList.contains('sec-folded') }; }""", pid)
+        check("clicking DOCS opens its panelId card on the board", r["found"] and r["shown"] and r["inView"] and r["board"], (pid, r))
+        pg.evaluate("() => document.getElementById('office').scrollIntoView({ block: 'start' })")
+        pg.wait_for_timeout(200)
+        pg.click('#of-bench .of-chr[data-code="API"]')
+        pg.wait_for_timeout(400)
+        check("  from the bench too", pg.evaluate("(id) => { const p = document.getElementById(id); return !!p && p.getClientRects().length > 0; }", panel_id("API")))
+        pg.click("#of-dec")
+        pg.wait_for_timeout(400)
+        check("the 📜 link lands on Decisions", pg.evaluate("""() => { const r = document.getElementById('h-decisions').getBoundingClientRect(); return r.top >= 0 && r.top < innerHeight; }"""))
+
+        print("kept open")
+        pg.reload()
+        pg.wait_for_function("() => document.querySelectorAll('#board-cols article').length > 0", timeout=20000)
+        check("opened once, it stays open after a reload", not pg.evaluate("() => document.getElementById('office').classList.contains('sec-folded')"))
+        pg.evaluate("() => document.getElementById('office').scrollIntoView({ block: 'start' })")
+        pg.wait_for_function("() => !!document.querySelector('#of-desks .of-desk[data-code=\"DOCS\"] .of-chibi')", timeout=20000)
+        check("  the same character after the reload", pg.evaluate(chibi_js) == chibi)
+        pg.evaluate("() => document.getElementById('nav-fold-all').click()")
+        check("  Collapse all folds it", pg.evaluate("() => document.getElementById('office').classList.contains('sec-folded')"))
+        pg.close()
+
+        print("fold storage: older pages and bad values")
+        pg = new_page("try { localStorage.setItem('switchboard.secFolded', JSON.stringify({ ids: ['lessons'] })); } catch (e) {}")
+        pg.goto(PAGE + "?demo=1")
+        pg.wait_for_function("() => document.querySelectorAll('#board-cols article').length > 0", timeout=20000)
+        f = pg.evaluate(FOLDS_JS)
+        check("a value from before the Office: the Office and Lessons folded, the rest open",
+              f["office"] and f["lessons"] and not any(v for k, v in f.items() if k not in ("office", "lessons")), f)
+        pg.evaluate("() => document.getElementById('nav-unfold-all').click()")
+        st = pg.evaluate("() => JSON.parse(localStorage.getItem('switchboard.secFolded'))")
+        check("Expand all opens the Office and stores it as open", not pg.evaluate(FOLDS_JS)["office"] and st.get("open") == ["office"]
+              and "office" not in st.get("ids", []), st)
+        pg.close()
+        pg = new_page("try { localStorage.setItem('switchboard.secFolded', '{not json'); } catch (e) {}")
+        pg.goto(PAGE + "?demo=1")
+        pg.wait_for_function("() => document.querySelectorAll('#board-cols article').length > 0", timeout=20000)
+        f = pg.evaluate(FOLDS_JS)
+        check("a malformed value: the Office folded, the rest open", f["office"] and not any(v for k, v in f.items() if k != "office"), f)
+        pg.close()
+
+        print("dark mode")
+        pg = new_page(color_scheme="dark")
+        open_office(pg)
+        c = pg.evaluate(CONTRAST_JS)
+        check("dark: the active chip is at least 4.5:1", c["chip"] >= 4.5, c)
+        check("dark: the → 🛎 / → 🛋 text on the floor tiles is at least 4.5:1", c["gone"] >= 4.5, c)
+        check("dark: the bench badge is at least 4.5:1", c["badge"] >= 4.5, c)
+        pg.emulate_media(color_scheme="light")
+        c = pg.evaluate(CONTRAST_JS)
+        check("light: chip and badge at least 4.5:1", c["chip"] >= 4.5 and c["badge"] >= 4.5, c)
+        check("light: the → 🛎 / → 🛋 text on the floor tiles is at least 4.5:1", c["gone"] >= 4.5, c)
+        check("motion: the characters animate when allowed", pg.evaluate(RUNNING_JS) > 0, pg.evaluate(RUNNING_JS))
+        pg.close()
+
+        print("reduced motion")
+        pg = new_page(reduced_motion="reduce")
+        open_office(pg)
+        check("no running animation in the office", pg.evaluate(RUNNING_JS) == 0, pg.evaluate(RUNNING_JS))
+        pg.close()
+
+        print("the 30 s clock")
+        pg = new_page()
+        pg.clock.install()
+        open_office(pg)
+        before = pg.evaluate("() => document.querySelector('#of-bench .of-chr[data-code=\"API\"] .of-min').textContent")
+        pg.evaluate("() => { for (const e of document.querySelectorAll('#of-bench .of-chr')) e.__keep = 1; }")
+        pg.clock.fast_forward(5 * 60000)
+        pg.wait_for_timeout(100)
+        after = pg.evaluate("() => document.querySelector('#of-bench .of-chr[data-code=\"API\"] .of-min').textContent")
+        check("the bench's minutes move on", before == "4 min" and after == "9 min", (before, after))
+        check("  updated in place (same nodes)", pg.evaluate("() => [...document.querySelectorAll('#of-bench .of-chr')].every((e) => e.__keep === 1)"))
+        pg.click("#office .sec-fold")
+        pg.clock.fast_forward(5 * 60000)
+        pg.wait_for_timeout(100)
+        r = pg.evaluate("() => [document.querySelector('#of-bench .of-chr[data-code=\"API\"] .of-min').textContent, document.getElementById('office').classList.contains('of-paused')]")
+        check("folded: the clock stops drawing and animations pause", r == ["9 min", True], r)
+        pg.close()
+
+        print("phone (390 px)")
+        # no is_mobile: the file has no viewport meta of its own (the host page adds it), so a mobile
+        # context would lay it out 980 px wide
+        pg = new_page(viewport={"width": 390, "height": 860}, has_touch=True)
+        open_office(pg)
+        r = pg.evaluate(OVERFLOW_JS)
+        check("no horizontal scroll at 390 px", r["sw"] <= r["vw"] and r["osw"] <= r["ocw"] and not r["out"], r)
+        f = pg.evaluate("""() => ({ floor: [...document.querySelectorAll('#of-floor h3')].map((e) => e.textContent),
+          room: document.querySelectorAll('#of-desks *, #of-bench *, #of-rest *').length,
+          rows: [...document.querySelectorAll('#of-floor .of-chr')].map((b) => b.dataset.code + ':' + b.dataset.place), count: document.querySelectorAll('#office *').length })""")
+        check("a floor list by area instead of the room (the room is not drawn)", f["room"] == 0
+              and f["floor"] == ["Waiting bench (needs you)", "Desks", "Break room (usage limit · long idle)", "Offline"], f)
+        check("  every session in it", sorted(x.split(":")[0] for x in f["rows"]) == sorted(DEMO_CODES), f["rows"])
+        check("the element budget at 390 px: under 1500", f["count"] < 1500, f["count"])
+        pg.click('#of-floor .of-chr[data-code="DOCS"]')
+        pg.wait_for_timeout(400)
+        check("  a row opens the card", pg.evaluate("(id) => { const p = document.getElementById(id); return !!p && p.getClientRects().length > 0; }", panel_id("DOCS")))
+        pg.set_viewport_size({"width": 1100, "height": 860})
+        pg.evaluate("() => document.getElementById('office').scrollIntoView({ block: 'start' })")
+        pg.wait_for_timeout(800)
+        f = pg.evaluate("() => [document.querySelectorAll('#of-floor *').length, document.querySelectorAll('#of-desks .of-desk').length]")
+        check("wider again: the room comes back and the floor list is emptied", f[0] == 0 and f[1] == len(DEMO_CODES), f)
+        pg.close()
+
+        print("繁體中文")
+        pg = new_page("try { localStorage.setItem('switchboard.lang', 'zh-TW'); } catch (e) {}")
+        open_office(pg)
+        texts = pg.evaluate(TEXTS_JS)
+        left = sorted({t for t in texts for k, rx in en_res if rx.match(t)})
+        check("no English UI string left in the office", not left, left[:20])
+        check("headings in Chinese", pg.inner_text("#h-office") == "辦公室" and "等候長椅" in pg.inner_text("#of-h-bench"), pg.inner_text("#h-office"))
+        b = {c: v["bubble"] for c, v in pg.evaluate(OFFICE_JS)["chars"].items()}
+        check("  bubbles too", b.get("WEB") == "❓ 等你回答" and b.get("DOCS") == "✏️ 編輯中" and b.get("API") == "🔑 權限：Bash", b)
+        pg.close()
+
+        print("demo variant: a test run, just finished, a production gate on the bench")
+        # A copy of the page whose demo differs in three places (the demo itself stays as other
+        # tests know it): OPS runs a test, CP is done a minute ago with no message, and the
+        # production gate is API's.
+        src = open(PAGE_FILE, encoding="utf-8").read()
+        for a, b in (("summary: 'kubectl -n staging get certificates'", "summary: 'npm test -- certs'"),
+                     ("{ code: 'CP', about: 'build and deploy pipeline', aliases: ['CP', 'pipeline'], state: 'needs-you'",
+                      "{ code: 'CP', about: 'build and deploy pipeline', aliases: ['CP', 'pipeline'], state: 'done'"),
+                     ("{ id: 'd-6-demo', kind: 'question', from: 'OPS'", "{ id: 'd-6-demo', kind: 'question', from: 'API'")):
+            check("  the demo still has: " + a[:40], src.count(a) == 1)
+            src = src.replace(a, b)
+        tmp = tempfile.mkdtemp(prefix="switchboard-office-page.")
+        try:
+            variant = os.path.join(tmp, "board.html")
+            with open(variant, "w", encoding="utf-8") as fh:
+                fh.write(src)
+            pg = new_page()
+            open_office(pg, "file://" + variant + "?demo=1")
+            o = pg.evaluate(OFFICE_JS)
+            b = {c: (v["area"], v["bubble"]) for c, v in o["chars"].items()}
+            check("🧪 a Bash test run", b.get("OPS") == ("desk", "🧪 Testing"), b.get("OPS"))
+            check("☕ just finished, at its desk", b.get("CP") == ("desk", "☕ Just finished"), b.get("CP"))
+            check("🚩 a production gate wins on the bench", b.get("API") == ("bench", "🚩 Production gate"), b.get("API"))
+            check("  the summary still never shows", "npm test" not in o["text"], o["text"][:200])
+            pg.close()
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+        print("Artifact mirror (no card, no recent)")
+        pg = new_page(claude_stub())
+        pg.goto(PAGE)
+        pg.wait_for_function("() => document.querySelectorAll('#board-cols article').length > 0", timeout=20000)
+        pg.click("#office .sec-fold")
+        pg.evaluate("() => document.getElementById('office').scrollIntoView({ block: 'start' })")
+        pg.wait_for_function("() => document.querySelectorAll('#office .of-chr[data-code]').length > 0", timeout=20000)
+        pg.wait_for_timeout(150)
+        o = pg.evaluate(OFFICE_JS)
+        b = {c: (v["area"], v["bubble"]) for c, v in o["chars"].items()}
+        check("state and place only: working, the bench, the break room", b.get("API") == ("desk", "⌨️ Working") and b.get("WEB") == ("bench", "🔑 Permission: Bash")
+              and b.get("OPS") == ("rest", "💤 Idle"), b)
+        check("  no ✉️ and no summary", not any("✉️" in d["marks"] for d in o["desks"]) and "secret-ish" not in o["text"], [d["marks"] for d in o["desks"]])
+        check("  the 📜 link counts the pending decision", o["dec"] == "📜 1 pending → Decisions", o["dec"])
+        pg.close()
+
+        print("no sessions at all, on a phone")
+        pg = new_page(claude_stub(empty=True), viewport={"width": 390, "height": 860})
+        pg.goto(PAGE)
+        pg.wait_for_function("() => document.getElementById('of-dec').isConnected && !document.getElementById('board-empty').hidden", timeout=20000)
+        pg.click("#office .sec-fold")
+        pg.evaluate("() => document.getElementById('office').scrollIntoView({ block: 'start' })")
+        pg.wait_for_function("() => !document.getElementById('of-floor-none').hidden", timeout=20000)
+        r = pg.evaluate("() => { const n = document.getElementById('of-floor-none'); return [n.textContent, n.getClientRects().length > 0, document.querySelectorAll('#of-floor *').length]; }")
+        check("the floor list says there are no sessions yet", r == ["No sessions yet.", True, 0], r)
+        pg.close()
+
+        check("no page errors", not errors, errors)
+        browser.close()
+    print()
+    print("passed: %d  failed: %d" % (passed, failed))
+    return 0 if failed == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

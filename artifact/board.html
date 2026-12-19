@@ -1360,6 +1360,109 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   #pomo .info-in { padding-inline: 12px; }   /* 14 day tabs at a 24 px pitch or more on a 390 px phone */
   .pm-day { font-size: 10px; }
 }
+/* ---------- office: each session a geometric chibi at its own desk (original inline SVG art).
+   Everything is scoped under #office; tokens are --office-* only; classes start with of-. ---------- */
+#office {
+  --office-floor-a: #e6dccb; --office-floor-b: #ddd1bc; --office-zone: var(--panel); --office-line: #cdbb9f;
+  --office-desk: #b98a55; --office-desk-top: #d4a96f; --office-plate: #fff8e6; --office-plate-ink: var(--ink);
+  --office-bubble: #ffffff; --office-bubble-ink: #22262c; --office-skin: #f6d2b3; --office-shade: rgb(60 40 20 / .18);
+  --office-sofa: hsl(200 30% 55%); --office-chair: #8c6a45; --office-on-accent: var(--cord-ink); --office-alert: var(--heat);
+  --office-floor-ink: #5a4630;   /* text on the floor tiles: >= 4.5:1 on both tile colours */
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) #office {
+    --office-floor-a: #262a31; --office-floor-b: #21242a; --office-line: #3d4552;
+    --office-desk: #5f4630; --office-desk-top: #7a5a3a; --office-plate: #2a2f37;
+    --office-bubble: #2c323b; --office-bubble-ink: #e5eaf1; --office-skin: #e8c3a2; --office-shade: rgb(0 0 0 / .45);
+    --office-sofa: hsl(200 22% 35%); --office-chair: #a4835c; --office-floor-ink: #c8cfd9;
+  }
+}
+:root[data-theme="dark"] #office {
+  --office-floor-a: #262a31; --office-floor-b: #21242a; --office-line: #3d4552;
+  --office-desk: #5f4630; --office-desk-top: #7a5a3a; --office-plate: #2a2f37;
+  --office-bubble: #2c323b; --office-bubble-ink: #e5eaf1; --office-skin: #e8c3a2; --office-shade: rgb(0 0 0 / .45);
+  --office-sofa: hsl(200 22% 35%); --office-chair: #a4835c; --office-floor-ink: #c8cfd9;
+}
+#office.of-paused *, #office.of-paused *::before, #office.of-paused *::after { animation-play-state: paused !important; }
+#office .of-body { display: grid; gap: 10px; min-width: 0; }
+#office .of-top { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
+#office .of-tools { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+#office .of-chip { border: 1px solid var(--rule); background: var(--office-zone); color: var(--ink); border-radius: 999px; padding: 4px 10px; font: inherit; font-size: 13px; cursor: pointer; }
+#office .of-chip[aria-pressed="true"] { background: var(--cord); color: var(--office-on-accent); border-color: var(--cord); }
+#office .of-chip:focus-visible, #office .of-chr:focus-visible, #office .of-dec:focus-visible, #office .of-q input:focus-visible { outline: 3px solid var(--cord); outline-offset: 2px; }
+#office .of-n { font-family: var(--f-mono); font-variant-numeric: tabular-nums; }
+#office .of-q input { border: 1px solid var(--rule); background: var(--office-zone); color: var(--ink); border-radius: 8px; padding: 4px 8px; font: inherit; font-size: 13px; width: 9em; max-width: 100%; }
+#office .of-dec { margin-left: auto; color: var(--cord); font-weight: 600; text-decoration: none; font-size: 14px; }
+#office .of-dec:hover { text-decoration: underline; }
+#office .of-sr { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+/* the room: >= 900 two columns (desks | bench over break room), 640-900 one column, < 640 the floor list */
+#office .of-room { display: grid; gap: 10px; grid-template-columns: minmax(0, 1.8fr) minmax(0, 1fr); grid-template-areas: "desks bench" "desks rest"; }
+#office .of-zone { background: var(--office-zone); border: 2px solid var(--office-line); border-radius: 14px; padding: 8px 10px 10px; position: relative; min-width: 0; }
+#office .of-zone h3 { font-family: var(--f-body); font-size: 13px; margin: 0 0 6px; color: var(--muted); font-weight: 600; }
+#office .of-z-desks { grid-area: desks; background: repeating-conic-gradient(var(--office-floor-a) 0 25%, var(--office-floor-b) 0 50%) 0 0 / 28px 28px; }
+#office .of-z-desks h3 { background: var(--office-zone); display: inline-block; padding: 0 6px; border-radius: 6px; }
+#office .of-z-bench { grid-area: bench; }
+#office .of-z-rest { grid-area: rest; }
+#office .of-desks { display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 14px; padding-top: 18px; }
+@media (max-width: 900px) {
+  #office .of-room { grid-template-columns: minmax(0, 1fr); grid-template-areas: "bench" "desks" "rest"; }
+}
+#office .of-desk { position: relative; min-height: 150px; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; padding: 30px 4px 4px; transition: opacity .2s; min-width: 0; }
+#office .of-dim { opacity: .3; }
+#office .of-desk-top { width: 92%; height: 26px; background: var(--office-desk-top); border-radius: 8px 8px 3px 3px; box-shadow: 0 6px 0 var(--office-desk), 0 10px 10px var(--office-shade); display: flex; align-items: center; justify-content: flex-end; padding: 0 8px; font-size: 13px; gap: 4px; }
+#office .of-plate { margin-top: 12px; font-family: var(--f-mono); font-weight: 600; font-size: 12px; padding: 1px 8px; border-radius: 6px; background: var(--office-plate); color: var(--office-plate-ink); border: 1px solid var(--office-line); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#office .of-offline .of-plate { color: var(--muted); text-decoration: line-through; }
+#office .of-gone { font-size: 12px; color: var(--office-floor-ink); margin-bottom: 4px; display: inline-flex; flex-direction: column; align-items: center; gap: 2px; }
+
+/* characters */
+#office .of-chr { border: 0; background: none; padding: 0; cursor: pointer; position: relative; display: inline-flex; flex-direction: column; align-items: center; color: inherit; font: inherit; border-radius: 10px; max-width: 100%; }
+#office .of-chr svg { display: block; overflow: visible; }
+#office .of-lead svg { width: 54px; height: 64px; }
+#office .of-mini svg { width: 40px; height: 48px; }
+#office .of-chair svg { width: 34px; height: 40px; }
+#office .of-tag { font-family: var(--f-mono); font-size: 11px; font-weight: 600; }
+#office .of-min { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+#office .of-bubble { position: absolute; bottom: 100%; left: 50%; transform: translate(-50%, -4px); background: var(--office-bubble); color: var(--office-bubble-ink); border: 1px solid var(--rule); border-radius: 10px; padding: 1px 7px; font-size: 12px; line-height: 1.3; width: max-content; max-width: 9.5em; white-space: normal; text-align: center; overflow-wrap: anywhere; box-shadow: 0 2px 4px var(--office-shade); }
+#office .of-bubble.of-hot { border-color: var(--office-alert); color: var(--office-alert); font-weight: 600; }
+#office .of-skin { fill: var(--office-skin); }
+#office .of-shadow { fill: var(--office-shade); }
+#office .of-seat { fill: var(--office-chair); }
+#office .of-st-working .of-arm { animation: of-type .5s ease-in-out infinite alternate; transform-box: fill-box; transform-origin: top; }
+#office .of-st-needs { animation: of-hop 1.2s ease-in-out infinite; }
+#office .of-st-sleep .of-zz { animation: of-zz 2s ease-in-out infinite; }
+@keyframes of-type { from { transform: rotate(-8deg); } to { transform: rotate(10deg); } }
+@keyframes of-hop { 0%, 70%, 100% { transform: translateY(0); } 80% { transform: translateY(-5px); } }
+@keyframes of-zz { 0% { opacity: 0; transform: translate(0, 0); } 50% { opacity: 1; } 100% { opacity: 0; transform: translate(6px, -10px); } }
+
+/* bench and break room */
+#office .of-bench, #office .of-sofa { display: flex; flex-wrap: wrap; gap: 12px 10px; align-items: flex-end; min-height: 96px; padding: 6px 6px 0; }
+/* on the bench and the sofa the bubble sits in the flow above the character, so neighbours never overlap */
+#office .of-mini { width: 6.8em; justify-content: flex-end; }
+#office .of-mini .of-bubble { position: static; transform: none; width: auto; max-width: 100%; margin-bottom: 4px; }
+#office .of-bench { border-bottom: 10px solid var(--office-desk); border-radius: 0 0 6px 6px; }
+#office .of-sofa { border-bottom: 14px solid var(--office-sofa); border-radius: 0 0 16px 16px; }
+#office .of-bell { position: absolute; top: 6px; right: 10px; font-size: 13px; }
+#office .of-bell b { background: var(--office-alert); color: var(--office-on-accent); border-radius: 999px; padding: 0 6px; margin-left: 2px; font-family: var(--f-mono); }
+#office .of-none { color: var(--muted); font-size: 12px; margin: 0; align-self: center; }
+#office .of-none[hidden] { display: none; }
+
+/* < 640: a floor list grouped by area instead of the room (rendered only while that width matches) */
+#office .of-floor { display: none; }
+@media (max-width: 640px) {
+  #office .of-room { display: none; }
+  #office .of-floor { display: grid; gap: 4px; }
+  #office .of-floor h3 { font-family: var(--f-body); font-size: 13px; color: var(--muted); margin: 8px 0 2px; }
+  #office .of-floor ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+  #office .of-floor .of-chr { width: 100%; display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 8px; align-items: center; text-align: left; background: var(--office-zone); border: 1px solid var(--office-line); padding: 6px 8px; }
+  #office .of-floor svg { width: 32px; height: 38px; }
+  #office .of-ln1 { overflow-wrap: anywhere; }
+  #office .of-ln2 { display: block; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+  #office .of-dec { margin-left: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #office *, #office *::before, #office *::after { animation: none !important; transition: none !important; }
+}
 </style>
 
 <div class="wrap">
@@ -1525,6 +1628,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       <button class="icon-btn nav-toggle" id="nav-toggle" type="button" aria-expanded="false" aria-controls="nav-sheet"><span class="burger" aria-hidden="true">☰</span><span class="nt-t" data-i18n>Sections</span> <span class="badge hot" id="nav-toggle-n" title="Needs you" data-i18n-attr="title" hidden>0</span> ▾</button>
       <div class="nav-sheet" id="nav-sheet">
       <ul id="nav-list">
+        <li><a href="#office" data-spy="office"><span data-i18n>Office</span> <span class="badge" id="nav-office" title="waiting on the bench" data-i18n-attr="title">0</span></a></li>
         <li><a href="#decisions" data-spy="decisions"><span data-i18n>Decisions</span> <span class="badge" id="nav-dec">0</span></a></li>
         <li><a href="#consensus" data-spy="consensus"><span data-i18n>Consensus</span> <span class="badge" id="nav-cons">0</span></a></li>
         <li><a href="#lifecycle" data-spy="lifecycle"><span data-i18n>Lifecycle</span> <span class="badge" id="nav-life">0</span></a></li>
@@ -1554,6 +1658,28 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   </nav>
 
   <div class="banners" id="banners" aria-live="polite"></div>
+
+  <!-- The office: each session a geometric chibi at a fixed desk (fleet order). Collapsed until the viewer opens it. -->
+  <section class="sec sec-folded" id="office" aria-labelledby="h-office">
+    <div class="sec-head">
+      <h2 id="h-office" data-i18n>Office</h2>
+      <span class="hint" data-i18n>Every session at its own desk. A session that needs you walks to the waiting bench; usage limits and long idle go to the break room. Click a character to open its card.</span>
+    </div>
+    <div class="of-body" id="of-body">
+      <div class="of-top">
+        <div class="of-tools" id="of-filters" role="group" aria-label="Filter the office" data-i18n-attr="aria-label"></div>
+        <label class="of-q"><span class="of-sr" data-i18n>Session code</span><input type="search" id="of-q" autocomplete="off" spellcheck="false" placeholder="Code…" data-i18n-attr="placeholder"></label>
+        <a class="of-dec" id="of-dec" href="#decisions"></a>
+      </div>
+      <div class="of-room" id="of-room">
+        <div class="of-zone of-z-desks" role="group" aria-labelledby="of-h-desks"><h3 id="of-h-desks" data-i18n>Desks</h3><div class="of-desks" id="of-desks"></div><p class="of-none" id="of-desks-none" hidden data-i18n>No sessions yet.</p></div>
+        <div class="of-zone of-z-bench" role="group" aria-labelledby="of-h-bench"><h3 id="of-h-bench"><span aria-hidden="true">🛎 </span><span data-i18n>Waiting bench (needs you)</span></h3><span class="of-bell" id="of-bell" aria-hidden="true"></span><div class="of-bench" id="of-bench"></div><p class="of-none" id="of-bench-none" data-i18n>Nobody is waiting for you.</p></div>
+        <div class="of-zone of-z-rest" role="group" aria-labelledby="of-h-rest"><h3 id="of-h-rest"><span aria-hidden="true">🛋 </span><span data-i18n>Break room (usage limit · long idle)</span></h3><div class="of-sofa" id="of-rest"></div><p class="of-none" id="of-rest-none" data-i18n>The break room is empty.</p></div>
+      </div>
+      <div class="of-floor" id="of-floor"></div>
+      <p class="of-none" id="of-floor-none" hidden data-i18n>No sessions yet.</p>
+    </div>
+  </section>
 
   <section class="sec" id="decisions" aria-labelledby="h-decisions">
     <div class="sec-head">
@@ -3316,10 +3442,10 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     return { text: t ? tr('Idle since {at} ({ago})', { at: hhmm(t), ago: rel(t) }) : tr('Idle') };
   }
   // A DOM id per code: readable part + a short hash, so A.B / A_B or CODE/x / CODE_x never collide.
+  // djb2 over the code points (>>> 0: always an unsigned 32-bit number); also picks the office characters.
+  function djb2(v) { let x = 5381; for (const ch of str(v)) x = ((x * 33) ^ ch.codePointAt(0)) >>> 0; return x; }
   function panelId(code) {
-    let hsh = 5381;
-    for (const ch of str(code)) hsh = ((hsh * 33) ^ ch.codePointAt(0)) >>> 0;
-    return 'sd-' + str(code).replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 40) + '-' + hsh.toString(36);
+    return 'sd-' + str(code).replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 40) + '-' + djb2(code).toString(36);
   }
   function cardSig(s) {
     return JSON.stringify(s) + '|' + JSON.stringify(rcView(s)) + '|' + S.busy.has('rc:' + s.code) + S.busy.has('compact:' + s.code) + (S.drafts.compactAsk === s.code) + S.busy.has('resume:' + s.code) + S.busy.has('resume:all') + (S.drafts.resumeAsk === s.code) + rcEditor() + '|' + openCards.has(s.code) + '|' + sessionDecisions(s).map((d) => d.id + (d.question || '')).join(',') + '|' + pomoSig(s.code) + '|' + ticketSig(s.code) + '|' + bgSig(s.code);
@@ -7131,8 +7257,249 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     setTimeout(done, 2500);
   }
 
+  /* --------------------------------------------------------------- office */
+  // A small top-down office (docs/contract.md "Office"): every session is an original geometric
+  // chibi (inline SVG: round head, square body, simple accessories) at a fixed desk in fleet order.
+  // Only a session that needs you walks to the waiting bench; a usage limit or long idle sends it to
+  // the break room. Bubbles are an icon and a fixed phrase, never a tool summary. It reads sessions,
+  // decisions and messages only, and draws while the section is open, on screen and the tab is
+  // visible. The Artifact mirror has no card and no recent tools: state, place and the 📜 link only.
+  const OF_IDLE_MS = 15 * 60000, OF_TICK_MS = 30000, OF_KEY = 'switchboard.officeFilter';
+  const OF_FILTERS = [['all', 'All'], ['needs', 'Needs me'], ['working', 'Busy'], ['idle', 'Idle'], ['offline', 'Offline']];
+  const OF_STATE = { needs: 'Needs you', working: 'Working', done: 'Done / idle', offline: 'Offline' };
+  const OF_AREAS = [['bench', 'Waiting bench (needs you)'], ['desk', 'Desks'], ['rest', 'Break room (usage limit · long idle)'], ['out', 'Offline']];
+  const OF_TEST_RE = /\b(test|tests|pytest|jest|vitest|lint|tsc|build)\b/;
+  const ofFloorMq = window.matchMedia ? window.matchMedia('(max-width: 640px)') : null;
+  // seen: the section is on screen. True until the observer first says otherwise, so an open office is
+  // drawn with the first data and a #section jump below it never lands before the room grows.
+  const OF = { filter: 'all', q: '', seen: true };
+  try { const f = localStorage.getItem(OF_KEY); if (OF_FILTERS.some(([k]) => k === f)) OF.filter = f; } catch (e) { /* storage blocked: all */ }
+  const ofMirror = () => !S.demo && !isLocal();
+  const ofOpen = () => { const sec = document.getElementById('office'); return !!sec && !sec.classList.contains('sec-folded'); };
+  const ofLive = () => ofOpen() && OF.seen && !document.hidden;
+  const ofFloor = () => !!(ofFloorMq && ofFloorMq.matches);
+  // Since when it is in this state: the card's state_since, else the last update (the mirror has no card).
+  function ofSince(s) { const c = ofMirror() ? null : cardOf(s); return ts(c && c.state_since) || ts(s.updated_at); }
+  // The same limit the card's chip shows (limitOf), or the operator's own.
+  const ofLimited = (s) => !!limitOf(s) || !!(S.operator && S.operator.limit);
+  function ofPlace(s, now) {
+    const col = colOf(s);
+    if (col === 'offline') return 'out';
+    if (col === 'needs') return 'bench';
+    if (ofLimited(s)) return 'rest';
+    const since = ofSince(s);
+    return col === 'done' && since && now - since > OF_IDLE_MS ? 'rest' : 'desk';
+  }
+  const ofGroup = (s) => ({ needs: 'needs', working: 'working', done: 'idle', offline: 'offline' }[colOf(s)]);
+  const ofMatch = (s) => (OF.filter === 'all' || ofGroup(s) === OF.filter) && (!OF.q || lc(s.code).includes(OF.q));
+  const ofGate = (s) => sessionDecisions(s).some((d) => str(d.gate) === 'production');
+  // A board message relayed to it (to its code, or to all / triage through relayed_to) and not replied to.
+  function ofMail(s) {
+    if (ofMirror()) return false;
+    const code = str(s.code);
+    return S.messages.some((m) => m && m.status === 'relayed' && (str(m.to) === code || (Array.isArray(m.relayed_to) && m.relayed_to.includes(code))));
+  }
+  // The bubble: { icon, text, hot }. Fixed phrases only; a tool summary is never shown (it only tells
+  // a test run from another Bash command).
+  function ofBubble(s, place) {
+    if (place === 'out') return { icon: '🚪', text: tr('Out') };
+    if (place === 'bench') {
+      if (ofGate(s)) return { hot: true, icon: '🚩', text: tr('Production gate') };
+      const k = waitKind(s), p = s.pending && typeof s.pending === 'object' ? s.pending : null;
+      if (k === 'plan') return { hot: true, icon: '📜', text: tr('Plan approval') };
+      if (k === 'permission') return { hot: true, icon: '🔑', text: p && str(p.tool_name) ? tr('Permission: {tool}', { tool: clip(p.tool_name, 24) }) : tr('Permission') };
+      return { hot: true, icon: '❓', text: tr('Waiting for you') };
+    }
+    if (ofLimited(s)) return { icon: '⏳', text: tr('Usage limit') };
+    if (place === 'rest') return { icon: '💤', text: tr('Idle') };
+    if (colOf(s) !== 'working') return ofMail(s) ? { icon: '✉️', text: tr('New message') } : { icon: '☕', text: tr('Just finished') };
+    const recent = ofMirror() ? [] : objs(s.recent), last = recent[recent.length - 1] || {}, tool = str(last.tool);
+    if (tool === 'Bash' && OF_TEST_RE.test(str(last.summary))) return { icon: '🧪', text: tr('Testing') };
+    if (/^(Edit|Write|MultiEdit|NotebookEdit)$/.test(tool)) return { icon: '✏️', text: tr('Editing') };
+    if (/^(Read|Grep|Glob)$/.test(tool)) return { icon: '🔎', text: tr('Reading') };
+    if (/^Web/.test(tool)) return { icon: '🌐', text: tr('On the web') };
+    if (tool === 'Agent' || tool === 'Task') return { icon: '🤖', text: tr('Subagent') };
+    if (tool === 'Bash') return { icon: '⚙️', text: tr('Running a command') };
+    return { icon: '⌨️', text: tr('Working') };
+  }
+  const ofMood = (s, place) => (place === 'bench' ? 'needs' : place === 'rest' ? 'sleep' : colOf(s) === 'working' ? 'work' : 'calm');
+  const ofAnim = (mood) => ({ needs: 'of-st-needs', sleep: 'of-st-sleep', work: 'of-st-working' }[mood] || '');
+  function ofLabel(s, b) {
+    return tr('{code}: {state} · {bubble}. Opens its card', { code: str(s.code), state: tr(OF_STATE[colOf(s)]), bubble: b.text });
+  }
+
+  // The character: hue, hair (4) and accessory (4) from djb2(code), the hash panelId() uses
+  // (>>> keeps every index non-negative). Fixed shapes and numbers only, no data inside.
+  const OF_HAIR = [
+    '<path d="M8 19 Q20 3 32 19 Q28 12 20 12 Q12 12 8 19Z"/>',
+    '<path d="M7 20 Q8 6 20 6 Q32 6 33 20 L29 15 L25 18 L20 13 L15 18 L11 15Z"/>',
+    '<path d="M8 18 Q20 2 32 18 L32 24 Q30 15 20 14 Q10 15 8 24Z"/><circle cx="20" cy="5" r="4"/>',
+    '<path d="M9 17 Q20 6 31 17 Q31 12 26 9 Q20 5 14 9 Q9 12 9 17Z"/>'];
+  function ofChibi(code, mood) {
+    const x = djb2(code), hue = x % 360, hair = (x >>> 3) % 4, acc = (x >>> 6) % 4;
+    const shirt = 'hsl(' + hue + ' 55% 58%)', hairC = 'hsl(' + ((hue + 200) % 360) + ' 35% 28%)';
+    const accs = ['', '<rect x="9" y="13" width="22" height="3" rx="1.5" fill="#fff" opacity=".8"/>',
+      '<g fill="none" stroke="#333" stroke-width="1.2"><circle cx="15.5" cy="21" r="3"/><circle cx="24.5" cy="21" r="3"/><path d="M18.5 21h3"/></g>',
+      '<path d="M11 9 L20 1 L29 9Z" fill="hsl(' + ((hue + 120) % 360) + ' 60% 55%)"/>'][acc];
+    const eyes = mood === 'sleep' ? '<path d="M14 21h4M22 21h4" stroke="#333" stroke-width="1.4" stroke-linecap="round"/>'
+      : mood === 'calm' ? '<path d="M14 21q2 -1.5 4 0M22 21q2 -1.5 4 0" stroke="#333" stroke-width="1.3" fill="none" stroke-linecap="round"/>'
+        : '<circle cx="16" cy="21" r="1.6" fill="#333"/><circle cx="24" cy="21" r="1.6" fill="#333"/>';
+    const mouth = mood === 'needs' ? '<ellipse cx="20" cy="26" rx="1.6" ry="1.2" fill="#a33"/>'
+      : '<path d="M17.5 25.5q2.5 2 5 0" stroke="#a33" stroke-width="1.2" fill="none" stroke-linecap="round"/>';
+    const armUp = mood === 'needs' ? '<rect x="31" y="22" width="4" height="10" rx="2" fill="' + shirt + '" transform="rotate(-150 33 32)"/>' : '';
+    const zz = mood === 'sleep' ? '<text class="of-zz" x="31" y="9" font-size="8" fill="currentColor">z</text>' : '';
+    const svg = document.createElementNS(SVGNS, 'svg');
+    svg.setAttribute('viewBox', '0 0 40 48'); svg.setAttribute('aria-hidden', 'true'); svg.setAttribute('focusable', 'false');
+    svg.setAttribute('class', 'of-chibi');
+    svg.innerHTML = '<ellipse class="of-shadow" cx="20" cy="46" rx="11" ry="2"/>'
+      + '<rect x="10" y="30" width="20" height="15" rx="6" fill="' + shirt + '"/>'
+      + '<rect class="of-arm" x="6" y="32" width="5" height="9" rx="2.5" fill="' + shirt + '"/>'
+      + '<rect class="of-arm" x="29" y="32" width="5" height="9" rx="2.5" fill="' + shirt + '"/>' + armUp
+      + '<circle class="of-skin" cx="20" cy="20" r="12"/>'
+      + '<g fill="' + hairC + '">' + OF_HAIR[hair] + '</g>' + eyes + mouth
+      + '<circle cx="13" cy="24" r="1.8" fill="#f59a9a" opacity=".55"/><circle cx="27" cy="24" r="1.8" fill="#f59a9a" opacity=".55"/>' + accs + zz;
+    return svg;
+  }
+  // An empty office chair: an offline session's desk, or the seat it left for the bench or the break room.
+  function ofChair() {
+    const svg = document.createElementNS(SVGNS, 'svg');
+    svg.setAttribute('viewBox', '0 0 40 48'); svg.setAttribute('aria-hidden', 'true'); svg.setAttribute('focusable', 'false');
+    svg.setAttribute('class', 'of-empty');
+    svg.innerHTML = '<ellipse class="of-shadow" cx="20" cy="46" rx="11" ry="2"/><rect class="of-seat" x="9" y="10" width="22" height="18" rx="5"/>'
+      + '<rect class="of-seat" x="7" y="28" width="26" height="6" rx="3"/><rect class="of-seat" x="18" y="34" width="4" height="8"/><rect class="of-seat" x="11" y="41" width="18" height="3" rx="1.5"/>';
+    return svg;
+  }
+  // "N min" beside a character on the bench (how long it has waited); the clock updates the text in place.
+  function ofMinText(since) { return since ? tr('{n} min', { n: Math.max(0, Math.round((Date.now() - since) / 60000)) }) : ''; }
+  function ofCharacter(s, place, cls) {
+    const b = ofBubble(s, place), mood = ofMood(s, place), label = ofLabel(s, b), since = place === 'bench' ? ofSince(s) : 0;
+    return h('button', { type: 'button', class: ['of-chr', cls, ofAnim(mood)].filter(Boolean).join(' '), dataset: { code: str(s.code), place, focus: 'chr' }, title: label, 'aria-label': label },
+      h('span', { class: 'of-bubble' + (b.hot ? ' of-hot' : ''), 'aria-hidden': 'true' }, b.icon + ' ', b.text),
+      ofChibi(s.code, mood),
+      h('span', { class: 'of-tag', 'aria-hidden': 'true', text: str(s.code) }),
+      since ? h('span', { class: 'of-min', 'aria-hidden': 'true', dataset: { ofSince: String(since) }, text: ofMinText(since) }) : null);
+  }
+  function ofDeskSig(s, place) {
+    return JSON.stringify([place, s.state, ofBubble(s, place), ofMatch(s), ofMail(s), ofGate(s)]);
+  }
+  function ofDesk(s, place) {
+    let who;
+    if (place === 'desk') who = ofCharacter(s, place, 'of-lead');
+    else {
+      const label = place === 'out' ? tr('{code}: offline, an empty desk. Opens its card', { code: str(s.code) })
+        : tr(place === 'bench' ? '{code} is on the waiting bench. Opens its card' : '{code} is in the break room. Opens its card', { code: str(s.code) });
+      who = h('button', { type: 'button', class: 'of-chr of-chair', dataset: { code: str(s.code), place, focus: 'chr' }, title: label, 'aria-label': label },
+        place === 'out' ? h('span', { class: 'of-bubble', 'aria-hidden': 'true' }, '🚪 ', tr('Out')) : null,
+        ofChair(), h('span', { class: 'of-gone', 'aria-hidden': 'true', text: place === 'out' ? '' : place === 'bench' ? '→ 🛎' : '→ 🛋' }));
+    }
+    const marks = (ofMail(s) ? '✉️' : '') + (ofGate(s) && place !== 'bench' ? '🚩' : '');
+    return h('div', { class: 'of-desk' + (place === 'out' ? ' of-offline' : '') + (ofMatch(s) ? '' : ' of-dim'), dataset: { code: str(s.code) } },
+      who, h('div', { class: 'of-desk-top', 'aria-hidden': 'true', text: marks }), h('span', { class: 'of-plate', 'aria-hidden': 'true', text: str(s.code) }));
+  }
+  // ofSince: a new prompt with the same bubble starts the bench's "N min" again
+  const ofMiniSig = (s, place) => JSON.stringify([ofBubble(s, place), s.state, ofMatch(s), place === 'bench' ? ofSince(s) : 0]);
+  function ofMini(s, place) {
+    const el = ofCharacter(s, place, 'of-mini');
+    if (!ofMatch(s)) el.classList.add('of-dim');
+    return el;
+  }
+  // The section's nav badge: how many wait on the bench (hot while any does). Kept up to date while folded.
+  function ofBadge(bench) {
+    const b = $('#nav-office');
+    if (!b) return;
+    if (b.textContent !== String(bench)) b.textContent = String(bench);
+    b.classList.toggle('hot', bench > 0);
+  }
+  function renderOffice() {
+    const now = Date.now(), places = new Map(S.sessions.map((s) => [s, ofPlace(s, now)]));
+    const bench = S.sessions.filter((s) => places.get(s) === 'bench');
+    ofBadge(bench.length);
+    const sec = document.getElementById('office');
+    if (sec) sec.classList.toggle('of-paused', !ofLive());
+    if (!ofLive()) return;
+    const pend = pendingDecisions().length, dec = $('#of-dec');
+    const decText = '📜 ' + tr('{n} pending → Decisions', { n: pend });
+    if (dec.textContent !== decText) dec.textContent = decText;
+    const counts = { all: S.sessions.length, needs: 0, working: 0, idle: 0, offline: 0 };
+    for (const s of S.sessions) counts[ofGroup(s)]++;
+    reconcile($('#of-filters'), OF_FILTERS, ([k]) => k, ([k]) => (OF.filter === k) + ':' + counts[k],
+      ([k, name]) => h('button', { type: 'button', class: 'of-chip', 'aria-pressed': OF.filter === k ? 'true' : 'false', dataset: { ofFilter: k } },
+        tr(name) + ' ', h('span', { class: 'of-n', text: String(counts[k]) })));
+    const floor = ofFloor();
+    // One view at a time: the room on wide screens, the floor list on a phone (the other is emptied,
+    // so the page never carries both).
+    if (floor) {
+      for (const id of ['#of-desks', '#of-bench', '#of-rest']) $(id).replaceChildren();
+      const areas = OF_AREAS.map(([z, name]) => ({ z, name, list: S.sessions.filter((s) => places.get(s) === z) })).filter((a) => a.list.length);
+      $('#of-floor-none').hidden = S.sessions.length > 0;
+      reconcile($('#of-floor'), areas, (a) => a.z, (a) => JSON.stringify(a.list.map((s) => [s.code, s.state, ofBubble(s, a.z), ofMatch(s)])), (a) => h('div', { class: 'of-area' },
+        h('h3', { text: tr(a.name) }),
+        h('ul', null, a.list.map((s) => {
+          const b = ofBubble(s, a.z), label = ofLabel(s, b);
+          return h('li', { class: ofMatch(s) ? null : 'of-dim' }, h('button', { type: 'button', class: 'of-chr', dataset: { code: str(s.code), place: a.z, focus: 'chr-' + str(s.code) }, title: label, 'aria-label': label },
+            a.z === 'out' ? ofChair() : ofChibi(s.code, ofMood(s, a.z)),
+            h('span', { class: 'of-ln1', 'aria-hidden': 'true' }, h('b', { text: str(s.code) }), ' · ', tr(OF_STATE[colOf(s)]),
+              h('span', { class: 'of-ln2' }, b.icon + ' ', b.text))));
+        }))));
+    } else {
+      $('#of-floor').replaceChildren();
+      $('#of-floor-none').hidden = true;
+      reconcile($('#of-desks'), S.sessions, (s) => str(s.code), (s) => ofDeskSig(s, places.get(s)), (s) => ofDesk(s, places.get(s)));
+      reconcile($('#of-bench'), bench, (s) => str(s.code), (s) => ofMiniSig(s, 'bench'), (s) => ofMini(s, 'bench'));
+      const rest = S.sessions.filter((s) => places.get(s) === 'rest');
+      reconcile($('#of-rest'), rest, (s) => str(s.code), (s) => ofMiniSig(s, 'rest'), (s) => ofMini(s, 'rest'));
+      $('#of-desks-none').hidden = S.sessions.length > 0;
+      $('#of-bench-none').hidden = bench.length > 0;
+      $('#of-rest-none').hidden = rest.length > 0;
+      const bell = $('#of-bell'), bellText = bench.length ? '🛎' + bench.length : '';
+      if (bell.textContent !== bellText) bell.replaceChildren(...(bench.length ? ['🛎', h('b', { text: String(bench.length) })] : []));
+    }
+    ofTick();
+  }
+  // The 30 s clock: only the text that depends on the time changes in place ("N min"); a session
+  // that crossed the long-idle mark moves on the next render, which renderOffice() does here too.
+  function ofTick() {
+    for (const el of document.querySelectorAll('#office .of-min[data-of-since]')) {
+      const t = ofMinText(Number(el.dataset.ofSince));
+      if (el.textContent !== t) el.textContent = t;
+    }
+  }
+  setInterval(() => { if (ofLive()) renderOffice(); }, OF_TICK_MS);
+  // Back on screen, unfolded or the tab visible again: draw what changed while it was not shown.
+  function officeShown() { renderOffice(); }
+  if ('IntersectionObserver' in window) {
+    new IntersectionObserver((es) => {
+      const was = OF.seen;
+      OF.seen = es.some((x) => x.isIntersecting);
+      if (OF.seen !== was) officeShown();
+    }).observe(document.getElementById('office'));
+  }
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) officeShown(); else renderOffice(); });
+  // Across the phone width: drop the view that no longer applies at once (even off screen), then redraw.
+  function ofWidth() {
+    if (ofFloor()) for (const id of ['#of-desks', '#of-bench', '#of-rest']) $(id).replaceChildren();
+    else $('#of-floor').replaceChildren();
+    officeShown();
+  }
+  if (ofFloorMq) {
+    if (typeof ofFloorMq.addEventListener === 'function') ofFloorMq.addEventListener('change', ofWidth);
+    else if (typeof ofFloorMq.addListener === 'function') ofFloorMq.addListener(ofWidth);
+  }
+  $('#office').addEventListener('click', (e) => {
+    const f = e.target.closest('[data-of-filter]');
+    if (f) {
+      OF.filter = f.dataset.ofFilter;
+      try { localStorage.setItem(OF_KEY, OF.filter); } catch (err) { /* this page view only */ }
+      renderOffice();
+      return;
+    }
+    const c = e.target.closest('.of-chr[data-code]');
+    if (c) revealSession(c.dataset.code);
+  });
+  $('#of-q').addEventListener('input', (e) => { OF.q = lc(e.target.value.trim()); renderOffice(); });
+
   wirePops();
-  function renderAll() { renderHeader(); renderBanners(); renderNotif(); renderDecisions(); renderConsensus(); renderTasks(); renderBoard(); renderMessages(); renderApprovals(); renderResources(); renderLessons(); renderReminders(); renderTickets(); renderDone(); renderReleases(); renderBg(); if (!RM.tried && rmUsable() && !S.demo && S.mode === 'live' && P.me) { RM.tried = true; rmLoad(); } if ($('#info').open) renderLedger(); openLinked(); }
+  function renderAll() { renderHeader(); renderBanners(); renderNotif(); renderDecisions(); renderConsensus(); renderTasks(); renderBoard(); renderMessages(); renderApprovals(); renderResources(); renderLessons(); renderReminders(); renderTickets(); renderDone(); renderReleases(); renderBg(); renderOffice(); if (!RM.tried && rmUsable() && !S.demo && S.mode === 'live' && P.me) { RM.tried = true; rmLoad(); } if ($('#info').open) renderLedger(); openLinked(); }
 
   /* ----------------------------------------------------------- deep links */
   // Alerts link to <board>/?d=<decision id> (m= message, c= consensus); a #<id> or #dec-<id> hash
@@ -7715,22 +8082,28 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   // Each section folds to its heading from a button beside it; the choice is kept per viewer in
   // this browser (storage blocked: this page view only). Decisions that wait on the owner are
   // never hidden by default: "collapse all" leaves them open, and pending decisions open the
-  // section again on load and whenever another one arrives.
-  const SECTIONS = ['decisions', 'consensus', 'lifecycle', 'board', 'resources', 'bg', 'lessons', 'reminders', 'tickets', 'done-tickets', 'releases', 'messages', 'approvals'];
+  // section again on load and whenever another one arrives. The Office starts folded (SEC_SHUT):
+  // it opens only once this viewer opens it, and that choice is kept as `open`.
+  const SECTIONS = ['office', 'decisions', 'consensus', 'lifecycle', 'board', 'resources', 'bg', 'lessons', 'reminders', 'tickets', 'done-tickets', 'releases', 'messages', 'approvals'];
   const SEC_KEY = 'switchboard.secFolded';
-  const SEC_BADGE = { decisions: 'nav-dec', consensus: 'nav-cons', lifecycle: 'nav-life', board: 'nav-board', resources: 'nav-res', bg: 'nav-bg', lessons: 'nav-ls', reminders: 'nav-rm', 'done-tickets': 'nav-dt', releases: 'nav-rel', messages: 'nav-msg', approvals: 'nav-appr' };
+  const SEC_SHUT = ['office'];
+  const SEC_BADGE = { office: 'nav-office', decisions: 'nav-dec', consensus: 'nav-cons', lifecycle: 'nav-life', board: 'nav-board', resources: 'nav-res', bg: 'nav-bg', lessons: 'nav-ls', reminders: 'nav-rm', 'done-tickets': 'nav-dt', releases: 'nav-rel', messages: 'nav-msg', approvals: 'nav-appr' };
   const secFolded = (() => {
     let v = null;
     try { v = JSON.parse(localStorage.getItem(SEC_KEY) || 'null'); } catch (e) { v = null; }
-    return new Set(v && Array.isArray(v.ids) ? v.ids.filter((k) => SECTIONS.includes(k)) : []);
+    const ids = new Set(v && Array.isArray(v.ids) ? v.ids.filter((k) => SECTIONS.includes(k)) : []);
+    const open = v && Array.isArray(v.open) ? v.open : [];
+    for (const id of SEC_SHUT) if (!open.includes(id)) ids.add(id);
+    return ids;
   })();
   // what needed the owner at the last render: pending decision ids, sessions waiting without one
   // (null: nothing rendered yet, so whatever waits on first load counts as new)
   let seenNeeds = null;
   function setSecFolded(ids, on) {
     for (const id of ids) { if (on) secFolded.add(id); else secFolded.delete(id); }
-    try { localStorage.setItem(SEC_KEY, JSON.stringify({ ids: [...secFolded] })); } catch (e) { /* this page view only */ }
+    try { localStorage.setItem(SEC_KEY, JSON.stringify({ ids: [...secFolded], open: SEC_SHUT.filter((id) => !secFolded.has(id)) })); } catch (e) { /* this page view only */ }
     syncSecFolds();
+    if (ids.includes('office')) officeShown();
   }
   // Opens the section that holds el (if it was folded); true when it did.
   function unfoldFor(el) {
@@ -7830,11 +8203,11 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       }, feedFailed('sessions'));
       db.collection('decisions').orderBy('created_at', 'desc').limit(200).onSnapshot((snap) => {
         S.decisions = docs(snap);
-        S.got.decisions = true; maybeLoaded(snap); renderHeader(); renderDecisions(); renderTasks(); openLinked();
+        S.got.decisions = true; maybeLoaded(snap); renderHeader(); renderDecisions(); renderTasks(); renderOffice(); openLinked();
       }, feedFailed('decisions'));
       db.collection('messages').orderBy('created_at', 'desc').limit(MSG_DB_LIMIT).onSnapshot((snap) => {
         S.messages = docs(snap); S.got.messages = true;
-        syncReplySubs(); renderHeader(); renderMessages(); openLinked();
+        syncReplySubs(); renderHeader(); renderMessages(); renderOffice(); openLinked();
       }, feedFailed('messages'));
       db.doc('meta/operator').onSnapshot((snap) => { S.operator = snap.exists ? snap.data() : null; S.got.operator = true; renderAll(); }, feedFailed('operator status'));
       db.collection('tasks').orderBy('updated_at', 'desc').limit(50).onSnapshot((snap) => {
@@ -10120,6 +10493,35 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       "Committee decides": "委員會決定",
       "I decide": "由我決定",
       "Red lines and production gates still wait for me": "紅線和 production gate 仍然等我",
+      "Office": "辦公室",
+      "waiting on the bench": "在等候長椅上",
+      "Every session at its own desk. A session that needs you walks to the waiting bench; usage limits and long idle go to the break room. Click a character to open its card.": "每個 session 坐在自己的辦公桌。需要你的 session 會走到等候長椅；碰到用量上限或閒置太久的去休息室。點角色打開它的卡片。",
+      "Filter the office": "篩選辦公室",
+      "Session code": "Session 代號",
+      "Code…": "代號…",
+      "Desks": "工作區",
+      "Waiting bench (needs you)": "等候長椅（需要你）",
+      "Break room (usage limit · long idle)": "休息室（用量上限・久閒置）",
+      "Nobody is waiting for you.": "沒有人在等你。",
+      "The break room is empty.": "休息室沒人。",
+      "Needs me": "需要我",
+      "Busy": "忙碌",
+      "Out": "外出",
+      "Plan approval": "等計畫核可",
+      "Waiting for you": "等你回答",
+      "Just finished": "剛做完",
+      "Testing": "測試中",
+      "Editing": "編輯中",
+      "Reading": "查資料",
+      "On the web": "查網路",
+      "Subagent": "派 subagent",
+      "Running a command": "跑指令",
+      "{n} min": "{n} 分",
+      "{n} pending → Decisions": "{n} 件待決 → 決策",
+      "{code}: {state} · {bubble}. Opens its card": "{code}：{state} · {bubble}。打開它的卡片",
+      "{code}: offline, an empty desk. Opens its card": "{code}：離線，空桌。打開它的卡片",
+      "{code} is on the waiting bench. Opens its card": "{code} 在等候長椅上。打開它的卡片",
+      "{code} is in the break room. Opens its card": "{code} 在休息室。打開它的卡片",
     };
   }
 })();

@@ -2777,6 +2777,49 @@ calls an existing approver-only route after a confirm step.
   signals from the same hooks. The two run side by side (independent hooks, separate state; its hub listens on
   `127.0.0.1:39300`). The board never calls it.
 
+## Office
+
+A small top-down office in `artifact/board.html` (`<section class="sec" id="office">`, between the
+Deck and Decisions, with a link in the section nav). It is a read-only view of data the page already
+has: `sessions[]`, `decisions[]` and `messages[]`. It adds no route, no field and no new power.
+
+- **Folded by default.** It opens only when the viewer opens it (its fold button, the nav link or
+  **Expand all**); the choice is kept in `localStorage` `switchboard.secFolded` as
+  `{ids: [...folded], open: ["office"]}`. Older pages ignore `open`. While folded, off screen or in
+  a hidden tab it draws nothing (only the nav badge, the bench count, keeps up) and its animations
+  pause.
+- **Characters.** One original geometric chibi per session (inline SVG: round head, square body,
+  simple accessories). Hue, hair (4) and accessory (4) come from the djb2 hash of the code, the same
+  hash as `panelId()`, with `>>>` so no index is negative. No images, no canvas.
+- **Places.** Every session has a fixed desk in fleet order. Only these move:
+
+  | session | place | bubble |
+  |---|---|---|
+  | `needs-you` | waiting bench (its desk shows an empty chair) | 🚩 `Production gate` if a pending decision has `gate: production`; else by `waitKind`: 🔑 `Permission: <tool name>`, 📜 `Plan approval`, ❓ `Waiting for you` |
+  | `s.limit` set, or `operator.limit` | break room | ⏳ `Usage limit` |
+  | `done` / `rest` for over 15 min (`card.state_since`, else `updated_at`) | break room | 💤 `Idle` |
+  | `offline` | its own desk, empty, name plate struck through | 🚪 `Out` |
+  | `working` | its own desk | by the last `recent` tool: 🧪 `Testing` (a Bash command naming test, pytest, jest, vitest, lint, tsc or build), ✏️ `Editing`, 🔎 `Reading`, 🌐 `On the web`, 🤖 `Subagent`, ⚙️ `Running a command`, else ⌨️ `Working` |
+  | `done` / `rest`, recent | its own desk | ✉️ `New message` (see below), else ☕ `Just finished` |
+
+  Bubbles are an icon and a fixed phrase only: a tool summary is never shown (the Bash summary is
+  read only to tell a test run apart). A desk also shows ✉️ while a board message is `relayed` to it
+  (`to` is its code, or `relayed_to` lists it) and not `replied`, and 🚩 while it has a pending
+  production gate but is not on the bench.
+- **Controls.** Chips All / Needs me / Busy / Idle / Offline and a code search fade the others
+  (nobody moves); the chip is kept in `localStorage` `switchboard.officeFilter`. Clicking a
+  character calls `revealSession(code)`: the session's card (`#` + `panelId(code)`) opens on the
+  board. `📜 N pending → Decisions` links to `#decisions` (N = open decisions).
+- **Updates.** Keyed (`reconcile()`), so an update that changes nothing for a session keeps its
+  node and its animation. A 30 s clock, only while drawn, moves long-idle sessions and updates the
+  bench's "N min" in place.
+- **Phone.** Below 640 px a floor list grouped by area replaces the room; only one of the two is in
+  the page at a time (`#office *` stays under 1500 elements with the demo).
+- **Motion and theme.** `prefers-reduced-motion: reduce` turns every office animation off. Light
+  and dark use `--office-*` tokens only; the active chip and the bench badge keep 4.5:1.
+- **Artifact page.** The mirror has no `card` and no `recent`: the office shows state, place and
+  the 📜 link only (a working session says ⌨️ `Working`; no ✉️).
+
 ## Pomodoro
 
 Every Claude session, teammates included, runs its own pomodoro while it works, and the board keeps
