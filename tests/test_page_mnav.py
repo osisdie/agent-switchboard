@@ -245,8 +245,9 @@ def main():
         print("phone: folding sections:")
         pg = new_page()
         f = {x["id"]: x for x in pg.evaluate(FOLD_JS)}
-        check("every section has a fold button, open by default, 44 px on a phone",
-              all(x["btn"] and x["exp"] == "true" and not x["folded"] and x["bh"] >= 44 for x in f.values()), f)
+        check("every section has a fold button, open by default (the Office folded), 44 px on a phone",
+              all(x["btn"] and x["bh"] >= 44 and (x["exp"] == "false" and x["folded"] if x["id"] == "office" else x["exp"] == "true" and not x["folded"])
+                  for x in f.values()) and "office" in f, f)
         before = f["lifecycle"]["h"]
         pg.click("#lifecycle .sec-fold")
         f = {x["id"]: x for x in pg.evaluate(FOLD_JS)}
