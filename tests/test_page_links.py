@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """tests/test_page_links.py — optional headless check of the board page's alert links
-(?d= / ?m= / ?c=, #<id>, #dec-<id>): openLinked() in artifact/board.html, plus the System tile
-and Resources section (demo data and a board-serve resources.json).
+(?d= / ?m= / ?c= / ?chain=, #<id>, #dec-<id>): openLinked() in artifact/board.html (a ?d= id with
+no live card opens its decision chain; the notice only when there is no chain either), plus the
+System tile and Resources section (demo data and a board-serve resources.json).
 
 Needs python playwright and a Chromium it can launch; without them it prints "skipped" and
 exits 0, so it never blocks anyone. CI does not run it.
@@ -59,6 +60,7 @@ STATE_JS = """() => {
     anim: linked ? getComputedStyle(linked).animationName : null,
     toasts: [...document.querySelectorAll('.toast')].map((t) => t.textContent),
     search: location.search, hash: location.hash,
+    chain: document.getElementById('chain').open ? document.getElementById('chain-id').textContent : null,
   };
 }"""
 
@@ -141,9 +143,25 @@ def main():
             check("#<id>: card highlighted", s["linked"] == "dec-d-2-demo", s)
 
             s = go(PAGE + "?demo=1&d=d-3-demo")
-            check("answered decision: notice", any("already answered" in t for t in s["toasts"]), s)
+            check("answered decision: its chain opens instead of a notice", s["chain"] == "d-3-demo" and not s["toasts"], s)
             check("answered decision: nothing highlighted", s["linked"] is None, s)
             check("answered decision: parameter dropped too", s["search"] == "?demo=1", s)
+            s = go(PAGE + "?demo=1&d=d-99-gone")
+            check("unknown decision, no chain either: the notice", any("already answered" in t for t in s["toasts"]) and s["chain"] is None, s)
+            check("  parameter dropped", s["search"] == "?demo=1", s)
+            s = go(PAGE + "?demo=1&d=d-5-demo")
+            check("a live card: no chain drawer", s["chain"] is None and s["linked"] == "dec-d-5-demo", s)
+            s = go(PAGE + "?demo=1&chain=c-2-demo")
+            check("?chain=: opens the chain of any root", s["chain"] == "c-2-demo" and s["linked"] is None, s)
+            check("?chain=: parameter dropped", s["search"] == "?demo=1", s)
+            s = go(PAGE + "?demo=1&chain=m-1-demo")
+            check("?chain= a message", s["chain"] == "m-1-demo", s)
+            s = go(PAGE + "?demo=1&chain=t-1700000000000-abcdef")
+            check("?chain= a topic the demo does not have: a notice", s["chain"] is None and any("No chain" in t for t in s["toasts"]), s)
+            s = go(PAGE + "?demo=1&chain=d-1-%22%5D")
+            check("?chain= malformed: ignored, left in the address bar", s["chain"] is None and not s["toasts"] and "chain=" in s["search"], s)
+            s = go(PAGE + "?demo=1#chain")
+            check("#chain is not a link form", s["chain"] is None and not s["toasts"], s)
             s = go(PAGE + "?demo=1&c=c-1-demo")
             check("?c=: consensus card focused", s["card"] == "cons-c-1-demo" and s["linked"] == "cons-c-1-demo", s)
             s = go(PAGE + "?demo=1&m=m-1-demo")
@@ -250,7 +268,13 @@ def main():
                   s["linked"] == "dec-d-1794650400-ab12" and s["tag"] == "INPUT", s)
             check("local ?d=: parameter dropped", s["search"] == "", s)
             s = go(base + "/?d=d-1794650400-cd34", 1500)
-            check("local answered: notice", any("already answered" in t for t in s["toasts"]), s)
+            check("local answered: its chain opens (GET /api/chains)", s["chain"] == "d-1794650400-cd34" and not s["toasts"], s)
+            s = go(base + "/?d=d-1794650400-zz99", 1500)
+            check("local unknown: 404, then the notice", s["chain"] is None and any("already answered" in t for t in s["toasts"]), s)
+            # GET /api/chains/<unknown> answered 404 on purpose: that console line is not a page error
+            errors[:] = [e for e in errors if "status of 404" not in e]
+            s = go(base + "/?chain=d-1794650400-ab12", 1500)
+            check("local ?chain= on a pending decision: the chain, not the card", s["chain"] == "d-1794650400-ab12", s)
 
             r = page.evaluate(RES_JS)
             check("local: System tile from resources.json", r["tile"] and r["lvl"] == "ok" and r["mem"] == "50%", r)

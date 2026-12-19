@@ -922,8 +922,15 @@ pomodoro:                 # fleet.yaml；全部選填
   board discuss show "$d"                           # the notes, oldest first
   ```
 
+- **決策鏈（唯讀）**。最近的決定、委員會建議和共識項目上都有「追溯」按鈕，打開側邊抽屜就能看到這個提問怎麼來的、
+  後來怎麼了：問題、正式立場和投票、委員會的決定、回答與轉送，以及後續的任務、工單、PR、發版，還有它接續的
+  前一個提問。正式紀錄和討論紀錄的樣式不同；委員會表格只算正式立場，只參與討論的 session 顯示為「未被詢問」。
+  討論紀錄只有 approver 和 release manager 看得到（fleet.yaml 的 `chain.notes_visible_to`），其他人只看到
+  隱藏了幾則。`?chain=<id>` 可以直接打開；`?d=` 連到已經回答的提問時，會改開它的決策鏈，不再只顯示提示。
+  claude.ai Artifact 上的決策鏈只有看板上有的紀錄，可能不完整。
+
 詳見 [`docs/contract.md`](docs/contract.md) 的「Owner away & consensus」、「Committee advice」、
-「Committee decisions」與「Discussion notes」。
+「Committee decisions」、「Discussion notes」與「Decision chains」。
 
 ### 勿擾與自動婉拒
 
@@ -1763,6 +1770,7 @@ scripts/setup-dev.sh   # points git at .githooks/ (core.hooksPath) and checks th
 | `lib/done_tickets.py` | 已完成的工單：`board ticket done` 與看板「已完成的工單」清單背後的只增紀錄，以及上一段不在期間 |
 | `lib/releases.py` | 版本發布：`board release` 與看板「版本發布」區塊背後的只增紀錄（每個 repo 的最新版本、各環境跑的版本） |
 | `lib/discuss.py` | 討論紀錄：`board discuss` 背後的只增紀錄（看板提問、共識、訊息或自由主題上的討論；只是參考資訊，永遠不是投票） |
+| `lib/chain.py` | 決策鏈：`GET /api/chains` 與看板「追溯」抽屜背後的讀取模型（只輸出白名單欄位、討論紀錄只給決策者、數量上限） |
 | `lib/guard.py`、`lib/messages.py` | 機密防護：對外的去除機密與對內的要機密篩檢；看板訊息與回覆都經過它們（攔下、放行、回覆） |
 | `lib/cards.py` | board-serve 用的卡片補充資訊（`cards.json`）：teammate 與其任務、session 用量、最近的工具呼叫、最後一則訊息與指示（僅核可者）、領先／落後、狀態持續時間 |
 | `lib/pomodoro.py` | 番茄鐘計時與每日統計（`pomodoro.json`），供看板和 `board pomodoro` 使用 |

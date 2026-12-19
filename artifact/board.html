@@ -688,6 +688,70 @@ dialog.info { overflow-x: hidden; }
 .info-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .info-head h2 { font-size: 22px; font-stretch: 88%; }
 .info h3 { font-size: 17px; font-stretch: 90%; margin-bottom: 8px; }
+/* ---------- decision chain drawer: non-modal, #info's look; right side, full screen on a phone ---------- */
+dialog.info.chain { position: fixed; inset: 0 0 0 auto; margin: 0; width: min(720px, 100vw); max-width: 100vw; height: 100vh; height: 100dvh; max-height: none; border-radius: 0; border-width: 0 0 0 1px; z-index: 70; overflow-y: auto; overscroll-behavior: contain; box-shadow: -10px 0 28px rgb(10 14 20 / .2); }
+@media (max-width: 600px) { dialog.info.chain { width: 100vw; border-width: 0; } }
+.chain .info-in { gap: 14px; padding: 16px max(16px, 2vw) 28px; }
+.chain .info-head h2 { font-size: 20px; }
+#chain-title:focus { outline: none; }
+.ch-id { margin: -8px 0 0; font-family: var(--f-mono); font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.ch-head { display: grid; gap: 6px; min-width: 0; padding: 12px 14px; border: 1px solid var(--rule); border-radius: var(--r); background: var(--paper); }
+.ch-head p { margin: 0; font-size: 14px; overflow-wrap: anywhere; }
+.ch-head .ch-q { font-size: 15px; font-weight: 600; }
+.ch-head .ans { font-family: var(--f-mono); font-size: 13px; }
+.ch-tags { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 13px; }
+.ch-tags a, .ch-tags .chip { overflow-wrap: anywhere; }
+.ch-note { margin: 0; font-size: 13px; color: var(--muted); border-left: 3px solid var(--rule); padding: 2px 0 2px 8px; overflow-wrap: anywhere; }
+.ch-tabs { display: flex; flex-wrap: wrap; gap: 2px; border-bottom: 1px solid var(--rule); }
+.ch-tabs button { font: inherit; font-size: 14px; min-height: 40px; padding: 6px 12px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--muted); cursor: pointer; }
+.ch-tabs button[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--cord); font-weight: 600; }
+.ch-tabs button:focus-visible, .ch-filter button:focus-visible, .ch-ev .ch-go:focus-visible, .trace-btn:focus-visible { outline: 2px solid var(--cord); outline-offset: 2px; }
+.ch-filter { display: flex; flex-wrap: wrap; gap: 6px; }
+.ch-filter button { font: inherit; font-size: 13px; min-height: 32px; padding: 3px 10px; border: 1px solid var(--rule); border-radius: 999px; background: var(--panel); color: var(--ink); cursor: pointer; }
+.ch-filter button[aria-pressed="true"] { border-color: var(--cord); background: var(--cord-soft); font-weight: 600; }
+ol.ch-tl { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; min-width: 0; }
+.ch-ev { display: grid; grid-template-columns: 6.5em minmax(0, 1fr); gap: 2px 10px; align-items: baseline; min-width: 0; padding: 8px 10px; border-radius: 6px; font-size: 14px; }
+.ch-ev .when { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ch-ev .what { min-width: 0; overflow-wrap: anywhere; }
+.ch-ev .ico { display: inline-block; width: 1.3em; text-align: center; }
+.ch-ev .sub { grid-column: 2; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.ch-ev .txt { display: block; margin-top: 2px; white-space: pre-wrap; }
+.ch-ev.formal { border-left: 3px solid var(--cord); background: var(--panel); box-shadow: inset 0 0 0 1px var(--rule); }
+.ch-ev.formal .verb { color: var(--cord); font-weight: 700; }
+.ch-ev.informal { margin-left: 18px; border-left: 3px dashed var(--muted); background: var(--paper); color: var(--muted); }
+.ch-ev.informal .verb { font-weight: 500; font-style: italic; }
+.ch-ev.informal .txt { color: var(--ink); }
+.ch-ev.record { border-left: 3px solid var(--rule); }
+.ch-ev.record .verb { font-weight: 600; }
+.ch-ev .ch-go { font: inherit; font-size: 13px; padding: 0; border: 0; background: none; color: var(--cord); text-decoration: underline; cursor: pointer; text-align: left; overflow-wrap: anywhere; }
+.ch-hidden { margin: 0; padding: 8px 10px; border: 1px dashed var(--rule); border-radius: 6px; font-size: 13px; color: var(--muted); }
+.ch-hidden strong { color: var(--ink); }
+.ch-cmt-wrap { min-width: 0; }
+table.ch-cmt { width: 100%; border-collapse: collapse; font-size: 13px; table-layout: auto; }
+.ch-cmt th, .ch-cmt td { padding: 6px 8px; border-bottom: 1px solid var(--rule); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+.ch-cmt thead th { background: var(--paper); font-weight: 600; }
+.ch-cmt td.num, .ch-cmt th.num { text-align: right; font-variant-numeric: tabular-nums; }
+.ch-cmt .st-agree, .ch-cmt .st-recommend { color: var(--ok); font-weight: 600; }
+.ch-cmt .st-object { color: var(--deny); font-weight: 600; }
+.ch-cmt .st-silent, .ch-cmt .st-not_asked { color: var(--muted); }
+.ch-stats { margin: 0; font-size: 13px; }
+.ch-hist { font-size: 13px; }
+.ch-hist ul { margin: 6px 0 0; padding-left: 18px; }
+@media (max-width: 600px) {
+  .ch-ev { grid-template-columns: minmax(0, 1fr); }
+  .ch-ev .sub { grid-column: 1; }
+  .ch-ev.informal { margin-left: 10px; }
+  table.ch-cmt thead { display: none; }
+  table.ch-cmt, .ch-cmt tbody, .ch-cmt tr, .ch-cmt td { display: block; width: 100%; }
+  .ch-cmt tr { margin-bottom: 8px; padding: 6px 10px; border: 1px solid var(--rule); border-radius: 6px; background: var(--panel); }
+  .ch-cmt td { padding: 2px 0; border: 0; text-align: left; }
+  .ch-cmt td.num { text-align: left; }
+  .ch-cmt td[data-label]::before { content: attr(data-label) " · "; color: var(--muted); font-size: 12px; font-weight: 400; }
+}
+/* inline with the text it follows: compact, with a larger invisible hit area so a finger still finds it */
+.trace-btn { position: relative; font: inherit; font-size: 12px; line-height: 1.3; padding: 0 8px; border: 1px solid color-mix(in srgb, var(--cord) 40%, var(--rule)); border-radius: 999px; background: var(--panel); color: var(--cord); cursor: pointer; white-space: nowrap; }
+.trace-btn::after { content: ""; position: absolute; inset: -9px -4px; }
+.trace-btn:hover { background: var(--cord-soft); }
 .tbl-wrap { overflow-x: auto; border: 1px solid var(--rule); border-radius: 6px; }
 table.ledger { border-collapse: collapse; width: 100%; font-size: 13px; min-width: 860px; }
 .ledger th, .ledger td { padding: 7px 9px; border-bottom: 1px solid var(--rule); text-align: left; vertical-align: top; }
@@ -1996,6 +2060,16 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     <p class="info-meta" id="info-meta"></p>
   </div>
 </dialog>
+<dialog class="info chain" id="chain" aria-labelledby="chain-title">
+  <div class="info-in">
+    <div class="info-head">
+      <h2 id="chain-title" tabindex="-1" data-i18n>Decision chain</h2>
+      <button class="icon-btn" id="chain-close" type="button" data-i18n>Close</button>
+    </div>
+    <p class="ch-id" id="chain-id"></p>
+    <div id="chain-body"></div>
+  </div>
+</dialog>
 
 <dialog class="info notif" id="notif" aria-labelledby="notif-title">
   <div class="info-in">
@@ -3029,7 +3103,8 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
         h('span', { class: 'adv-tag' + (decides ? ' decides' : ''), text: tr(decides ? 'decides if every session asked agrees' : 'advice only · not a decision') }),
         red ? h('span', { class: 'adv-red', text: tr(decides ? 'red line' : 'red line — owner only') }) : null,
         frozen ? h('span', { class: 'adv-frozen', text: Object.hasOwn(ADV_FROZEN, str(a.frozen_reason)) ? tr(ADV_FROZEN[str(a.frozen_reason)]) : tr('frozen') }) : null,
-        timeEl(a.updated_at || a.created_at)),
+        timeEl(a.updated_at || a.created_at),
+        traceBtn(str(d.id), 'Trace decision {id}')),
       h('p', { class: 'adv-sum', text: adviceSummary(a) }),
       h('p', { class: 'adv-by' }, h('span', { class: 'code-chip', text: from || '?' }), ' ', tr('recommends:')),
       text,
@@ -3254,7 +3329,8 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
         timeEl(cmtAt(d)),
         h('span', { class: 'who', text: tr('agreed: {who}', { who: cmtWho(d) }) + ' · ' + tr(d.status === 'relayed' ? 'relayed to the session' : 'waiting for the operator to relay it') }),
         cmtWhy(d) ? h('p', { class: 'why', text: tr('why: {text}', { text: cmtWhy(d) }) }) : null,
-        cmtNotes(d).length ? h('p', { class: 'notes', text: tr('their reasons: {text}', { text: cmtNotes(d).join(' · ') }) }) : null);
+        cmtNotes(d).length ? h('p', { class: 'notes', text: tr('their reasons: {text}', { text: cmtNotes(d).join(' · ') }) }) : null,
+        h('span', { class: 'who' }, traceBtn(str(d.id), 'Trace decision {id}')));
     });
   }
   $('#cmt-reviewed').addEventListener('click', () => {
@@ -3305,7 +3381,8 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
             cmtWhy(d) ? h('span', { class: 'cmt-why', text: ' · ' + tr('why: {text}', { text: cmtWhy(d).length > 140 ? cmtWhy(d).slice(0, 139) + '…' : cmtWhy(d) }) }) : null,
             cmtNotes(d).length ? h('span', { class: 'cmt-why', text: ' · ' + tr('their reasons: {text}', { text: cmtNotes(d).join(' · ') }) }) : null)
             : adv ? h('span', { class: 'adv-past', text: ' · ' + tr('advice: {summary}', { summary: adviceSummary(adv) }) }) : null),
-        timeEl(d.answered_at || d.relayed_at || d.created_at));
+        timeEl(d.answered_at || d.relayed_at || d.created_at),
+        d.kind === 'permission' ? null : traceBtn(str(d.id), 'Trace decision {id}'));
     });
   }
 
@@ -5951,7 +6028,8 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
         h('span', { class: 'muted' }, tr('from') + ' ', h('span', { class: 'code-chip', text: str(c.from) || '?' })),
         h('span', { class: 'muted', text: tr('{n}/{of} agreed', { n: agreed, of: parts.length }) }),
         timeEl(c.decided_at || c.created_at),
-        h('span', { class: 'mono muted', text: str(c.id) })),
+        h('span', { class: 'mono muted', text: str(c.id) }),
+        traceBtn(str(c.id), 'Trace consensus {id}')),
       clampText('prop:' + str(c.id), str(c.proposal), 'prop'),
       ref ? (refUrl ? h('a', { class: 'chip', href: refUrl, target: '_blank', rel: 'noopener noreferrer', text: ref }) : h('span', { class: 'chip', text: ref })) : null,
       h('ul', { class: 'votes', 'aria-label': tr('Latest vote of each participant') }, parts.map((p) => {
@@ -7508,20 +7586,25 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   // into view and highlighted briefly. Focus goes to the card's free-text answer field, or else to
   // the card itself, never to an option button: one Space or Enter must not answer the decision.
   // A malformed id is ignored and left in the address bar. In the claude.ai Artifact the query may
-  // not reach the page: then nothing happens.
+  // not reach the page: then nothing happens. A ?d= id with no card here (answered, expired) opens
+  // its decision chain instead (board-serve's chain, or the partial one this page can build); the
+  // notice is shown only when there is no chain either. ?chain=<d-|c-|m-|t- id> opens the chain of
+  // any root directly.
   const LINKS = [
     { param: 'd', re: /^d-[0-9]+-[a-z0-9]+$/, el: 'dec-', feed: 'decisions', gone: 'This decision was already answered or no longer exists.' },
     { param: 'm', re: /^m-[0-9]+-[a-z0-9]+$/, el: 'thread-', feed: 'messages', gone: 'This message is no longer on the board.' },
     { param: 'c', re: /^c-[0-9]+-[a-z0-9]+$/, el: 'cons-', feed: 'consensus', gone: 'This consensus item was decided over a day ago or no longer exists.' },
+    { param: 'chain', re: /^(?:[dcm]-[0-9]+-[a-z0-9]+|t-[0-9]+-[0-9a-f]{6})$/, el: null, feed: 'decisions', gone: 'No chain for this id on this board.' },
   ];
+  const CHAIN_FEED = { d: 'decisions', c: 'consensus', m: 'messages', t: 'decisions' };
   function linkTarget() {
     for (const k of LINKS) {
       const v = params.get(k.param);
-      if (v != null) return k.re.test(v) ? { k, id: v } : null;
+      if (v != null) return k.re.test(v) ? { k: k.el ? k : Object.assign({}, k, { feed: CHAIN_FEED[v[0]] }), id: v } : null;
     }
     let hash = '';
     try { hash = decodeURIComponent(location.hash.slice(1)); } catch (e) { return null; }
-    for (const k of LINKS) {
+    for (const k of LINKS.filter((x) => x.el)) {
       const id = hash.startsWith(k.el) ? hash.slice(k.el.length) : hash;
       if (k.re.test(id)) return { k, id };
     }
@@ -7552,8 +7635,10 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       for (const x of LINKS) u.searchParams.delete(x.param);
       history.replaceState(history.state, '', u.pathname + u.search + u.hash);
     } catch (e) { /* a sandboxed frame may refuse: the link just stays in the address bar */ }
+    if (!k.el) { afterFragmentScroll(() => openChain(id, { gone: k.gone, focus: !userActed })); return; }
     afterFragmentScroll(() => {
       const card = document.getElementById(k.el + id);
+      if (!card && k.param === 'd') { openChain(id, { gone: k.gone, focus: !userActed }); return; }
       if (!card) { toast(tr(k.gone)); return; }
       unfoldFor(card);
       card.classList.add('linked');
@@ -7567,6 +7652,335 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       if (field) field.focus({ preventScroll: true });
       else { card.tabIndex = -1; card.focus({ preventScroll: true }); }
     });
+  }
+
+  /* ----------------------------------------------------- decision chains */
+  // The decision chain drawer (docs/contract.md "Decision chains"): how a board ask, a consensus
+  // item, a message or a discussion topic came about and what followed. Self-hosted: GET
+  // /api/chains/<id>, built and masked for this viewer by board-serve (lib/chain.py). claude.ai
+  // Artifact: a partial chain built here from what the board carries (no notes, no done-ticket or
+  // release history), marked so. Demo: sample chains. Formal records (advice, votes, the committee,
+  // answers) and informal discussion notes look different, and a note never counts as a stance.
+  // Non-modal: the board stays usable behind it.
+  const CHAIN_RE = /^(?:[dcm]-[0-9]+-[a-z0-9]+|t-[0-9]+-[0-9a-f]{6})$/;
+  const CH = { id: null, data: null, state: 'idle', tab: 'timeline', filter: 'all', why: '', seq: 0, from: null };
+  const NOTE_KIND = { propose: 'proposal', comment: 'comment', support: 'support', concern: 'concern', question: 'question', link: 'link' };
+  const CH_ROLE = { asker: 'asking session', recommender: 'recommender', asked: 'was asked' };
+  const CH_STANCE = { recommend: 'recommends', agree: 'agrees', object: 'objects', silent: 'no stance yet', not_asked: 'not asked (discussion only)' };
+  const CH_ASKED = { propose: 'to propose', weigh: 'to weigh in' };
+  const CH_TRUNC = { notes: 'notes', replies: 'replies', stances: 'stances', votes: 'votes' };
+  function traceBtn(id, label) {
+    return h('button', { class: 'trace-btn', type: 'button', 'aria-label': tr(label || 'Trace {id}', { id }), title: tr('Open the decision chain'),
+      onclick: (e) => { e.stopPropagation(); openChain(id, { focus: true }); } }, tr('Trace'));
+  }
+  const chainNodes = (c) => objs(c && c.nodes);
+  async function chainFetch(id) {
+    if (S.demo) { const c = demoChain(id); return c ? { state: 'ok', data: c } : { state: 'gone' }; }
+    if (isLocal() && adapter && typeof adapter.chain === 'function') {
+      try { return { state: 'ok', data: await adapter.chain(id) }; } catch (e) {
+        return e && e.status === 404 ? { state: 'gone' } : { state: 'error', why: str(e && e.message) };
+      }
+    }
+    const c = partialChain(id);
+    return c ? { state: 'ok', data: c } : { state: 'gone' };
+  }
+  function showChainBox() {
+    const d = $('#chain');
+    if (!d.open) { if (typeof d.show === 'function') d.show(); else d.setAttribute('open', ''); }
+  }
+  // Open the drawer on a root id. opts.focus: move focus into it (a click); opts.gone: when this
+  // board has no chain for the id, close again and show that notice instead (the ?d= fallback).
+  function openChain(id, opts) {
+    const o = opts || {};
+    if (!CHAIN_RE.test(str(id))) return Promise.resolve(null);
+    const ae = document.activeElement;
+    if (!$('#chain').contains(ae)) CH.from = ae && ae !== document.body ? ae : null;
+    Object.assign(CH, { id, state: 'loading', data: null, tab: 'timeline', filter: 'all', why: '' });
+    const seq = ++CH.seq;
+    if (!o.gone) { showChainBox(); renderChain(); }
+    return chainFetch(id).then((r) => {
+      if (seq !== CH.seq) return r;
+      if (r.state === 'gone' && o.gone) { CH.state = 'idle'; toast(tr(o.gone)); return r; }
+      Object.assign(CH, { state: r.state, data: r.data || null, why: r.why || '' });
+      showChainBox(); renderChain();
+      if (o.focus) $('#chain-title').focus({ preventScroll: true });
+      return r;
+    });
+  }
+  function closeChain() {
+    const d = $('#chain');
+    CH.seq++;
+    if (typeof d.close === 'function') d.close(); else d.removeAttribute('open');
+    const back = CH.from;
+    CH.from = null;
+    if (back && document.contains(back) && typeof back.focus === 'function') back.focus({ preventScroll: true });
+  }
+  $('#chain-close').addEventListener('click', closeChain);
+  $('#chain').addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); closeChain(); } });
+
+  /* the Artifact board and the demo: a partial chain from what this page holds (§ "Decision chains") */
+  function partialChain(id) {
+    const nodes = [], edges = [];
+    const add = (n) => { nodes.push(n); return n; };
+    let root = null, committee = null;
+    const k = id[0];
+    if (k === 'd') {
+      const d = S.decisions.find((x) => str(x.id) === id);
+      if (!d) return null;
+      const a = adviceFor(id), c = cmtOf(d);
+      const title = str(d.question) || (d.kind === 'permission' ? tr('{tool} permission', { tool: str(d.tool_name) || 'tool' }) : isGateDecision(d) ? tr('{stage} gate', { stage: stageName(d.stage || d.gate) }) : tr('Question'));
+      add({ id: 'q:' + id, type: 'question', at: ts(d.created_at), by: str(d.from), question: title, kind: str(d.kind), source: str(d.source), stage: str(d.stage), gate: str(d.gate) });
+      edges.push({ from: 's:' + str(d.from), to: 'q:' + id, type: 'asks' });
+      const st = objs(a && a.stances), last = new Map();
+      st.forEach((x, i) => last.set(str(x.by), i));
+      st.forEach((x, i) => {
+        add({ id: 'st:' + id + ':' + i, type: 'stance', stance: str(x.stance), by: str(x.by), at: ts(x.at), reason: str(x.note) || null, formal: true,
+          latest: last.get(str(x.by)) === i, binding: null, option: str(x.stance) === 'recommend' ? str(a.option) || null : null });
+      });
+      if (c) add({ id: 'cm:' + id, type: 'committee', at: ts(c.decided_at) || ts(d.answered_at), formal: true, answer: str(d.answer), participants: objs([]).concat((c.participants || []).map(str)), rationale: str(c.rationale) || null, red_line: c.red_line === true, production: c.production === true });
+      else if (d.answer != null && d.answer !== '') add({ id: 'a:' + id, type: 'answer', at: ts(d.answered_at), by: str(d.answered_by), answer: str(d.answer), via: d.status === 'answered_in_pane' || d.resolved_via === 'pane' ? 'pane' : 'board', formal: true });
+      if (ts(d.relayed_at)) add({ id: 'r:' + id, type: 'relay', at: ts(d.relayed_at), to: str(d.from) });
+      for (const t of S.tasks.filter((t) => str(t.id) === str(d.task_id) || objs(t.gates).some((g) => str(g.decision_id) === id))) {
+        add({ id: 'task:' + str(t.id), type: 'task', title: str(t.title), status: str(t.status) || null, at: 0 });
+        objs(t.gates).forEach((g, i) => { if (str(g.decision_id) === id) add({ id: 'gate:' + str(t.id) + ':' + i, type: 'gate', stage: str(g.stage), gate: str(g.gate), status: str(g.status) || null, task_title: str(t.title), at: 0 }); });
+        if (t.ticket && typeof t.ticket === 'object' && str(t.ticket.key)) add({ id: 'tk:' + str(t.ticket.key), type: 'ticket', key: str(t.ticket.key), provider: str(t.ticket.provider), retained: false, at: 0 });
+        if (t.pr && typeof t.pr === 'object' && safeUrl(t.pr.url)) add({ id: 'pr:' + str(t.pr.url), type: 'pr', url: str(t.pr.url), state: str(t.pr.state) || null, at: 0 });
+      }
+      for (const x of S.consensus.filter((x) => str(x.ref) === id)) add({ id: 'link:' + str(x.id), type: 'link', target: str(x.id), kind: 'consensus', title: str(x.proposal), status: str(x.status), at: ts(x.created_at), dir: 'down', depth: 1 });
+      const asker = str(d.from), rows = new Map();
+      const row = (code) => { if (!rows.has(code)) rows.set(code, { session: code, role: null, stance: 'silent', reason: null, at: null, binding: null, history: [] }); return rows.get(code); };
+      if (a || c) {
+        if (asker) row(asker).role = 'asker';
+        for (const p of (a ? a.participants || [] : c.participants || []).map(str).filter(Boolean)) { const r = row(p); r.role = r.role || 'asked'; }
+        if (a && str(a.from)) { const r = row(str(a.from)); if (r.role !== 'asker') r.role = 'recommender'; }
+        st.forEach((x, i) => {
+          const r = row(str(x.by)); r.role = r.role || 'asked';
+          if (last.get(str(x.by)) === i) Object.assign(r, { stance: str(x.stance), reason: str(x.note) || null, at: ts(x.at) });
+          else r.history.push({ stance: str(x.stance), at: ts(x.at), reason: str(x.note) || null });
+        });
+        // a recommendation is its own count, not an agree (docs/contract.md "Decision chains")
+        const stats = { recommend: 0, agree: 0, object: 0, silent: 0 };
+        for (const r of rows.values()) if (Object.hasOwn(stats, r.stance)) stats[r.stance]++;
+        const task = S.tasks.find((t) => str(t.id) === str(d.task_id));
+        committee = { rows: [...rows.values()], stats, formal: true, task: task ? str(task.title) : null, no_discussion: false, note_column: false };
+      }
+      root = { id, kind: str(d.kind) || 'question', title, from: str(d.from), status: str(d.status), answer: d.answer == null ? null : str(d.answer),
+        answered_via: c ? 'committee' : d.status === 'answered_in_pane' ? 'pane' : d.answered_by ? 'board' : null, committee: !!c,
+        red_line: !!(cmtRed(d) || (a && a.red_line === true) || isProdGate(d)), production: isProdGate(d), relayed_at: ts(d.relayed_at) || null, created_at: ts(d.created_at) };
+    } else if (k === 'c') {
+      const x = S.consensus.find((y) => str(y.id) === id);
+      if (!x) return null;
+      add({ id: 'con:' + id, type: 'consensus', at: ts(x.created_at), by: str(x.from), proposal: str(x.proposal), status: str(x.status) });
+      const votes = objs(x.votes), last = new Map();
+      votes.forEach((v, i) => last.set(str(v.by), i));
+      votes.forEach((v, i) => add({ id: 'v:' + id + ':' + i, type: 'vote', vote: str(v.vote), by: str(v.by), at: ts(v.at), reason: str(v.note) || null, formal: true, latest: last.get(str(v.by)) === i }));
+      const ref = str(x.ref);
+      if (/^d-[0-9]+-[a-z0-9]+$/.test(ref)) {
+        const d = S.decisions.find((y) => str(y.id) === ref);
+        if (d) add({ id: 'link:' + ref, type: 'link', target: ref, kind: 'decision', title: str(d.question), status: str(d.status), at: ts(d.created_at), dir: 'up', depth: 1 });
+      }
+      const rows = new Map();
+      const row = (code) => { if (!rows.has(code)) rows.set(code, { session: code, role: 'asked', stance: 'silent', reason: null, at: null, binding: null, history: [] }); return rows.get(code); };
+      if (str(x.from)) row(str(x.from)).role = 'asker';
+      for (const p of (x.participants || []).map(str).filter(Boolean)) row(p);
+      votes.forEach((v, i) => {
+        const r = row(str(v.by));
+        if (last.get(str(v.by)) === i) Object.assign(r, { stance: str(v.vote), reason: str(v.note) || null, at: ts(v.at) });
+        else r.history.push({ stance: str(v.vote), at: ts(v.at), reason: str(v.note) || null });
+      });
+      const stats = { recommend: 0, agree: 0, object: 0, silent: 0 };
+      for (const r of rows.values()) if (Object.hasOwn(stats, r.stance)) stats[r.stance]++;
+      committee = { rows: [...rows.values()], stats, formal: true, task: null, no_discussion: false, note_column: false };
+      root = { id, kind: 'consensus', title: str(x.proposal), from: str(x.from), status: str(x.status), answer: null, committee: false, red_line: false, production: false, created_at: ts(x.created_at) };
+    } else if (k === 'm') {
+      const m = S.messages.find((y) => str(y.id) === id);
+      if (!m) return null;
+      add({ id: 'msg:' + id, type: 'message', at: ts(m.created_at), by: str(m.by), body: str(m.body), to: str(m.to) });
+      objs(threadReplies(id)).forEach((r, i) => add({ id: 'rp:' + id + ':' + i, type: 'reply', at: ts(r.created_at), by: str(r.from), body: str(r.body) }));
+      root = { id, kind: 'message', title: str(m.body).split('\n')[0], from: str(m.by), status: str(m.status), answer: null, committee: false, red_line: false, production: false, created_at: ts(m.created_at) };
+    } else return null;
+    nodes.sort((a, b) => (a.at ? 0 : 1) - (b.at ? 0 : 1) || a.at - b.at);
+    return { root, nodes, edges, committee, notes_hidden: 0, notes_visible: false, truncated: { notes: 0, replies: 0, stances: 0, votes: 0 }, partial: true };
+  }
+
+  /* rendering */
+  const chainWho = (code) => h('span', { class: 'code-chip', text: str(code) || '?' });
+  // a known status in the viewer's language; anything else as it is
+  const CH_STATUS = { answered_in_pane: 'answered in session', timeout: 'expired' };
+  const chainStatus = (r) => (r.kind === 'consensus' ? trMap(CONS_LABEL, str(r.status))
+    : Object.hasOwn(CH_STATUS, str(r.status)) ? tr(CH_STATUS[str(r.status)]) : trKnown(str(r.status), ['pending', 'answered', 'relayed', 'stale', 'unauthorized', 'replied']));
+  function chainEvent(n, c) {
+    const t = str(n.type);
+    const ev = (cls, ico, verb, opts) => Object.assign({ cls, ico, verb, who: n.by, text: '', sub: '' }, opts || {});
+    if (t === 'question') return ev('record', '●', tr('asked'), { text: str(n.question), sub: n.kind === 'owner_call' ? tr("an owner's call") : n.kind === 'permission' ? tr('a permission prompt') : n.gate || n.stage ? tr('a gate') : tr('board ask') });
+    if (t === 'answer') {
+      if (n.via === 'committee' && chainNodes(c).some((x) => x.type === 'committee')) return null;
+      return ev('formal', '✔', tr(n.via === 'pane' ? 'answered in the session' : 'answered'), { text: '→ ' + str(n.answer), sub: str(n.resolve_note) });
+    }
+    if (t === 'committee') return ev('formal', '⚖', tr('Committee decided'), { who: 'committee', text: '→ ' + str(n.answer), sub: [Array.isArray(n.participants) && n.participants.length ? tr('agreed: {who}', { who: n.participants.map(str).join(', ') }) : '', str(n.rationale) ? tr('why: {text}', { text: str(n.rationale) }) : ''].filter(Boolean).join(' · ') });
+    if (t === 'relay') return ev('record', '→', tr('relayed to {to}', { to: str(n.to) }), { who: 'BOARD' });
+    if (t === 'stance') {
+      const verb = n.stance === 'recommend' ? (str(n.option) ? tr('formally recommends "{option}"', { option: str(n.option) }) : tr('formally recommends'))
+        : n.stance === 'object' ? tr('formally objects') : tr('formally agrees');
+      const sub = [n.binding === true ? tr('counts toward the decision') : n.binding === false ? tr('does not count toward the decision') : '', n.latest === false ? tr('changed later') : ''].filter(Boolean).join(' · ');
+      return ev('formal', n.stance === 'recommend' ? '★' : n.stance === 'object' ? '✖' : '✔', verb, { text: str(n.reason) ? tr('reason: {text}', { text: str(n.reason) }) : '', sub });
+    }
+    if (t === 'vote') return ev('formal', n.vote === 'object' ? '✖' : '✔', tr(n.vote === 'object' ? 'formally votes object' : 'formally votes agree'), { text: str(n.reason) ? tr('reason: {text}', { text: str(n.reason) }) : '', sub: n.latest === false ? tr('changed later') : '' });
+    if (t === 'consensus') return ev('record', '◆', tr('proposed by consensus'), { text: str(n.proposal), sub: trMap(CONS_LABEL, str(n.status)) });
+    if (t === 'note') return ev('informal', '✎', tr('Discussion · {kind}', { kind: trMap(NOTE_KIND, str(n.note_kind)) }), { text: str(n.text), sub: [tr('discussion, not a vote'), objs([]).concat((n.refs || []).map(str)).join(' · ')].filter(Boolean).join(' · ') });
+    if (t === 'message') return ev('record', '✉', tr('message'), { text: str(n.body).slice(0, 400), sub: n.ticket && typeof n.ticket === 'object' ? str(n.ticket.key) : '' });
+    if (t === 'reply') return ev('record', '↩', tr('replied'), { text: str(n.body).slice(0, 400) });
+    if (t === 'topic') return ev('record', '#', tr('opened a topic'), { text: str(n.title) });
+    if (t === 'task') return ev('record', '↳', tr('task'), { who: n.by || null, text: str(n.title), sub: str(n.status) });
+    if (t === 'gate') return ev('record', '↳', tr('{stage} gate', { stage: stageName(n.stage || n.gate) }), { who: null, text: str(n.task_title), sub: n.status ? trMap(GATE_LABEL, str(n.status)) : '' });
+    if (t === 'ticket') return ev('record', '↳', str(n.key), { who: null, text: str(n.title), url: safeUrl(n.url), sub: n.retained ? tr('done') : tr('no record (or past its retention)') });
+    if (t === 'pr') return ev('record', '↳', tr('PR'), { who: null, text: str(n.state) ? tr('({state})', { state: str(n.state) }) : '', url: safeUrl(n.url) });
+    if (t === 'release') return ev('record', '↳', tr('release tag {tag}', { tag: str(n.tag) }), { who: null, text: [str(n.repo), str(n.env)].filter(Boolean).join(' · '), url: safeUrl(n.url) });
+    if (t === 'link') return ev('record', n.dir === 'up' ? '↑' : '↓', tr(n.dir === 'up' ? 'follows from' : 'led to'), { who: null, go: str(n.target), text: str(n.title) });
+    return null;
+  }
+  function chainTimeline(c) {
+    const box = h('div', { class: 'ch-tab', id: 'chain-tl', role: 'tabpanel', 'aria-labelledby': 'chain-tab-timeline' });
+    const notes = chainNodes(c).filter((n) => n.type === 'note');
+    if (notes.length) {
+      const f = h('div', { class: 'ch-filter', role: 'group', 'aria-label': tr('Show') });
+      for (const [k, label] of [['all', 'All'], ['formal', 'Formal records only'], ['notes', 'Discussion only']]) {
+        f.append(h('button', { type: 'button', 'aria-pressed': String(CH.filter === k), onclick: () => { CH.filter = k; renderChain(); } }, tr(label)));
+      }
+      box.append(f);
+    }
+    const keep = (n) => (CH.filter === 'formal' ? n.formal === true : CH.filter === 'notes' ? n.type === 'note' : true);
+    const ol = h('ol', { class: 'ch-tl' });
+    for (const n of chainNodes(c).filter(keep)) {
+      const e = chainEvent(n, c);
+      if (!e) continue;
+      const what = h('span', { class: 'what' },
+        h('span', { class: 'ico', 'aria-hidden': 'true', text: e.ico }), ' ',
+        e.who ? [chainWho(e.who), ' '] : null,
+        e.url ? h('a', { class: 'verb', href: e.url, target: e.url.startsWith('#') ? null : '_blank', rel: 'noopener noreferrer', text: e.verb })
+          : h('span', { class: 'verb', text: e.verb }),
+        e.go ? [' ', h('button', { type: 'button', class: 'ch-go', onclick: () => openChain(e.go, { focus: true }) }, e.go)] : null,
+        e.text ? h('span', { class: 'txt', text: e.text }) : null);
+      ol.append(h('li', { class: 'ch-ev ' + e.cls, dataset: { type: str(n.type) } },
+        h('span', { class: 'when' }, n.at ? timeEl(n.at) : '—'), what,
+        e.sub ? h('span', { class: 'sub', text: e.sub }) : null));
+    }
+    if (!ol.children.length) ol.append(h('li', { class: 'ch-ev record' }, h('span', { class: 'when', text: '—' }), h('span', { class: 'what', text: tr('Nothing to show with this filter.') })));
+    box.append(ol);
+    return box;
+  }
+  function chainCommittee(c) {
+    const box = h('div', { class: 'ch-tab', id: 'chain-cmt', role: 'tabpanel', 'aria-labelledby': 'chain-tab-committee' });
+    const t = c.committee;
+    const rows = objs(t && t.rows);
+    if (!rows.length) { box.append(h('p', { class: 'ch-note', text: tr('No committee record for this chain.') })); return box; }
+    const noteCol = t.note_column === true;
+    const heads = [['Session'], ['Role'], ['Stance'], ['Reason'], ['Time'], ['When asked'], ['Counts (binding)']].concat(noteCol ? [['Notes', 'num']] : []);
+    const cell = (label, kids, cls) => h('td', { 'data-label': tr(label), class: cls || null }, kids);
+    const tb = h('tbody');
+    for (const r of rows) {
+      const st = str(r.stance);
+      const asked = r.asked_first_at ? [timeEl(r.asked_first_at), r.asked_last_at && r.asked_last_at !== r.asked_first_at ? [' → ', timeEl(r.asked_last_at)] : null,
+        Object.hasOwn(CH_ASKED, str(r.asked_kind)) ? ' (' + tr(CH_ASKED[str(r.asked_kind)]) + ')' : null] : '—';
+      tb.append(h('tr', { dataset: { session: str(r.session) } },
+        cell('Session', chainWho(r.session)),
+        cell('Role', r.role ? trMap(CH_ROLE, str(r.role)) : '—'),
+        cell('Stance', h('span', { class: 'st-' + st.replace(/[^a-z_]/g, ''), text: trMap(CH_STANCE, st) })),
+        cell('Reason', str(r.reason) || '—'),
+        cell('Time', r.at ? timeEl(r.at) : '—'),
+        cell('When asked', asked),
+        cell('Counts (binding)', r.binding === true ? '✓' : r.binding === false ? '✗' : '—'),
+        noteCol ? cell('Notes', String(Number(r.notes) || 0), 'num') : null));
+    }
+    box.append(h('div', { class: 'ch-cmt-wrap' }, h('table', { class: 'ch-cmt' },
+      h('thead', null, h('tr', null, heads.map(([x, cls]) => h('th', { scope: 'col', class: cls || null, text: tr(x) })))), tb)));
+    const s = t.stats || {};
+    box.append(h('p', { class: 'ch-stats', text: tr('Formal stances only: agree {a} · object {o} · no stance {s}', { a: Number(s.agree) || 0, o: Number(s.object) || 0, s: Number(s.silent) || 0 }) }));
+    box.append(h('p', { class: 'ch-note', text: tr('A session that only took part in the discussion is "not asked"; its notes never count as a stance.') }));
+    const hist = rows.filter((r) => objs(r.history).length);
+    if (hist.length) {
+      box.append(h('details', { class: 'ch-hist' }, h('summary', { text: tr('Earlier stances') }),
+        h('ul', null, hist.map((r) => h('li', null, chainWho(r.session), ' ',
+          objs(r.history).concat([{ stance: r.stance, at: r.at }]).map((x, i) => [i ? ' → ' : '', x.at ? timeEl(x.at) : '', ' ', trMap(CH_STANCE, str(x.stance))]))))));
+    }
+    if (t.task) box.append(h('p', { class: 'ch-note', text: tr('Task: {title}', { title: str(t.task) }) }));
+    if (t.no_discussion && (noteCol || !c.notes_hidden)) box.append(h('p', { class: 'ch-note', text: tr('No discussion recorded: the sessions left no notes on this ask.') }));
+    return box;
+  }
+  function renderChain() {
+    const box = $('#chain-body');
+    box.textContent = '';
+    $('#chain-id').textContent = CH.id || '';
+    if (CH.state === 'loading') { box.append(h('p', { class: 'ch-note', text: tr('Loading the chain…') })); return; }
+    if (CH.state === 'error') { box.append(h('p', { class: 'ch-note', text: tr('Could not load the chain: {why}', { why: CH.why || tr('unknown error') }) })); return; }
+    const c = CH.data;
+    if (CH.state !== 'ok' || !c || !c.root) { box.append(h('p', { class: 'ch-note', text: tr('No chain for this id on this board.') })); return; }
+    const r = c.root, nodes = chainNodes(c);
+    const cm = nodes.find((n) => n.type === 'committee');
+    const kindText = r.kind === 'consensus' ? tr('proposed by consensus') : r.kind === 'message' ? tr('message') : r.kind === 'topic' ? tr('opened a topic') : tr('asked');
+    const outcome = [];
+    if (r.answer != null && r.answer !== '') {
+      outcome.push(h('span', null, tr('Outcome:') + ' ', h('span', { class: 'ans', text: str(r.answer) })));
+      if (r.answered_via === 'committee' || cm) outcome.push(' · ', tr('decided by the committee ({who})', { who: objs([]).concat(((cm && cm.participants) || []).map(str)).join(', ') || '—' }));
+      else if (r.answered_via === 'pane') outcome.push(' · ', tr('answered in the session'));
+    } else if (r.status) outcome.push(h('span', null, tr('Status:') + ' ', chainStatus(r)));
+    if (r.relayed_at) outcome.push(' · ', tr('relayed'), ' ', timeEl(r.relayed_at));
+    const follow = nodes.filter((n) => ['ticket', 'pr', 'release'].includes(n.type));
+    box.append(h('section', { class: 'ch-head', 'aria-label': tr('Summary') },
+      h('p', { class: 'ch-q' }, chainWho(r.from), ' ', kindText + ': ', str(r.title)),
+      outcome.length ? h('p', null, outcome) : null,
+      (r.red_line || r.production || follow.length) ? h('div', { class: 'ch-tags' },
+        r.red_line ? h('span', { class: 'cmt-red', text: tr(r.production ? 'red line · production gate' : 'red line') }) : null,
+        follow.length ? [h('span', { class: 'muted', text: tr('Follow-ups:') })].concat(follow.map((n) => {
+          const u = safeUrl(n.url), label = n.type === 'ticket' ? str(n.key) : n.type === 'release' ? tr('release tag {tag}', { tag: str(n.tag) }) : tr('PR') + (n.state ? ' (' + str(n.state) + ')' : '');
+          return u ? h('a', { class: 'chip', href: u, target: u.startsWith('#') ? null : '_blank', rel: 'noopener noreferrer', text: label }) : h('span', { class: 'chip', text: label });
+        })) : null) : null));
+    if (c.partial) box.append(h('p', { class: 'ch-note', text: tr('Only the records this board carries: the chain may be incomplete (no discussion notes, no done-ticket or release history).') }));
+    if (c.demo_view === 'asker') box.append(h('p', { class: 'ch-note', text: tr('Demo: this is how an asker or a viewer sees this chain.') }));
+    const tr_ = c.truncated || {};
+    const cut = Object.keys(CH_TRUNC).filter((k) => Number(tr_[k]) > 0).map((k) => tr(CH_TRUNC[k]) + ' ' + Number(tr_[k]));
+    if (cut.length) box.append(h('p', { class: 'ch-note', text: tr('Older records left out: {what}', { what: cut.join(' · ') }) }));
+    const tabs = [['timeline', 'Timeline'], ['committee', 'Committee']];
+    const tl = h('div', { class: 'ch-tabs', role: 'tablist', 'aria-label': tr('Decision chain') });
+    for (const [k, label] of tabs) {
+      tl.append(h('button', { type: 'button', role: 'tab', id: 'chain-tab-' + k, 'aria-selected': String(CH.tab === k), 'aria-controls': k === 'timeline' ? 'chain-tl' : 'chain-cmt',
+        tabindex: CH.tab === k ? '0' : '-1', onclick: () => { CH.tab = k; renderChain(); $('#chain-tab-' + k).focus(); },
+        onkeydown: (e) => { if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { e.preventDefault(); CH.tab = CH.tab === 'timeline' ? 'committee' : 'timeline'; renderChain(); $('#chain-tab-' + CH.tab).focus(); } } }, tr(label)));
+    }
+    box.append(tl);
+    box.append(CH.tab === 'committee' ? chainCommittee(c) : chainTimeline(c));
+    if (Number(c.notes_hidden) > 0) {
+      box.append(h('p', { class: 'ch-hidden' }, h('strong', { text: tr('Discussion hidden ({n})', { n: Number(c.notes_hidden) }) }), ' ',
+        tr('Only approvers and release managers read the sessions\' discussion notes. Notes are never votes.')));
+    }
+  }
+
+  /* demo chains: the partial chain of a demo decision, plus sample notes and follow-ups */
+  function demoChain(id) {
+    const c = partialChain(id);
+    if (!c) return null;
+    c.partial = false;
+    const extra = S.demoChains && S.demoChains[id];
+    if (!extra) return c;
+    if (extra.notes_hidden) { c.notes_hidden = extra.notes_hidden; c.demo_view = 'asker'; }
+    if (extra.nodes) { c.nodes = c.nodes.concat(extra.nodes); c.nodes.sort((a, b) => (a.at ? 0 : 1) - (b.at ? 0 : 1) || a.at - b.at); }
+    if (extra.notes) {
+      c.notes_visible = true;
+      const t = c.committee;
+      if (t) {
+        t.note_column = true;
+        const per = new Map();
+        for (const n of extra.nodes.filter((x) => x.type === 'note')) per.set(n.by, (per.get(n.by) || 0) + 1);
+        for (const [who, n] of per) {
+          let r = t.rows.find((x) => x.session === who);
+          if (!r) { r = { session: who, role: null, stance: 'not_asked', reason: null, at: null, binding: null, history: [] }; t.rows.push(r); }
+          r.notes = n;
+        }
+        for (const r of t.rows) r.notes = r.notes || 0;
+      }
+    }
+    if (extra.asked && c.committee) for (const r of c.committee.rows) Object.assign(r, extra.asked[r.session] || {});
+    return c;
   }
 
   /* ------------------------------------------------------- writes + relay */
@@ -8504,6 +8918,8 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       },
       // Older threads for the Messages History view (same viewer filter as the state).
       messageHistory(qs) { return call('/api/messages?' + qs, { headers: { 'X-Board': '1' } }); },
+      // One decision chain (lib/chain.py), built and masked for this viewer; any board reader.
+      chain(id) { return call('/api/chains/' + encodeURIComponent(id), { headers: { 'X-Board': '1' } }); },
       // The done-tickets list (lib/done_tickets.py), newest first; any board reader.
       doneTickets(qs) { return call('/api/done-tickets?' + qs, { headers: { 'X-Board': '1' } }); },
       // The Releases panel (lib/releases.py): current rows, or ?history=1; any board reader, read-only.
@@ -8766,6 +9182,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     renderAll(); renderProfile(); renderLang();
     if ($('#notif').open) renderNotif();
     if ($('#info').open) renderLedger();
+    if ($('#chain').open) renderChain();
   }
   window.addEventListener('storage', (e) => { if (e.key === LANG_KEY && e.newValue && e.newValue !== LANG) setLang(e.newValue); });
 
@@ -8904,6 +9321,20 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
         cause: 'The PR base still pointed at the merged branch.', resolution: 'git rebase --onto, then retarget the PR base.' },
     ];
     S.sched = { mode: 'normal', applied: ['l-2-0000demo'], hints: [] };
+    // Decision chains (the Trace button, ?d= / ?chain=): extra records the demo state does not carry.
+    // d-3-demo: what an approver sees, with discussion notes, formal stances and OPS, who only took
+    // part in the discussion; d-6-demo: what an asker or a viewer sees (notes hidden, counted).
+    S.demoChains = {
+      'd-3-demo': { notes: true, asked: { QA: { asked_first_at: now - 33 * min, asked_last_at: now - 33 * min, asked_kind: 'weigh' } },
+        nodes: [
+          { id: 'n-1-demo', type: 'note', formal: false, at: now - 34 * min + 20000, by: 'API', note_kind: 'propose', text: 'Quarantine it now and fix the race in the upload handler next sprint.', refs: [] },
+          { id: 'n-2-demo', type: 'note', formal: false, at: now - 34 * min + 50000, by: 'OPS', note_kind: 'concern', text: 'The upload handler also times out under load on staging; worth its own ticket.', refs: ['DEMO-4'] },
+          { id: 'n-3-demo', type: 'note', formal: false, at: now - 33 * min + 30000, by: 'QA', note_kind: 'support', text: 'Fine by me if the ticket is opened today.', refs: [] },
+          { id: 'tk:DEMO-4', type: 'ticket', key: 'DEMO-4', provider: 'demo', title: 'Race in the upload handler', url: '#demo-ticket-DEMO-4', retained: true, at: 0 },
+          { id: 'pr:#demo-pr-7', type: 'pr', url: '#demo-pr-7', state: 'merged', at: 0 },
+        ] },
+      'd-6-demo': { notes_hidden: 3 },
+    };
     S.pomodoro = (() => {
       const ymd = (t) => { const d = new Date(t); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
       const d0 = new Date(now); d0.setHours(0, 0, 0, 0);
@@ -10522,6 +10953,92 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       "{code}: offline, an empty desk. Opens its card": "{code}：離線，空桌。打開它的卡片",
       "{code} is on the waiting bench. Opens its card": "{code} 在等候長椅上。打開它的卡片",
       "{code} is in the break room. Opens its card": "{code} 在休息室。打開它的卡片",
+      "({state})": "（{state}）",
+      "A session that only took part in the discussion is \"not asked\"; its notes never count as a stance.": "只參與討論的 session 顯示為「未被詢問」；討論 note 永遠不算立場。",
+      "Committee": "委員會",
+      "Committee decided": "委員會決定",
+      "Could not load the chain: {why}": "無法載入決策鏈：{why}",
+      "Counts (binding)": "計入（binding）",
+      "Decision chain": "決策鏈",
+      "Demo: this is how an asker or a viewer sees this chain.": "示範：asker 或 viewer 看到的決策鏈就是這樣。",
+      "Discussion hidden ({n})": "討論已隱藏（{n}）",
+      "Discussion only": "只看討論",
+      "Discussion · {kind}": "討論·{kind}",
+      "Earlier stances": "歷次立場",
+      "Follow-ups:": "後續：",
+      "Formal records only": "只看正式紀錄",
+      "Formal stances only: agree {a} · object {o} · no stance {s}": "只算正式立場：同意 {a} · 反對 {o} · 未表態 {s}",
+      "Loading the chain…": "正在載入決策鏈…",
+      "No chain for this id on this board.": "這個看板上沒有這個 id 的決策鏈。",
+      "No committee record for this chain.": "這條鏈沒有委員會紀錄。",
+      "No discussion recorded: the sessions left no notes on this ask.": "沒有討論紀錄：sessions 沒有在這個問題上留下 note。",
+      "Notes": "note 數",
+      "Nothing to show with this filter.": "這個篩選條件下沒有紀錄。",
+      "Older records left out: {what}": "較舊的紀錄已省略：{what}",
+      "Only approvers and release managers read the sessions' discussion notes. Notes are never votes.": "只有 approver 和 release manager 看得到 sessions 的討論 note。note 永遠不算票。",
+      "Only the records this board carries: the chain may be incomplete (no discussion notes, no done-ticket or release history).": "僅含看板上的紀錄，可能不完整（沒有討論 note，也沒有完成工單或發版的歷史）。",
+      "Open the decision chain": "打開決策鏈",
+      "Outcome:": "結論：",
+      "PR": "PR",
+      "Reason": "理由",
+      "Role": "角色",
+      "Stance": "立場",
+      "Status:": "狀態：",
+      "Task: {title}": "任務：{title}",
+      "Timeline": "時間軸",
+      "Trace": "追溯",
+      "Trace consensus {id}": "追溯共識 {id}",
+      "Trace decision {id}": "追溯決策 {id}",
+      "Trace {id}": "追溯 {id}",
+      "When asked": "被詢問時間",
+      "a gate": "關卡",
+      "a permission prompt": "權限提示",
+      "agrees": "同意",
+      "an owner's call": "主人裁決",
+      "answered": "已回答",
+      "answered in the session": "已在 session 中回答",
+      "asked": "提問",
+      "asking session": "提問者",
+      "board ask": "board ask",
+      "changed later": "之後改變",
+      "comment": "意見",
+      "concern": "疑慮",
+      "counts toward the decision": "計入決定",
+      "decided by the committee ({who})": "由委員會決定（{who}）",
+      "discussion, not a vote": "討論，不計票",
+      "does not count toward the decision": "不計入決定",
+      "formally agrees": "正式同意",
+      "formally objects": "正式反對",
+      "formally recommends": "正式推薦",
+      "formally recommends \"{option}\"": "正式推薦「{option}」",
+      "formally votes agree": "正式投票同意",
+      "formally votes object": "正式投票反對",
+      "link": "連結",
+      "message": "訊息",
+      "no record (or past its retention)": "沒有紀錄（或已過保留期）",
+      "no stance yet": "未表態",
+      "not asked (discussion only)": "未被詢問（只參與討論）",
+      "notes": "note",
+      "objects": "反對",
+      "opened a topic": "開了主題",
+      "proposal": "提案",
+      "proposed by consensus": "提出共識",
+      "reason: {text}": "理由：{text}",
+      "recommender": "推薦者",
+      "recommends": "推薦",
+      "relayed": "已轉送",
+      "relayed to {to}": "轉送給 {to}",
+      "release tag {tag}": "發版 {tag}",
+      "replied": "回覆",
+      "replies": "回覆",
+      "stances": "立場",
+      "support": "支持",
+      "task": "任務",
+      "to propose": "請提案",
+      "to weigh in": "請表態",
+      "unknown error": "未知錯誤",
+      "votes": "投票",
+      "was asked": "被詢問",
     };
   }
 })();

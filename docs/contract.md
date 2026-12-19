@@ -883,6 +883,8 @@ for non-owners too, and so is every `/api/v1/events` frame.
 | read tickets (`/api/tickets/<ref>`) | if approver or RM | yes | yes | no | no |
 | read done tickets (`GET /api/done-tickets`) | yes | yes | yes | yes | yes |
 | read releases (`GET /api/releases`) | yes | yes | yes | yes | yes |
+| read decision chains (`GET /api/chains`, `/api/chains/<id>`) | yes | yes | yes | yes | yes |
+| their discussion notes, note-only links, free topics | if approver or RM | yes | yes | no | no |
 | ask for a release check (`POST /api/releases/probe`) | if approver or RM | yes | yes | no | no |
 | read background work (`GET /api/bg`, `state.bg`): kinds, labels, schedules, status, groups | yes | yes | yes | yes | yes |
 | its commands and prompts (`detail`) and targets | if approver | yes | no | no | no |
@@ -977,6 +979,8 @@ $BOARD_HOME/
 | `GET /api/events` | `text/event-stream`: `event: state` with the full state at once and after every change (1 s mtime poll; only when the state differs), `: keepalive` every 25 s |
 | `POST /api/decisions/<id>/answer` `{answer}` | `<id>` must match `^d-[0-9]+-[a-z0-9]+$`. With empty `approvers` → 403 `no_approvers` (fails closed). The identity is then checked **before anything is written**, with the rule of `board answer` (`approvers`; for a production decision, gate or stage, `release_managers`, falling back to `approvers`): not allowed → 403 `not_approver`, audited, file untouched (so it can never cancel an approver's answer that waits for the relay). `board answer` exit 8 (the gate's task was busy) → 409 `task_busy`: try again. Otherwise `board answer <id> --answer-file <tmp> --by <identity>` (argv, no shell; the answer goes by a 0600 file under `$BOARD_HOME` that is removed afterwards, so `-`, `--help` or `--answer-file` typed as an answer are recorded literally) → 200 `{status: "answered"}`. For `kind: "permission"` (`answer` = `allow`\|`deny`; `allow` with `summary_truncated` → 409 `review_in_session`), it then runs `board press <from> <answer> --expect <tool_use_id>` → 200 `{status: "relayed"}`; exit 3 → 409 `stale`; exit 4 → 403 `press_refused`; exit 7 → 409 `screen_not_ready` (the decision is pending again; the body adds `scrolled`, `attempts`, `question` and `elsewhere`). A pane question (`source: "pane"`) that is not `pressable` → 409 `answer_in_session`, untouched. A pressable form of several questions takes `{options: [i, j, ...]}` instead of `answer` (2–4 numbers, one per question, 1–8, no `answer`/`option`); a wrong count, a number out of its question's range, a boolean, free text, or `options` on any other decision → 400 `bad_options`, untouched. It runs `board answer <id> --options i,j --by <identity>`, then `board press` like below. With free text for some questions, or a multi-select question (alone or in a form), it takes `{answers: [{question_index, option} \| {question_index, text} \| {question_index, labels}, ...]}` instead (one entry per question, in order, exactly one of `option` 1–8, `text` or `labels` per entry, no `options`/`answer`/`option`; `labels` — a list of exact, distinct option labels, `[]` allowed — for and only for a multi-select question; 1–4 entries, 1 only for a lone multi-select question; else 400 `bad_answers`); text is cleaned as by `board answer --form-file` and must then be 1–200 characters, not ending in `\;` and not the "Type something" row itself (else 400 `bad_answers`; `question_index`, when given, an integer equal to the entry's position), and each text is screened by the secret guard before anything is written: a request for a secret or a secret-shaped value → 400 `held_answer`, audited; it goes to `board answer <id> --form-file <0600 tmp file> --by <identity>` (removed afterwards), then `board press`; an optional `option` (1–10, a pane question's clicked button) goes to `board answer --option` (mismatch → 400 `bad_option`, untouched; `option` on any other decision → 400); otherwise, when `board answer` set `relay: "press"`, it runs `board press <from> answer --expect <tool_use_id>` with the same results (plus exit 5 → 409 `partial`; with `box: true` in the body when a box of a multi-select question did not flip, `status_reason: "partial_box"`: a digit may be left in "Type something"), and with `relay: "operator"` it returns 200 `{status: "answered"}` for the operator to relay. A decision already `relayed`/`stale`/`timeout` → 409 `gone`; one the committee decided (`answered_by: "committee"`, or `board answer` exit 9) → 409 `committee_decided`, audited. |
 | `GET /api/done-tickets?before=&limit=&away=` | the done-tickets list (the page's "Done tickets" section, see "Tickets: done"). `X-Board: 1` and no cross-site `Sec-Fetch-Site` (else 403 `csrf`, before identity); any identity that may read the board, as for `/api/messages`. Newest first by `at`, then id; `before` is the cursor `<at>.<id>` of the last record shown, `limit` 1..100 (default 50), `away` `current` (the away period now) or `last` (the last one that ended; none → an empty list). → 200 `{items, next, away: {current, last}}`; each item `{id, at, provider, key, title, url, note, how, by, session, task_id, links: {ticket}}`: `links.ticket` is the KEY's tracker link built by the server from the `fleet.yaml` ticket link templates (see "Tickets: done", links) or null; `url` is the recorded url, null when it is only an origin or the same as `links.ticket`. Through the same viewer filter as the state (emails for owners only). A bad parameter → 400 `bad_request`. Local files only: never a tracker call |
+| `GET /api/chains?before=&limit=&session=&status=&committee=&kind=&since=&until=&q=` | the decision chain list (see "Decision chains"). `X-Board: 1` and no cross-site `Sec-Fetch-Site` (else 403 `csrf`, before identity); any identity that may read the board. One row per root, newest first by `created_at`, then id; `before` is the cursor `<created_at>.<id>` from `next`, `limit` 1..100 (default 50), `session` a session code (the asker, the recommender, a participant or, for a reader of notes, a note author), `status` a status word, `committee` `0`/`1`, `kind` `question`, `permission`, `owner_call`, `consensus`, `message` or `topic`, `since`/`until` epoch ms on `created_at`, `q` at most 200 characters matched (case-insensitive) on what the viewer gets. → 200 `{items, next, notes_visible}`. An unknown, repeated or bad parameter → 400 `bad_request`. Read only: any other method → 404 |
+| `GET /api/chains/<id>` | one decision chain, built and masked for this viewer (see "Decision chains"). Same header and identity rules as the list. `<id>` must match `^(d|c|m)-[0-9]+-[a-z0-9]+$` or `^t-[0-9]+-[0-9a-f]{6}$` (else 400 `bad_id`), with no query (else 400 `bad_request`); no such root, or a free topic for a viewer who may not read notes → 404 `not_found`. → 200 `{root, nodes, edges, committee, notes_hidden, notes_visible, truncated}` |
 | `GET /api/releases[?history=1&before=&limit=]` | the Releases panel (see "Releases"). `X-Board: 1` and no cross-site `Sec-Fetch-Site` (else 403 `csrf`, before identity); any identity that may read the board. Without `history` → 200 `{environments, production, repos: [{repo, latest: {id, at, tag, commit, note, url, migrations, by, links: {tag, commit}, ticket_links: [{key, url}]}\|null, envs: {<env>: {id, at, tag, note, by, links: {tag}, ticket_links}}}]}` (with a `releases.repos` allowlist exactly those repos, in its order, even without records; without one every repo by name; only configured environments: other records stay on disk, hidden). With `history=1` → 200 `{items, next}`, every record newest first (each with `links` and `ticket_links` too); `before` is the cursor `<at>.<id>`, `limit` 1..100 (default 50). Through the same viewer filter as the state. A bad parameter (or `before`/`limit` without `history=1`) → 400 `bad_request`. Every link is built by the server from `fleet.yaml` templates (see "Releases: links"), `null` or absent from the list when there is none. Without `history`, each row also carries `probe` (the repo's probe entry or `null`) and `state: {latest, envs: {<env>: cell}}` (the merged cells), and the body `probes: {enabled, interval_minutes, last_run_at, running, queued, repos, cooldown_until: {<repo>: ms}, can_trigger}` (see "Releases: probes"). Read-only; the only write is `POST /api/releases/probe`, which asks for a check; local files only, never git, CI or a tracker |
 | `GET /api/bg` | background work (see "Background work"). `X-Board: 1` and no cross-site `Sec-Fetch-Site` (else 403 `csrf`, before identity); any identity that may read the board. → 200 `{bg: {items, groups, detail_visible}}`, the same as `state.bg` for this viewer: approvers get each item's `detail` and `targets` and each group's `targets`; everyone else gets neither, a label only when its `label_src` is `description` (else `""`), each group's `why_public` as `why` and its `cause` without `target`, and `private: "hidden"` on each item. Through the same viewer filter as the state. Local state only |
 | `POST /api/bg/suggest` `{group, keep?}` | approvers only, checked first (empty → 403 `no_approvers`; else 403 `not_approver`; refusals audited, `action: "bg-suggest"`); then `group` must be `g-` + 10 hex and `keep` a session code, nothing else (400 `bad_request`). Runs `board bg suggest GROUP [--keep CODE] --by board:<approver>`: a board message to each other member of the group → 200 `{group, sent: [CODE…]}`; no such group (any more) → 404 `not_found`; `keep` not one of the members → 400 `bad_keep`; the approver id cannot sign a message → 400 `bad_sender`; a message refused → 409 `message_refused` (the audit lists who was messaged before); any other failure → 500 `failed`. Never stops anything |
@@ -2580,6 +2584,9 @@ An optional public board URL makes every alert carry a link that opens the board
   because it belongs to an earlier away period. The owner-back notify (`board away off`, or the
   away file removed by hand) links to the item only when exactly one item came back, and to the
   board root when several did.
+- **Decision chain link:** `<base>/?chain=<id>` opens the decision chain drawer (see "Decision
+  chains") on any root: `d-…`, `c-…`, `m-…` or a free topic `t-<ms>-<6 hex>`. Alerts do not send it
+  yet; it is for links people paste. There is no hash form.
 - **Page:** `board.html` reads `d`/`m`/`c` from `location.search` (or a `#<id>` / `#dec-<id>` hash),
   validates the id with the same pattern, and once that feed has loaded scrolls the card into view
   and highlights it briefly (no smooth scroll or fade with `prefers-reduced-motion`).
@@ -2591,7 +2598,12 @@ An optional public board URL makes every alert carry a link that opens the board
     highlighted: no scroll and no focus change, so typing never moves into the linked card.
   - **Afterwards** the `d`/`m`/`c` parameter is removed from the address bar (`history.replaceState`),
     so a reload does not open the card again. A hash is left as it is.
-  - **Unknown or already answered** id (a valid pattern, but no card): a small notice says so.
+  - **Unknown or already answered** id (a valid pattern, but no card): for `d`, the decision chain
+    drawer opens on it instead (from board-serve, or the partial chain the claude.ai Artifact can
+    build), so an answered ask still shows what happened. The small notice is shown only when there
+    is no chain either (404, or nothing on this board), and always for `m` and `c`.
+  - **`?chain=`** opens the drawer the same way, whatever the card state, and is removed from the
+    address bar afterwards; an id with no chain shows a small notice.
   - **Malformed** id (fails its pattern): ignored. Nothing is shown and the parameter stays in the
     address bar.
   - In the claude.ai Artifact the query may not reach the page; then nothing happens.
@@ -3962,12 +3974,90 @@ $BOARD_HOME/discuss/rate.json    # {writes: {CODE: [ms, ...]}, swept_at, full_no
 - **Events** never carry text: `{type: "discuss", action: "note"|"new"|"refused", id, topic, from}`
   (`id`: the note's or the new topic's; a refusal has `reason`: `identity`, `guard`, `rate`,
   `topic_cap`, `topics` or `size`, and no `id`).
-- **Who reads notes:** the local CLI only, for now. board-serve and `/api/v1` do not serve them.
+- **Who reads notes:** the local CLI, and on the board the deciders (approvers and release managers)
+  through the decision chain (`GET /api/chains`, see "Decision chains"; `chain.notes_visible_to`).
+  Everyone else gets only how many notes there are. `/api/v1` and MCP do not serve them.
 
 **Linking an ask to where it came from.** `board ask --ref <d-…|c-…|t-…>` (repeatable, at most 5)
 stores the link as the decision's `follows` (see "decisions/<id>.json"). A consensus item whose
-`--ref` happens to be a `d-…` id is read as the same kind of link (read by the chain view; not
-yet); the consensus format does not change.
+`--ref` happens to be a `d-…` id is read as the same kind of link by the decision chain; the
+consensus format does not change.
+
+## Decision chains
+
+How a board ask, consensus item, message or free topic came about, who said what, what the
+committee did and what followed, in one place (`lib/chain.py`, the Trace button and the drawer in
+`board.html`). The chain is **read only**: building it writes nothing, sends nothing and changes no
+decision.
+
+**Sources.** `decisions/`, `advice/` (with `advice/asked.jsonl`), `consensus/`, `messages/` (and
+their reply threads), `tasks/`, `discuss/`, `done.jsonl` and `releases.jsonl`, read through a cache
+keyed on their mtimes. Never `events.jsonl`.
+
+**Shape.** `GET /api/chains/<id>` → `{root, nodes, edges, committee, notes_hidden, notes_visible,
+truncated}`:
+
+- `root`: the list row (below).
+- `nodes`: oldest first (records without a time last). Each has `id`, `type` and `at`, and
+  `formal: true` for formal records: a `stance` (advice), a `vote` (consensus), an `answer`, the
+  `committee` decision. Other types: `question`, `relay`, `consensus`, `message`, `reply`, `topic`,
+  `note` (`formal: false`, information only), `task`, `gate`, `ticket`, `pr`, `release` and `link`
+  (another root this one follows from, `dir: "up"`, or led to, `dir: "down"`; at most two steps and
+  40 links each way).
+- `edges`: `{from, to, type}` (`asks`, `answers`, `relays`, `raises`, `recommends`, `agrees`,
+  `objects`, `votes`, `gates`, `follows`, `led_to`, `notes`, `replies_to`); an endpoint may be a
+  session (`s:<CODE>`). An edge that only a discussion note made has `note: true`.
+- `committee`: `{rows, stats, formal, task, no_discussion, note_column}` or null. One row per
+  session: `{session, role, stance, reason, at, binding, asked_first_at, asked_last_at,
+  asked_kind, history}`, plus `notes` (a count) for a reader of notes. `role` is `asker`,
+  `recommender`, `asked` or null; `stance` is `recommend`, `agree`, `object`, `silent` or
+  `not_asked`. **The stance comes from advice and consensus votes only.** A session that only left
+  discussion notes has a row (for a reader of notes) with `stance: "not_asked"`; a note never counts
+  as a stance. `stats` (`recommend`, `agree`, `object`, `silent`) count formal stances only; a
+  recommendation is its own count, not an agree. The drawer shows agree, object and no stance.
+- `truncated`: how many records were left out, by kind (`notes`, `replies`, `stances`, `votes`).
+- `notes_hidden`: how many discussion notes this viewer may not read (0 for a reader).
+
+**List.** `GET /api/chains` (filters in "Local adapter API") → `{items, next, notes_visible}`; each
+item `{id, kind, title, from, status, answer, answered_by, answered_via, committee, red_line,
+production, participants, stances: {recommend, agree, object, silent}, notes, refs, created_at, decided_at,
+relayed_at}`. `notes` is a count, or null for a viewer who may not read notes. A message is a root
+in the list only when it was discussed, and so only for a reader of notes.
+
+**Who sees what.** Every record goes through an allowlist projection first, then the same scrub and
+the same viewer mask as the state (emails for owners only). Nothing outside the allowlists reaches
+the output. A decision gives its question, options, kind, source, tool name, status, task, stage,
+gate and times: never its `context`, a permission prompt's tool `summary` or tool input. A message
+gives its API key's display name only (no key id) and the number of attachments (no file names). A
+task gives its id, title, status, gates, PR and ticket `{provider, key, url}`, not its owner.
+
+- **Notes** are for the deciders (approvers and release managers) by default. fleet.yaml
+  `chain.notes_visible_to: viewers` lets every board reader see them; any other value, or none,
+  means `deciders` (fails closed). Without notes a viewer gets no note text, no node or edge that
+  only a note made (note-only `follows`/`led_to` links, a ticket or PR known only from a note's
+  `--ref`), no free-topic root (absent from the list, 404 on its own), no note-only committee row,
+  and no search hit on any of these; only `notes_hidden`, the count.
+- **Ticket titles** are for those who may read tickets (approvers and release managers, as for
+  `/api/tickets`). Others get a ticket's `{provider, key}` and a task's copied ticket title
+  replaced by the key, wherever it would show (a task title, a message).
+- **Caps** keep a chain readable: 50 replies per message thread (the latest), 20 stances per
+  session, 20 votes per participant, 200 notes per root; then 300 nodes in all, dropping the oldest
+  notes, then replies, then stances that were changed later, then votes that were changed later.
+  The root, its question or proposal, the answer, the committee decision and every session's latest
+  stance or vote are never dropped. What was dropped is counted in `truncated`.
+
+**The drawer** (`board.html`) opens from a Trace button (Recent decisions, committee decisions, a
+pending card's committee advice, a consensus item), from `?chain=<id>` and from a `?d=` link whose
+card is gone (see "Board links in alerts"). It is non-modal (the board stays usable; Escape or Close
+closes it and focus goes back where it was), a right-hand panel on wide screens and full screen on
+phones. A summary (who asked, the outcome, the committee, the red line, the follow-ups), then two
+tabs: the **timeline** (formal records with a solid border and a bold verb; discussion notes
+indented, dashed and in italics, each marked "discussion, not a vote"; filters for formal records
+only and discussion only when there are notes) and the **committee** table (the rows above, the
+formal-only stats, earlier stances). For a viewer without notes it shows "Discussion hidden (n)".
+In the **claude.ai Artifact**, which has no board-serve, the page builds a partial chain from what
+the board carries (decisions, advice, consensus, messages and tasks) in the browser, and marks it
+as possibly incomplete: no notes, no done-ticket or release history, nothing written back.
 
 ## Owner availability (do not disturb)
 

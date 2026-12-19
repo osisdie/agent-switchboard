@@ -710,7 +710,8 @@ class EndToEnd(unittest.TestCase):
             "/api/messages", "/api/done-tickets", "/api/releases", "/api/releases/probe", "/api/bg", "/api/bg/suggest", "/api/uploads", "/api/away", "/api/dnd", "/api/asker-route", "/api/away-decisions", "/api/notify-prefs", "/api/presence", "/api/alerts/ack", "/api/rc", "/api/resume",
             "/api/decisions/([^/]+)/answer", "/api/decisions/([^/]+)/resolve", "/api/messages/([^/]+)/release", "/api/messages/([^/]+)/decline", "/api/uploads/([^/]+)/delete",
             "/api/sessions/([^/]+)/action", "/api/lessons", "/api/lessons/([^/]+)", "/api/pomodoro/day",
-            "/api/tickets/([^/]+)", "/api/tickets/take", "/api/tickets/([^/]+)/(comment|transition|assign|release)", "/api/reminders", "/api/reminders/([^/]+)"})
+            "/api/tickets/([^/]+)", "/api/tickets/take", "/api/tickets/([^/]+)/(comment|transition|assign|release)", "/api/reminders", "/api/reminders/([^/]+)",
+            "/api/chains(?:/([^/]*))?"})
         self.assertIn("if path in STATIC:", get_src)
         # /api/v1 goes to lib/serve_api.py, whose routes are the fixed table in lib/api_spec.py
         # (tests/test_api_v1.py: the spec equals the router; writes only change tasks, messages and

@@ -74,6 +74,8 @@ jobs:
         run: tests/test_committee.sh -v
       - name: discussion notes tests (board discuss, board ask --ref)
         run: python3 tests/test_discuss.py -v
+      - name: decision chain tests (lib/chain.py, /api/chains, who sees notes and ticket titles, caps)
+        run: python3 tests/test_chain.py -v
       - name: tab bell tests (hooks/tab-bell.sh, install.sh --tab-bell)
         run: tests/test_tab_bell.sh -v
       - name: resources tests
@@ -158,3 +160,23 @@ jobs:
         env:
           ROLES_REQUIRE_CRYPTO: "1"
         run: python3 tests/test_roles.py -v
+
+  page-chain:
+    # Pinned to an Ubuntu release that Playwright supports: `playwright install --with-deps`
+    # refuses newer releases than it knows, which ubuntu-latest can move to first.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q jq python3-yaml python3-cryptography python3-venv
+      - name: playwright (pinned; its own Chromium, in a venv)
+        run: |
+          python3 -m venv --system-site-packages /tmp/pw
+          /tmp/pw/bin/pip install -q playwright==1.58.0
+          /tmp/pw/bin/python -m playwright install --with-deps chromium
+      - name: decision chain page check (must run here; a missing browser fails)
+        env:
+          CHAIN_PAGE_REQUIRED: "1"
+        run: /tmp/pw/bin/python tests/test_page_chain.py -v

@@ -86,6 +86,12 @@ listeners (docs/contract.md, "Local adapter API"):
                                        (lib/releases.py; X-Board: 1, no cross-site Sec-Fetch-Site;
                                        any board reader; read-only, never deploys or approves);
                                        adds what the operator's release probes found
+  GET  /api/chains?before=&limit=&session=&status=&committee=&kind=&since=&until=&q=
+                                       decision chains, one row per root, newest first; and
+  GET  /api/chains/<id>                one chain (d-/c-/m-/t-…): {root, nodes, edges, committee,
+                                       notes_hidden, truncated} (lib/chain.py; X-Board: 1, no
+                                       cross-site Sec-Fetch-Site; any board reader; read-only; ticket
+                                       text for deciders, notes per chain.notes_visible_to)
   GET  /api/bg                         background work per session and possible duplicates (lib/bgwork.py;
                                        X-Board: 1, no cross-site Sec-Fetch-Site; any board reader; the
                                        redacted command/prompt (`detail`) and targets for approvers only)
@@ -145,6 +151,7 @@ import urllib.request
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import availability  # noqa: E402
 import bgwork  # noqa: E402
+import chain  # noqa: E402
 import asker_route  # noqa: E402
 import advice  # noqa: E402
 import committee  # noqa: E402
@@ -195,6 +202,7 @@ STATIC = {
 STATIC_CACHE = "private, max-age=86400"  # private: behind Access, never cached by a shared proxy
 # GET /api/tickets/<ref>: also needs X-Board: 1 and no cross-site Sec-Fetch-Site (Handler.check_fetch).
 TICKET_GET_RE = re.compile(r"/api/tickets/([^/]+)")
+CHAIN_GET_RE = re.compile(r"/api/chains(?:/([^/]*))?")
 
 DEFAULT_PORT = 39410
 MAX_BODY = 16 * 1024
@@ -244,19 +252,9 @@ SESSION_KEYS = ("code", "aliases", "state", "status", "tmux", "remote_url", "pen
 # Card extras from cards.json (lib/cards.py). CARD_PRIVATE ones reach approvers only (state_for).
 CARD_KEYS = ("teammates", "meter", "done", "doing", "prompt", "branch", "state_since")
 CARD_PRIVATE = ("doing", "prompt")
-DECISION_KEYS = ("id", "kind", "from", "question", "options", "context", "tool_use_id", "tool_name",
-                 "summary", "status", "answer", "answered_by", "answered_at", "relayed_at",
-                 "hint", "hint_at", "resolved_by", "resolved_via", "resolved_at", "resolve_note",
-                 "created_at", "updated_at", "task_id", "stage", "gate", "artifact_ref",
-                 "escalation_level", "notified_via", "summary_truncated",
-                 "labels_clipped", "answer_options", "press_note", "press_note_code", "press_not_visible",
-                 "status_reason",
-                 # the local desk's forward card: why an answer was not applied (a fixed code)
-                 "ignored_why",
-                 # settled from the session's own report (lib/reconcile.py)
-                 "delivered_via", "reconciled_from", "reconcile_result",
-                 # pane questions (an AskUserQuestion picker): source "pane"
-                 "source", "questions", "questions_clipped", "pressable", "answer_index", "relay")
+# The decision fields the board serves, and their fixed-code filters: lib/chain.py decision_row,
+# shared with the decision chains (GET /api/chains/<id>).
+DECISION_KEYS = chain.DECISION_KEYS
 OPERATOR_KEYS = ("heartbeat_at", "version", "operator_session", "account_hint")
 BURN_STATUS = ("danger", "ok", "unknown", "stale")
 
@@ -682,27 +680,7 @@ class StateBuilder:
             d = read_json(path)
             if not isinstance(d, dict) or not d.get("id"):
                 continue
-            row = {k: d[k] for k in DECISION_KEYS if k in d}
-            # Why an answer was not delivered: the record's own code, else (a record from before the
-            # code existed) the last mark/press event's reason, as a fixed code, never its text.
-            if row.get("status") in UNDELIVERED and not row.get("status_reason") and d["id"] in mark_reasons:
-                row["status_reason"] = mark_reasons[d["id"]]
-            if row.get("status_reason") not in REASON_CODES:
-                row.pop("status_reason", None)
-            # fixed codes only, never free text a record may carry
-            if row.get("delivered_via") != "session":
-                row.pop("delivered_via", None)
-            if row.get("reconciled_from") not in REASON_CODES + ("stale",):
-                row.pop("reconciled_from", None)
-            if row.get("reconcile_result") not in RECONCILE_RESULTS:
-                row.pop("reconcile_result", None)
-            # decided by committee consensus while the owner was away (lib/committee.py): compact,
-            # and only on a decision the committee really answered
-            row.pop("committee", None)
-            if committee.is_committee(d):
-                row["committee"] = committee.compact(d["committee"])
-            if not row.get("from") and d.get("session_id") in by_sid:
-                row["from"] = by_sid[d["session_id"]]
+            row = chain.decision_row(d, mark_reasons.get(d["id"]), by_sid)
             decisions.append(row)
         decisions.sort(key=lambda d: as_int(d.get("created_at")), reverse=True)
         decisions = decisions[:200]
@@ -982,11 +960,10 @@ def cards_for(sessions, approver):
 from tickets.viewer import tasks_for, ticket_text_for  # noqa: E402,F401
 
 
-REASON_CODES = ("screen", "partial", "partial_box", "moved_on", "timeout", "not_approver", "unknown_session", "operator",
-                "config")
-UNDELIVERED = ("stale", "timeout", "unauthorized")
+REASON_CODES = chain.REASON_CODES
+UNDELIVERED = chain.UNDELIVERED
 # How a pane prompt was settled from the session's report (lib/reconcile.py RESULTS).
-RECONCILE_RESULTS = ("match", "differs", "unknown", "no_answer")
+RECONCILE_RESULTS = chain.RECONCILE_RESULTS
 
 
 def mark_reason_code(ev):
@@ -1349,7 +1326,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         try:
             self.check_host()
             path = urllib.parse.urlsplit(self.path).path
-            if TICKET_GET_RE.fullmatch(path) or path in ("/api/reminders", "/api/messages", "/api/done-tickets", "/api/releases", "/api/bg") \
+            if TICKET_GET_RE.fullmatch(path) or CHAIN_GET_RE.fullmatch(path) \
+                    or path in ("/api/reminders", "/api/messages", "/api/done-tickets", "/api/releases", "/api/bg") \
                     or serve_dev.fetch_checked(path):
                 self.check_fetch()   # before identity, audit or any tracker call
             ident, via = self.identity()
@@ -1386,6 +1364,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.releases_get(ident, via)
         if path == "/api/bg":
             return self.bg_get(ident, via)
+        m = CHAIN_GET_RE.fullmatch(path)
+        if m:
+            return self.chains_get(m.group(1), ident, via)
         m = TICKET_GET_RE.fullmatch(path)
         if m:
             return self.ticket_get(m.group(1), ident, via)
@@ -1450,6 +1431,35 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 out = releases.with_state_links(release_probe.merge(out, per, out["environments"]), cfg)
             out["probes"] = dict(block, can_trigger=bool(block["enabled"]) and self.probe_caller(ident, cfg) is not None)
         return self.send_json(200, self.viewer_mask(guard.scrub_tree(out), ident, via, cfg))
+
+    def chains_get(self, raw_id, ident, via):
+        """GET /api/chains?before=&limit=&session=&status=&committee=&kind=&since=&until=&q= (one row
+        per root, newest first) and GET /api/chains/<id> (one decision chain), read-only (lib/chain.py).
+        Any identity that may read the board, like GET /api/done-tickets. Ticket text for deciders
+        only; discussion notes per fleet.yaml chain.notes_visible_to (deciders by default; a t- topic
+        is a 404 for anyone else, like a missing one); emails for owners only (viewer_mask)."""
+        cfg = fleet.load_fleet()
+        reader = match_id(ident, sorted(deciders(cfg))) is not None
+        notes_ok = chain.notes_ok(cfg, reader)
+        home = self.server.home
+        if raw_id is None:
+            qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query, keep_blank_values=True)
+            try:
+                params = chain.list_query(qs)
+            except ValueError as exc:
+                return self.send_json(400, {"error": "bad_request", "detail": str(exc)})
+            out = chain.listing(home, reader, notes_ok, view=lambda row: self.viewer_mask(row, ident, via, cfg), **params)
+            return self.send_json(200, out)
+        if urllib.parse.urlsplit(self.path).query:
+            return self.send_json(400, {"error": "bad_request", "detail": "a single chain takes no query"})
+        rid = urllib.parse.unquote(raw_id)
+        if not chain.ROOT_RE.fullmatch(rid):
+            return self.send_json(400, {"error": "bad_id", "detail": "invalid chain id"})
+        out = chain.build(home, rid, reader, notes_ok)
+        if out is None:
+            return self.send_json(404, {"error": "not_found"})
+        out["notes_visible"] = notes_ok
+        return self.send_json(200, self.viewer_mask(out, ident, via, cfg))
 
     def bg_get(self, ident, via):
         """GET /api/bg: background work per session and possible duplicates (lib/bgwork.py), as
