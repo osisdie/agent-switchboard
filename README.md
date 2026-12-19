@@ -896,7 +896,7 @@ to what needs you.
   button next to **Hide deck** switches only the deck (light keys keep their state colours at WCAG
   AA contrast); the page theme stays as set in the profile menu. The choice is kept in this browser.
 
-**Office** (a section above Decisions, folded until you open it): every session as a small character at its own desk; one that needs you walks to the waiting bench, usage limits and long idle go to the break room, and a click opens its card (see "Office" in `docs/contract.md`).
+**Office** (a section above Decisions, folded until you open it): every session as a small character at its own desk; one that needs you walks to the waiting bench, usage limits and long idle go to the break room, and a click opens its details drawer, with links to what it waits on (see "Office" in `docs/contract.md`).
 
 ### Pomodoro
 

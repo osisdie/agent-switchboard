@@ -2820,8 +2820,35 @@ has: `sessions[]`, `decisions[]` and `messages[]`. It adds no route, no field an
   production gate but is not on the bench.
 - **Controls.** Chips All / Needs me / Busy / Idle / Offline and a code search fade the others
   (nobody moves); the chip is kept in `localStorage` `switchboard.officeFilter`. Clicking a
-  character calls `revealSession(code)`: the session's card (`#` + `panelId(code)`) opens on the
-  board. `📜 N pending → Decisions` links to `#decisions` (N = open decisions).
+  character (desk, bench, break room or phone row) opens the office drawer.
+  `📜 N pending → Decisions` links to `#decisions` (N = open decisions).
+- **Drawer.** A non-modal `<dialog class="info">` (`.show()`) on the right, full screen below
+  640 px; the decision chain drawer opens on top of it. It shows only what the session card already
+  shows the same viewer:
+  1. the code, `about`, the state with its bubble and how long, `title`, repo · branch;
+  2. **Doing**: the card's "now" text, then what the session says (`card.doing`) when board-serve
+     sent it (approvers); a card marked `private: "hidden"` shows the approvers-only note instead.
+     `card.prompt` is never shown;
+  3. **Done**: the last 3 of `card.done`, newest first. A summary is shown only for the
+     `cards.SUMMARY_TOOLS` allowlist and for SendMessage's `→ <to>`, even if another tool's
+     summary arrives;
+  4. **Pending**: its open decisions (`?d=<id>`, each with a `?chain=<id>` link, the same text as
+     on its card), the pending consensus items it proposed or takes part in (`?c=<id>`, the
+     proposal as the Consensus section shows it) and board messages relayed to it and not answered
+     (`?m=<id>`, linked by recipient, never their body). A plain click stays on the page: `?chain=`
+     opens the chain drawer, the others close the drawer and show the card (a `?d=` with no card
+     opens its chain). The hrefs work as deep links when copied or opened in a new tab;
+  5. **Open session card**: `revealSession(code)`, the session's card (`#` + `panelId(code)`).
+
+  It follows live updates while open (rebuilt only when what it shows changed, the focus kept on
+  the same link). Escape or Close returns the focus to the character that opened it, looked up
+  again by its code (and area): `reconcile()` may have replaced that node meanwhile. Folding the
+  section closes it. The Artifact mirror has no card, so no Done, no ✉️ messages and no "says".
+- **Keyboard.** The room is one tab stop (roving `tabindex`): Tab lands on the character focused
+  last (by code and area), else the first. ← / → move through the characters in page order,
+  ↑ / ↓ to the nearest row that way (within the same area first), Home / End to the ends; Enter or
+  Space opens the drawer. Faded characters stay focusable. Small figures beside a desk (teammates,
+  subagents, `[data-of-dot]`) are never tab stops. The phone floor list works the same way.
 - **Updates.** Keyed (`reconcile()`), so an update that changes nothing for a session keeps its
   node and its animation. A 30 s clock, only while drawn, moves long-idle sessions and updates the
   bench's "N min" in place.
