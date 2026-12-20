@@ -127,7 +127,8 @@ definition sends it on its own events. A teammate that runs as its own `claude` 
                           "blocked": "do_not_track"|null, "pending": false,
                           "last": {"want","result","reason","at"}|null },
                   "compact": { "queued": {"at","by"}|null, "last": {"result","at"}|null, "done_at": 0|null },
-                  "limit": { "state": "dialog|wait|ready|idle", "since": 0 } } ],
+                  "limit": { "state": "dialog|wait|ready|idle", "since": 0 },
+                  "account": { "state": "dialog|confirm", "same_org": true, "since": 0 } } ],
   "decisions": [ { ...decision file... } ],
   "tasks": [ ... ], "limit": {...}|null,
   "owner_away": { "since": 0, "by": "CP", "said": "..." } | null,
@@ -177,6 +178,12 @@ definition sends it on its own events. A teammate that runs as its own `claude` 
   showed one of Claude's usage-limit screens at the collector's last look (`resume-scan.json`,
   at most `max(120 s, 4 × scan_seconds)` old, same `session_id`); `since` is when that state was
   first seen. Absent otherwise.
+- **`account`** (see "Continue after an account switch"): present only on a running session whose
+  pane showed Claude Code's account-switch dialog (`dialog`) or its share-history confirm
+  (`confirm`) at the collector's last look (the same `resume-scan.json` entry, freshness and
+  `session_id` rule as `limit`). `same_org` is true only when the organisation labels of both
+  accounts were read and are equal; `since` is when that state was first seen. No account name,
+  email or organisation is ever stored or served. Absent otherwise.
 - **`owner_away`** is `null` when `$BOARD_HOME/owner-away` does not exist, else its record. A file
   that is not a JSON object (free text, empty) still means away: `{since: <mtime ms>, by: null,
   said: <first 300 chars>, legacy: true}`.
@@ -878,7 +885,7 @@ for non-owners too, and so is every `/api/v1/events` frame.
 | who answers askers (`/api/asker-route`) | if approver | no | no | no | no |
 | notification settings (`/api/notify-prefs`), alert ack (`/api/alerts/ack`) | if approver | no | no | no | no |
 | presence heartbeat (`/api/presence`) | counted (if approver) | 204, ignored | 204, ignored | 204, ignored | 204, ignored |
-| Remote Control (`/api/rc`), session actions (`/api/sessions/<code>/action`), resume after a usage limit (`/api/resume`) | if approver | no | no | no | no |
+| Remote Control (`/api/rc`), session actions (`/api/sessions/<code>/action`), resume after a usage limit or an account switch (`/api/resume`) | if approver | no | no | no | no |
 | lessons (`POST /api/lessons`, `/api/lessons/<id>`) | if approver | no | no | no | no |
 | read tickets (`/api/tickets/<ref>`) | if approver or RM | yes | yes | no | no |
 | read done tickets (`GET /api/done-tickets`) | yes | yes | yes | yes | yes |
@@ -995,7 +1002,7 @@ $BOARD_HOME/
 | `POST /api/presence` `{visible, idle_ms?}` | The page's presence heartbeat. `visible` boolean; `idle_ms` integer ms since the viewer last clicked, tapped, scrolled or typed, at most 86400000 (a day), or null (else 400 `bad_body`). The server records `interaction_at = <server now> − max(0, idle_ms)`, so a page clock that runs fast changes nothing. Any time the page sends (`interaction_at` in the body) is ignored: without `idle_ms` the last interaction is unknown, so the viewer does not count as watching. Same approver rule as `/api/notify-prefs`. Recorded in `presence.json` under the listener's verified identity, never one from the body → 200 `{status: "ok", visible}`. Audited only when the identity's `visible` changes. |
 | `POST /api/alerts/ack` `{scope: "all"}` | The Deck panel's "acknowledge all". `scope` other than `"all"` → 400 `bad_scope`. Same approver rule as `/api/notify-prefs` (empty `approvers` → 403 `no_approvers`; not an approver → 403 `not_approver`, audited, nothing acked). Otherwise `board ack --by board:<identity> '*'` (argv, no shell): every unacked key in `alerts.json` gets `acked_at` and `acked_by: board:<identity>`, the same as `board ack '*'` in a terminal → 200 `{status: "ok", acked: <n>}` (`0` when nothing was open). Escalation stops; nothing leaves the board, and a condition that opens again alerts again. Failure → 500 `ack_failed`. |
 | `POST /api/sessions/<code>/action` `{action}` | A session action. `action` other than `compact`, `rc_on`, `rc_off` → 400 `bad_action`; `<code>` not a session in the snapshot or `fleet.yaml` → 404 `not_found`; nothing run. Empty `approvers` → 403 `no_approvers`; identity not in `approvers` → 403 `not_approver`, audited (`session-action`), nothing written. Otherwise `board session <code> compact --by board:<identity> --queue-only`, or `board rc on\|off <code> --by board:<identity> --no-apply` (argv, no shell) → 200 `{status: "ok", action, code, rc}`; then `board session apply <code> --only compact\|rc` starts in the background, and the page follows the result through the snapshot. Failure → 500 `action_failed`. |
-| `POST /api/resume` `{code}` \| `{codes: [...]}` | Resume sessions stuck on a usage limit (see "Resume after a usage limit"), **exactly the codes named**: the page sends the codes it showed the owner (one card, or the banner's list). Who is asking is checked first: empty `approvers` → 403 `no_approvers`; not an approver → 403 `not_approver`; an approver who is not an owner → 403 `not_owner`; each audited (`type: "serve"`, `action: "resume"`, `result: "refused"`), nothing run. Then the input: exactly one of `code` (a string) and `codes` (a list of 1–64 distinct strings), each a session in the snapshot or `fleet.yaml` (`"all"` and anything else → 400 `bad_code`; nothing run). Otherwise `board resume CODE... --by board:<identity>` starts in the background (argv, no shell) → 200 `{status: "started", codes}`, audited `result: "ok"` with `codes`; each session's attempt lands in `events.jsonl` (`type: "resume"`) and the page follows the snapshot (`limit` disappears once the session works again). It cannot start → 500 `resume_failed`. |
+| `POST /api/resume` `{code}` \| `{codes: [...]}`, optional `mode: "limit"\|"account"` | Resume sessions stuck on a usage limit (see "Resume after a usage limit"), or with `mode: "account"` continue sessions stuck on Claude Code's account-switch dialog (see "Continue after an account switch": `board resume --account CODE...`, the same guards, audit and answers; the audit line carries `mode`; any other `mode` → 400 `bad_mode`), **exactly the codes named**: the page sends the codes it showed the owner (one card, or the banner's list). Who is asking is checked first: empty `approvers` → 403 `no_approvers`; not an approver → 403 `not_approver`; an approver who is not an owner → 403 `not_owner`; each audited (`type: "serve"`, `action: "resume"`, `result: "refused"`), nothing run. Then the input: exactly one of `code` (a string) and `codes` (a list of 1–64 distinct strings), each a session in the snapshot or `fleet.yaml` (`"all"` and anything else → 400 `bad_code`; nothing run). Otherwise `board resume CODE... --by board:<identity>` starts in the background (argv, no shell) → 200 `{status: "started", codes}`, audited `result: "ok"` with `codes`; each session's attempt lands in `events.jsonl` (`type: "resume"`) and the page follows the snapshot (`limit` disappears once the session works again). It cannot start → 500 `resume_failed`. |
 | `POST /api/rc` `{code, state}` | Remote Control. `state` other than `on`/`off` → 400 `bad_state`; `code` not `"all"` and not `^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`, or not a session in the snapshot or `fleet.yaml` → 400 `bad_code`; nothing run. Empty `approvers` → 403 `no_approvers`; identity not in `approvers` → 403 `not_approver`, audited, nothing written. Otherwise `board rc on\|off <code> --by board:<identity> --no-apply` (argv, no shell) → 200 `{status: "ok", rc}` (the new `rc` state), then `board rc apply <code>` (`--pending` for `all`) starts in the background: the page follows the result through the snapshot. Failure → 500 `rc_failed`. |
 | `POST /api/dnd` `{state: "on"\|"off"}` | do not disturb (see "Owner availability"). `state` other than `on`/`off` → 400 `bad_state`; an identity that is not an owner who is an approver → 403 `not_owner`, audited, nothing written. Otherwise writes or removes `$BOARD_HOME/owner-dnd` (`by: board:<identity>`) → 200 `{dnd: true\|false, status: "on"\|"off"\|"unchanged", availability}`. Audited (`dnd`); owner-away is not touched. |
 | `POST /api/away-decisions` `{mode?: "committee"\|"owner_final", red_lines?: "committee"\|"owner"}` | whether a unanimous committee decides board asks while the owner is away (see "Committee decisions"). Neither field → 400 `bad_request`; a bad `mode` → 400 `bad_mode`, a bad `red_lines` → 400 `bad_red_lines`; an identity that is not an owner who is an approver → 403 `not_owner`, audited, nothing written; a change that lets the committee decide more from a loopback client that runs under a Claude Code session (best effort, through `/proc/net/tcp`) → 403 `agent_session`, audited (unresolved: allowed, audited `peer_unresolved`); the lock busy → 503 `busy`. Otherwise writes `$BOARD_HOME/away-decisions.json` (`by: board:<identity>`; a field left out keeps its value) → 200 `{status: "set"\|"unchanged", decided: [ids], away_decisions}` (the owner's view; `decided`: asks whose consensus was already complete and are decided now). Audited (`away_decisions`). |
@@ -2545,7 +2552,7 @@ Levels and the default routing (overridable in fleet.yaml under `alerting.routes
 | `urgent` | **L3**: unacknowledged 30 min, a production gate, a permission prompt unacknowledged 10 min, usage ≥ 95%, or limit hit | + line (+ sns) |
 
 - **Ack:** a decision leaves `pending`, or a session leaves needs-you. An ack stops escalation.
-- **State:** kept in `$BOARD_HOME/alerts.json` as `{key: {level, first_at, last_at, acked_at}}`. The key is `decision:<id>`, `session:<code>:needs-you`, `usage:<window>:<threshold>`, `limit:<hit_at>`, or one of the resource and operator keys in "Resources".
+- **State:** kept in `$BOARD_HOME/alerts.json` as `{key: {level, first_at, last_at, acked_at}}`. The key is `decision:<id>`, `session:<code>:needs-you`, `usage:<window>:<threshold>`, `limit:<hit_at>`, `account:dialog` (see "Continue after an account switch"), or one of the resource and operator keys in "Resources".
 - **Quiet hours:** `alerting.quiet_hours: "23:00-08:00"`. Only `urgent` passes during them.
 - **Notification controls:** mutes, per-channel and global min levels and presence-aware reduction
   apply at delivery time; see "Notification controls".
@@ -4808,6 +4815,124 @@ limit_resume:
 The box and busy patterns are shared with "Session actions" (`session_actions.rule_regex`,
 `prompt_regex`, `busy_regex`, `dialog_regex`, `mode_regex`). A pattern that does not compile falls
 back to its default.
+
+## Continue after an account switch
+
+When the machine's Claude login changes, every running Claude Code session stops on its next turn
+at a dialog about the session's account. The board shows which sessions wait there, and `board
+resume --account` (or the board's button) answers it for them: continue on the account now logged
+in, and don't ask again for this pair of accounts.
+
+CLI: `board resume --account CODE [CODE...] [--dry-run] [--by NAME] [--json]`, `board resume
+--account --all [...]`, `board resume --account --scan [--json]` (read-only). Board: `POST
+/api/resume` with `mode: "account"` (owners only), the card's **Continue on this account** row and
+the banner's **Continue all on this account**.
+
+**Screens** (Claude Code 2.1.x; the patterns are `fleet.yaml account_switch.*`, Python regexes,
+case-insensitive, matched against a row's text with the cursor mark `❯` and the blanks around it
+removed):
+
+| state | what the pane shows |
+|---|---|
+| `dialog` | the title (`title_regex`, "This session belongs to another account"), "Started as … (Org)" and "Logged in as … (Org)" (`started_regex`, `logged_in_regex`; the organisation is the `org` group, the last "(…)" on the line), and the rows "Exit Claude Code" (`exit_regex`), "Change login" (`change_login_regex`), "Copy to … and continue" (`copy_regex`) and "Continue, and don't ask again for … → …" (`continue_regex`); "Exit" and "Continue, and don't ask again" must both be there |
+| `confirm` | the title (`confirm_title_regex`, "Continue this session as …?"), its text, and the rows "Continue" (`confirm_continue_regex`) and "Go Back" (`confirm_back_regex`; preselected) |
+
+Both end with the hint (`footer_regex`: "enter to confirm · esc to exit" on the dialog, "… esc to
+cancel" on the confirm, either case). **Only a dialog at the bottom of the screen counts:** the hint
+on one of the last `bottom_lines` (3) non-blank lines, nothing below it that looks like the
+transcript or a working session (`esc to interrupt`, an input-box rule, a `●`, `❯`, `✻` or `⎿`
+line), the title within `block_lines` (20) above the hint, and between them no `●` line, no
+input-box rule and no echoed prompt. The same text quoted in a reply or a tool's output, above the
+input box, is never the dialog. A row that wraps on a narrow pane is read as one row; a highlighted
+line that is no known row stops the walk.
+
+**Same organisation only.** `same_org` is true only when both organisation labels are read and
+equal: on the dialog from "Started as" and "Logged in as", on the confirm from its "…started as …
+(Org) while you're logged in as … (Org)" text (`confirm_orgs_regex`, groups `a` and `b`, read as
+one line). An account without an organisation label, a cut text or two different organisations
+give `false`; the board then says **Answer in the session** and the CLI refuses (`other_org`).
+Moving a session to another organisation shares its history with that organisation: a person
+decides that in the session.
+
+**Privacy.** The account names, emails and organisation labels are read in memory only, to
+compare the organisations. They are never stored (`resume-scan.json` keeps `{state, same_org,
+since}`), logged, printed, served or sent in an alert; only the boolean is kept. The board shows
+the same `account` projection to every viewer, like `limit`.
+
+**Steps and guards.** The checks of "Resume after a usage limit" before the first key (a session
+code, running, its own tmux pane, the session lock; else `refused` with `offline`, `pane` or
+`locked`). Then the pane (`lines`, 40) is classified: anything but `dialog` or `confirm` →
+`refused`, `not_dialog`; `same_org` false → `refused`, `other_org`. Then:
+1. On the dialog: the highlight moves one row at a time with `Down` / `Up` towards "Continue, and
+   don't ask again"; after each key the pane is read again until the highlight moves (up to
+   `step_seconds`, 5) and it must be on the next row of the same dialog, else `partial` (exit 5),
+   nothing more sent. At most `max_moves` (6).
+2. The pane is read once more: the highlighted row must be the target, then `Enter`.
+3. The confirm must follow within `confirm_seconds` (10). The dialog still there → `partial`. No
+   dialog at all any more → `continued`. On the confirm the highlight moves up to "Continue" the
+   same way, is read back, then `Enter` (the organisations were checked on the dialog a step
+   earlier; the confirm's text may be cut). A session found on the confirm itself needs
+   `same_org` from the confirm's text.
+4. The dialog must be gone within `confirm_seconds` → `continued`; else `unconfirmed` (exit 6),
+   nothing more sent.
+
+`Escape` is never sent (on the dialog it exits Claude Code), and `Enter` is never pressed while
+"Exit Claude Code", "Change login", "Copy to …" or "Go Back" is highlighted.
+
+`--all` reads every running session with a pane and acts only on the ones on the dialog or the
+confirm; the others are `skipped` (nothing sent, not audited). The board never sends `--all`: its
+banner sends exactly the same-organisation codes it lists. `--dry-run` prints the state and the
+planned keys (exit 0 on a dialog screen, 3 otherwise). `--scan` prints `{CODE: {state, same_org}}`.
+Exit codes: `continued`, `dry-run`, `skipped` 0; `failed` 1; usage 2; `refused` 3; `partial` 5;
+`unconfirmed` 6.
+
+Every attempt and refusal appends `{type: "account-continue", code, result, reason, reason_code,
+state, keys, by, dry_run, pane}` to `events.jsonl`. `reason` is a fixed text; `reason_code` is
+`not_dialog`, `other_org`, `offline`, `pane`, `locked` or `null`; `keys` names `Down`, `Up` and
+`Enter`. No pane text and no account data.
+
+**What the board shows.** The collector's background look of "Resume after a usage limit" reads
+each pane once and classifies it for both features; the entry in `resume-scan.json` gains
+`account: {state, same_org, since}` (or `null`). `board resume --account` records the session's
+state right after it acts. A session with `account` shows the chip **Account switch: waiting to
+continue** (every viewer), counts as needing you (the Needs you column, the deck's HITL key and
+its `account switch` label, the office's waiting bench), and the details row **Account switch**:
+for owners **Continue on this account** with a confirm step when `same_org`, else **Answer in the
+session**. A banner lists the sessions on the dialog; owners get **Continue all on this account**
+for the same-organisation ones. When the operator session (operator.json's `operator_session`,
+else `BOARD`) is on the dialog, the "Operator offline" and "Operator watch is not running" banners
+add "Operator session is waiting on an account-switch dialog".
+
+**Alert.** When one or more sessions have been on the dialog for `alert_minutes` (10; 0 = never),
+one `warn` alert `account:dialog` ("N sessions waiting on an account-switch dialog: CP, QA"; session
+codes only, no account data) opens, without escalation or repeats. More or fewer sessions update
+its title without sending again; it resolves when none is left, and the next episode sends again.
+
+`fleet.yaml` (defaults shown; see `fleet.example.yaml`):
+```yaml
+account_switch:
+  lines: 40
+  bottom_lines: 3
+  block_lines: 20
+  footer_regex: 'enter to confirm\b.*\besc to (exit|cancel)'
+  title_regex: '^This session belongs to another account\s*$'
+  started_regex: '^Started as\b.*\((?P<org>[^()]*)\)\s*$'
+  logged_in_regex: '^Logged in as\b.*\((?P<org>[^()]*)\)\s*$'
+  exit_regex: '^(\d+\.\s*)?Exit Claude Code\s*$'
+  change_login_regex: '^(\d+\.\s*)?Change login\s*$'
+  copy_regex: '^(\d+\.\s*)?Copy to\b.*'
+  continue_regex: '^(\d+\.\s*)?Continue, and don.t ask again\b.*'
+  confirm_title_regex: '^Continue this session as\b.*'
+  confirm_continue_regex: '^(\d+\.\s*)?Continue\s*$'
+  confirm_back_regex: '^(\d+\.\s*)?Go back\s*$'
+  confirm_orgs_regex: 'started as\b.*?\((?P<a>[^()]*)\)\s*while you.re logged in as\b.*?\((?P<b>[^()]*)\)'
+  max_moves: 6
+  step_seconds: 5
+  confirm_seconds: 10
+  alert_minutes: 10
+```
+The look runs every `limit_resume.scan_seconds`. A pattern that does not compile falls back to its
+default.
 
 ## Remote Control
 

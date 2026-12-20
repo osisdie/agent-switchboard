@@ -832,6 +832,39 @@ def usage_alert(label, kid, pct, resets_ms, threshold, level):
             "title": "%s usage %d%% — %s — %s" % (label, int(pct), when, advice), "body": ""}
 
 
+ACCOUNT_KEY = "account:dialog"
+CODE_SAFE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,39}")
+
+
+def account_alert(sessions, now, minutes):
+    """One warn alert for the sessions on Claude Code's account-switch dialog for MINUTES or more
+    (the snapshot's `account`, lib/account_switch.py), else None. Session codes only: never an
+    account or organisation (the snapshot has none)."""
+    if not minutes or minutes <= 0:
+        return None
+    codes = sorted(str(s.get("code")) for s in sessions
+                   if isinstance(s, dict) and isinstance(s.get("account"), dict)
+                   and s["account"].get("state") in ("dialog", "confirm")
+                   and CODE_SAFE.fullmatch(str(s.get("code") or ""))
+                   and now - int(s["account"].get("since") or now) >= minutes * 60000)
+    if not codes:
+        return None
+    n = len(codes)
+    return {"level": "warn", "key": ACCOUNT_KEY, "kind": "account", "escalate": False, "repeat": False,
+            "title": "%d session%s waiting on an account-switch dialog: %s" % (n, "" if n == 1 else "s", ", ".join(codes[:12])
+                                                                              + (" …" if n > 12 else "")),
+            "body": "Claude Code asks whether to continue on the account now logged in. Continue from the board "
+                    "(same organisation only) or answer in the session."}
+
+
+def _account_minutes():
+    try:
+        v = (fleet.load_fleet().get("account_switch") or {}).get("alert_minutes")
+        return float(v if v is not None else fleet.DEFAULTS["account_switch"]["alert_minutes"])
+    except Exception:  # noqa: BLE001 - a broken config never stops the tick
+        return float(fleet.DEFAULTS["account_switch"]["alert_minutes"])
+
+
 def on_needs_you(session, decisions=None, **kw):
     return send(**needs_you_alert(session, decisions), **kw)
 
@@ -857,6 +890,7 @@ def _sync_snapshot(data, snap, now):
     pending = {d.get("id"): d for d in snap.get("decisions") or []
                if isinstance(d, dict) and d.get("status") == "pending"}
     lim = snap.get("limit") if isinstance(snap.get("limit"), dict) else None
+    acct = account_alert(sessions.values(), now, _account_minutes())
     for key, e in data.items():
         if e.get("resolved"):
             continue
@@ -868,6 +902,8 @@ def _sync_snapshot(data, snap, now):
             gone = key[len("decision:"):] not in pending
         elif key.startswith("limit:"):
             gone = not lim or "limit:%s" % lim.get("hit_at") != key
+        elif key == ACCOUNT_KEY:
+            gone = acct is None
         if gone:
             e["resolved"] = True
             if not e.get("acked_at"):
@@ -881,12 +917,17 @@ def _sync_snapshot(data, snap, now):
     if lim:
         n = sum(1 for d in pending.values())
         alerts.append(limit_alert(lim, n))
+    if acct:
+        alerts.append(acct)
     new = []
     for a in alerts:
         e = data.get(a["key"])
         if e is None or e.get("resolved"):
-            data[a["key"]] = _open_episode(e, a, now)
+            # a new account-switch episode sends again (one send per episode, not one ever)
+            data[a["key"]] = _open_episode(None if a["key"] == ACCOUNT_KEY else e, a, now)
             new.append(a["key"])
+        elif a["key"] == ACCOUNT_KEY and e.get("title") != guard.scrub(a["title"]):
+            e.update({"title": guard.scrub(a["title"]), "last_at": now})  # more or fewer sessions: no new send
         elif e.get("board") != a.get("board"):
             e["board"] = a.get("board")  # a session's next permission prompt: link to its card
     return new

@@ -151,6 +151,37 @@ DEFAULTS = {
                        r"|(5-hour|weekly|session|opus|sonnet) limit reached"
                        r"|automatic continue (was )?(cancelled|turned off|stopped|did not run)",
     },
+    # Continue after an account switch (lib/account_switch.py, `board resume --account`): Claude
+    # Code's "This session belongs to another account" dialog and its share-history confirm (2.1.x;
+    # adjust when they change). Every pattern is matched case-insensitively against a row's text
+    # (the cursor mark and the blanks around it removed). The collector's look shares
+    # limit_resume.scan_seconds. Account names and organisations are compared in memory only.
+    "account_switch": {
+        "lines": 40,
+        # The hint must be on one of the last bottom_lines non-blank lines of the screen, and the
+        # title within block_lines above it (the same text quoted in a transcript never counts).
+        "bottom_lines": 3,
+        "block_lines": 20,
+        "footer_regex": r"enter to confirm\b.*\besc to (exit|cancel)",
+        "title_regex": r"^This session belongs to another account\s*$",
+        # The organisation is the `org` group: the last "( … )" on the line.
+        "started_regex": r"^Started as\b.*\((?P<org>[^()]*)\)\s*$",
+        "logged_in_regex": r"^Logged in as\b.*\((?P<org>[^()]*)\)\s*$",
+        "exit_regex": r"^(\d+\.\s*)?Exit Claude Code\s*$",
+        "change_login_regex": r"^(\d+\.\s*)?Change login\s*$",
+        "copy_regex": r"^(\d+\.\s*)?Copy to\b.*",
+        "continue_regex": r"^(\d+\.\s*)?Continue, and don.t ask again\b.*",
+        "confirm_title_regex": r"^Continue this session as\b.*",
+        "confirm_continue_regex": r"^(\d+\.\s*)?Continue\s*$",
+        "confirm_back_regex": r"^(\d+\.\s*)?Go back\s*$",
+        # The confirm's text, read as one line: groups `a` and `b` are the two organisations.
+        "confirm_orgs_regex": r"started as\b.*?\((?P<a>[^()]*)\)\s*while you.re logged in as\b.*?\((?P<b>[^()]*)\)",
+        "max_moves": 6,
+        "step_seconds": 5,
+        "confirm_seconds": 10,
+        # One warn alert when sessions sit on the dialog this long (0: never).
+        "alert_minutes": 10,
+    },
     # Remote Control at start (bin/fleet-up): unset_do_not_track starts claude with
     # `env -u DO_NOT_TRACK` (Claude Code ignores Remote Control while DO_NOT_TRACK is set).
     "rc": {

@@ -1524,6 +1524,33 @@ both with a confirm step; Resume all resumes exactly the sessions the banner lis
 Claude Code changes its screens. Details: [docs/contract.md](docs/contract.md), "Resume after a
 usage limit".
 
+### Continue the sessions after an account switch
+
+When the machine's Claude login changes, every running session stops on its next turn at Claude
+Code's "This session belongs to another account" dialog. When both accounts are in the same
+organisation, continue them on the account now logged in:
+
+```bash
+board resume --account --all --dry-run   # which sessions are on the dialog, and the keys for each
+board resume --account --all             # continue them; the others are skipped
+board resume --account API               # this session
+```
+
+It moves the highlight to "Continue, and don't ask again", reads the pane back and presses Enter,
+then does the same for "Continue" on the share-history confirm ("Go Back" is preselected there).
+It never sends Escape (that exits Claude Code) and never presses Enter on "Exit Claude Code",
+"Change login", "Copy to …" or "Go Back". A different organisation, or one it cannot read, is
+refused: answer that one in the session. The account names and organisations are compared in
+memory only; nothing about them is stored, logged or shown, only whether they match.
+
+On the board such a session shows **Account switch: waiting to continue** and counts as needing
+you; the owner gets **Continue on this account** in its details and **Continue all on this
+account** in a banner, both with a confirm step. When the operator session is on the dialog, the
+"Operator offline" and "operator watch" banners say so. One `warn` alert goes out when sessions
+stay on the dialog for 10 minutes (`account_switch.alert_minutes`). Patterns: `fleet.yaml
+account_switch`. Details: [docs/contract.md](docs/contract.md), "Continue after an account
+switch".
+
 ## Two channels: self-hosted and Artifact (recommended: both)
 
 The board page (`artifact/board.html`) has two data adapters, and it picks one when it loads:
@@ -1979,6 +2006,7 @@ scripts/setup-dev.sh   # points git at .githooks/ (core.hooksPath) and checks th
 | `lib/rc.py` | Remote Control on/off: the owner's choice per session or for all (`board rc`), what fleet-up passes at start, and applying it to idle running sessions (typed `/remote-control`, checked on screen) |
 | `lib/actions.py` | Session actions: the allowlisted slash commands (`/compact`, `/remote-control`) typed into idle sessions with press-style checks, the compact queue and the collector's hand-off (`board session`) |
 | `lib/resume.py` | Resume after a usage limit: recognizes Claude's limit screens in a pane (patterns in `fleet.yaml limit_resume`), sends the fewest keys and the resume prompt, re-checking the screen between keys (`board resume`); the collector's throttled look for the card's "usage limit" chip |
+| `lib/account_switch.py` | Continue after an account switch: recognizes Claude Code's account-switch dialog and its confirm (patterns in `fleet.yaml account_switch`), compares the two organisations in memory, and walks the highlight to "continue" with a read-back before each Enter (`board resume --account`) |
 | `hooks/board-statusline-tap.sh` | Statusline wrapper that records 5h/weekly usage to `usage.json` without changing your statusline |
 | `hooks/tab-bell.sh` | Opt-in Notification hook: rings the bell of the session's tmux pane when it needs you, always exits 0 |
 | `bin/fleet-up` | Idempotent fleet launcher from `fleet.yaml` (also starts `board-serve` with `serve.enabled`) |

@@ -124,6 +124,12 @@
 #                                              prompt typed (fleet.yaml limit_resume); nothing sent
 #                                              when the screen is no known limit state
 #   board resume --scan [--json]               the limit state of every running pane (read-only)
+#   board resume --account CODE [CODE...]|--all|--scan [--dry-run] [--by NAME] [--json]
+#                                              continue sessions stuck on Claude Code's account-switch
+#                                              dialog ("This session belongs to another account") on
+#                                              the account now logged in: same organisation only; the
+#                                              highlight moved and re-checked before each Enter
+#                                              (fleet.yaml account_switch); nothing sent otherwise
 #   board message send --to CODE|triage|all [--by WHO] [--attach IMAGE]... "text"|-
 #                                              create a board message (screened by the secret
 #                                              guard: a secret request is held, not relayed;
@@ -492,6 +498,7 @@ sub_usage() {  # sub_usage COMMAND [SUBCOMMAND]
     resume) echo "usage: board resume CODE [CODE...] [--dry-run] [--by NAME] [--json]"
         echo "       board resume --all [--dry-run] [--by NAME] [--json]"
         echo "       board resume --scan [--json]"
+        echo "       board resume --account CODE [CODE...]|--all|--scan [--dry-run] [--by NAME] [--json]"
         echo "  resume a session stuck on a usage limit once quota is back (another account, or the reset)."
         echo "  The pane is read and must show one of Claude's limit screens (fleet.yaml limit_resume):"
         echo "  the limit dialog (with a limit notice; closed with Escape, its own \"Stop\"; never a row),"
@@ -501,7 +508,12 @@ sub_usage() {  # sub_usage COMMAND [SUBCOMMAND]
         echo "  --all: only the sessions whose screen shows a limit; the rest are reported as skipped."
         echo "  --dry-run: the screen's state and the first keys, nothing sent. Every attempt is in events.jsonl."
         echo "  Exit 3: refused, nothing sent (not at a usage limit, offline, pane mismatch, busy);"
-        echo "  5: keys sent, prompt not submitted; 6: submitted but not confirmed, or still at the limit." ;;
+        echo "  5: keys sent, prompt not submitted; 6: submitted but not confirmed, or still at the limit."
+        echo "  --account: Claude Code's account-switch dialog instead (fleet.yaml account_switch). Only when"
+        echo "  both accounts are in the same organisation: the highlight moves to \"Continue, and don't ask"
+        echo "  again\", is read back, Enter; then \"Continue\" on the confirm, read back, Enter. Never Escape,"
+        echo "  never Enter on Exit, Change login, Copy or Go Back. Exit 3: refused (not on the dialog,"
+        echo "  other organisation, offline, pane, busy); 5: partial; 6: the dialog did not close." ;;
     doctor) echo "usage: board doctor"
         echo "  check dependencies, config, hook installation and the collector" ;;
     away) echo "usage: board away on --by WHO --said \"owner's words\"|--said-file PATH [--replace]"

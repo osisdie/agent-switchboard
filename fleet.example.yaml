@@ -35,6 +35,20 @@ resume_fallback_seconds: 15   # fleet-up: start fresh only if `claude -r NAME` e
 #   wait_regex: 'continuing (automatically|shortly)\b.*esc to cancel'
 #   ready_regex: 'press enter to continue'
 #   prefill: continue
+# Continue after an account switch (`board resume --account CODE...|--all`, the board's "Continue
+# on this account" button; owners only, same organisation only; docs/contract.md "Continue after
+# an account switch"). Patterns are case-insensitive Python regexes for Claude Code 2.1.x.
+# account_switch:
+#   alert_minutes: 10           # one warn alert when sessions sit on the dialog this long; 0 = never
+#   confirm_seconds: 10         # how long to wait for the confirm screen, and for the dialog to close
+#   step_seconds: 5             # how long to wait for the highlight to move after Down / Up
+#   max_moves: 6
+#   title_regex: '^This session belongs to another account\s*$'
+#   started_regex: '^Started as\b.*\((?P<org>[^()]*)\)\s*$'
+#   logged_in_regex: '^Logged in as\b.*\((?P<org>[^()]*)\)\s*$'
+#   continue_regex: '^(\d+\.\s*)?Continue, and don.t ask again\b.*'
+#   confirm_title_regex: '^Continue this session as\b.*'
+#   footer_regex: 'enter to confirm\b.*\besc to (exit|cancel)'
 
 # Who may decide: board user ids (the artifact page's user.id()), or with the self-hosted board
 # emails and "local".

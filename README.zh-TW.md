@@ -1339,6 +1339,28 @@ Continue where you left off.」），確認輸入框裡的文字無誤後才按 
 `limit_resume`；Claude Code 改版換了畫面時再調整。詳見 [docs/contract.md](docs/contract.md) 的
 「Resume after a usage limit」。
 
+### 切換帳號後讓 session 繼續
+
+這台機器的 Claude 登入帳號一換，每個執行中的 session 下一輪都會停在 Claude Code 的「This session
+belongs to another account」對話框。兩個帳號屬於同一個組織時，可以讓它們改用目前登入的帳號繼續：
+
+```bash
+board resume --account --all --dry-run   # 哪些 session 停在對話框，以及各自會送的按鍵
+board resume --account --all             # 讓它們繼續；其他 session 會略過
+board resume --account API               # 只處理這個 session
+```
+
+它會把反白移到「Continue, and don't ask again」，讀回畫面確認後才按 Enter；接著在分享歷史的確認畫面
+（預設反白在「Go Back」）用同樣的方式選「Continue」。它絕不送 Escape（那會結束 Claude Code），也絕不在
+「Exit Claude Code」、「Change login」、「Copy to …」或「Go Back」上按 Enter。組織不同或讀不出組織時會拒絕，
+請到 session 裡自己回答。帳號名稱和組織只在記憶體裡比對，不會儲存、記錄或顯示，只留下「是否相同」。
+
+在看板上，這種 session 會顯示 **切換帳號：等待繼續**，並算成需要你處理；擁有者可以在詳情裡按
+**用這個帳號繼續**，或在橫幅上按 **全部用這個帳號繼續**，兩者都有確認步驟。operator session 停在對話框時，
+「Operator 離線」和「operator watch」橫幅也會說明。session 停在對話框超過 10 分鐘時會送一則 `warn` 告警
+（`account_switch.alert_minutes`）。比對樣式在 `fleet.yaml` 的 `account_switch`。詳見
+[docs/contract.md](docs/contract.md) 的「Continue after an account switch」。
+
 <a id="two-channels-self-hosted-and-artifact-recommended-both"></a>
 
 ## 兩種通道：自架與 Artifact（建議兩者並用）
@@ -1747,6 +1769,7 @@ scripts/setup-dev.sh   # points git at .githooks/ (core.hooksPath) and checks th
 | `lib/rc.py` | Remote Control 開關：主人對單一或所有 session 的設定（`board rc`）、fleet-up 啟動時要不要加旗標，以及套用到閒置中的執行中 session（輸入 `/remote-control` 並在畫面上確認） |
 | `lib/actions.py` | Session 動作：在閒置的 session 輸入白名單內的斜線指令（`/compact`、`/remote-control`），附 press 式檢查、壓縮佇列與收集器的接手（`board session`） |
 | `lib/resume.py` | 用量上限後繼續：在 pane 中辨認 Claude 的上限畫面（比對樣式在 `fleet.yaml limit_resume`），送出最少的按鍵與繼續提示，每按一鍵都重新確認畫面（`board resume`）；也供收集器定期查看，給卡片的「用量上限」標籤用 |
+| `lib/account_switch.py` | 切換帳號後繼續：辨認 Claude Code 的切換帳號對話框和確認畫面（比對樣式在 `fleet.yaml account_switch`），只在記憶體裡比對兩個組織，把反白移到「繼續」並在每次按 Enter 前讀回確認（`board resume --account`） |
 | `hooks/board-statusline-tap.sh` | statusline 包裝器，把 5h／每週用量記錄到 `usage.json`，不改變你的 statusline |
 | `hooks/tab-bell.sh` | 選用的 Notification hook：session 需要你時讓它的 tmux pane 響鈴，一律 exit 0 |
 | `bin/fleet-up` | 依 `fleet.yaml` 啟動整組 session 的冪等啟動器（設定 `serve.enabled` 時也會啟動 `board-serve`） |

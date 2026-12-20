@@ -43,6 +43,8 @@ Usage: collect.py [--no-notify] [--baseline] [--verbose] [--apply-rc] [--scan-li
   since}) on the rows whose pane showed one of Claude's limit screens at the last look
   ($BOARD_HOME/resume-scan.json). With --scan-limits (the looping board-collect passes it) the
   running panes are read again (tmux capture-pane, read-only) every limit_resume.scan_seconds.
+  The same capture gives `account` ({state: dialog|confirm, same_org, since}, lib/account_switch.py)
+  on the rows stuck on Claude Code's account-switch dialog; no account data is kept.
 - Scheduling decision: every run feeds the tasks, the session states and resources.json to
   lib/scheduler.py (a pure function) and writes $BOARD_HOME/scheduler.json only when the decision
   changed; jam episodes and advisory delivery live in schedule-state.json (lib/advisories.py).
@@ -813,7 +815,7 @@ def main(argv):
     except (OSError, ValueError) as exc:  # never breaks the collector
         if verbose:
             print("rc: %s" % exc)
-    try:  # sessions stuck on a usage limit (lib/resume.py): `limit` on their rows
+    try:  # usage limit (lib/resume.py) and account-switch dialog: `limit` / `account` on rows
         resume.annotate(sessions, cfg, home, now, do_scan="--scan-limits" in argv)
     except Exception as exc:  # noqa: BLE001 - never breaks the collector
         if verbose:
