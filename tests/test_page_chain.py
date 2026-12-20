@@ -203,6 +203,15 @@ def fixtures(home, pages=0):
             "options": ["yes", "no"], "status": "answered", "answer": "yes", "answered_by": "local",
             "answered_at": now - (99 + i) * m, "created_at": now - (100 + i) * m})
     if pages:
+        # sessions no longer on the board, named as CODE_RE allows: lower case and tmux's default "0"
+        w(os.path.join(home, "decisions", "d-1700000400-lc1.json"), {
+            "id": "d-1700000400-lc1", "kind": "question", "from": "web", "question": "Ended sessions ask?",
+            "options": ["yes", "no"], "status": "answered", "answer": "yes", "answered_by": "local",
+            "answered_at": now - 60 * m, "created_at": now - 70 * m})
+        w(os.path.join(home, "advice", "d-1700000400-lc1.json"), {
+            "decision_id": "d-1700000400-lc1", "from": "0", "participants": ["0", "web"], "option": "yes",
+            "recommendation": "yes", "created_at": now - 68 * m, "updated_at": now - 65 * m,
+            "stances": [{"by": "0", "stance": "recommend", "at": now - 68 * m}, {"by": "web", "stance": "agree", "note": "ok", "at": now - 65 * m}]})
         w(os.path.join(home, "decisions", "d-1700000300-perm1.json"), {
             "id": "d-1700000300-perm1", "kind": "permission", "from": "OPS", "tool_name": "Bash", "summary": "make deploy",
             "status": "answered", "answer": "allow", "answered_by": "local", "answered_at": now - 41 * m, "created_at": now - 42 * m})
@@ -636,6 +645,17 @@ def main():
             g = pg.evaluate(GRAPH_JS)
             check("approver graph: the note-only session has a lane, notes dashed", "OPS" in g["heads"]
                   and len([n for n in g["nodes"] if "informal" in n["cls"]]) == 2 and [e for e in g["edges"] if "informal" in e["cls"]], (g["heads"], g["nodes"]))
+            v = go(pg, base + "/?chain=d-1700000400-lc1", 1800)
+            chips = pg.evaluate("() => [...document.querySelectorAll('#chain-body .ch-q .code-chip, #chain-tl .code-chip')].map((e) => e.textContent)")
+            check("ended sessions (web, 0) keep their codes in the timeline", chips[:1] == ["web"] and {"web", "0"} <= set(chips) and "someone" not in v["body"], (chips, v["body"][:300]))
+            pg.click("#chain-tab-committee")
+            v = pg.evaluate(VIEW_JS)
+            check("  and in the committee table", {r[0] for r in v["rows"]} == {"web", "0"}, v["rows"])
+            pg.click("#chain-tab-graph")
+            g = pg.evaluate(GRAPH_JS)
+            check("  and as graph lanes and labels", g["heads"][:2] == ["web", "0"]
+                  and any(n["label"].split(" · ")[1] == "0" for n in g["nodes"] if n["id"].startswith("st:")), (g["heads"], [n["label"] for n in g["nodes"]]))
+            v = go(pg, base + "/?d=d-1700000000-done1", 1800)
             pg.click("#chain-close")
             pg.evaluate("() => { const d = document.getElementById('dec-history'); d.hidden = false; d.open = true; }")
             pg.click("#dec-history-list button.trace-btn >> nth=0")
@@ -647,7 +667,7 @@ def main():
             ctx.close()
 
             print("local board-serve: the decision log")
-            ctx = browser.new_context(viewport={"width": 1280, "height": 900}, timezone_id="America/New_York")
+            ctx = browser.new_context(viewport={"width": 1280, "height": 900}, timezone_id="America/New_York", locale="en-US")
             pg = new_page(ctx)
             pg.add_init_script("try { if (!sessionStorage.getItem('t')) { sessionStorage.setItem('t', '1');"
                                " localStorage.setItem('switchboard.decisionLog', JSON.stringify({ open: true, f: { since: '0099-01-01', session: 'A/B' } })); } } catch (e) {}")
@@ -661,15 +681,30 @@ def main():
             check("live log: a stored day before 1970 and a session with \"/\" are not restored", got == ["", ""], got)
             asked = []
             pg.on("request", lambda r: asked.append(r.url) if "/api/chains?" in r.url else None)
-            pg.fill("#dlog-bar input[data-f=since]", "2026-03-08")
-            pg.fill("#dlog-bar input[data-f=until]", "2026-03-08")
+            # typed key by key, as a person does: the year passes through 0002, 0020, 0202 on the way
+            for k in ("since", "until"):
+                pg.focus("#dlog-bar input[data-f=%s]" % k)
+                pg.keyboard.type("03082026", delay=40)
             pg.wait_for_timeout(800)
+            got = pg.evaluate("() => [...document.querySelectorAll('#dlog-bar input[type=date]')].map((e) => e.value)")
+            check("live log: a day typed digit by digit sticks (never cleared on the way)", got == ["2026-03-08", "2026-03-08"], got)
             qs = dict(x.split("=", 1) for x in asked[-1].split("?", 1)[1].split("&")) if asked else {}
-            check("live log: a 23-hour DST day is from its first to its last millisecond", qs and int(qs["until"]) - int(qs["since"]) == 23 * 3600000 - 1, qs)
+            check("live log: a 23-hour DST day is from its first to its last millisecond", "since" in qs and "until" in qs
+                  and int(qs["until"]) - int(qs["since"]) == 23 * 3600000 - 1, qs)
+            check("live log: no request ever carried a pre-1970 day", not any(re.search(r"(since|until)=-", u) for u in asked), [u for u in asked if "-" in u.split("?")[1]][:2])
+            pg.focus("#dlog-bar input[data-f=since]")
+            pg.keyboard.press("Tab")
+            pg.keyboard.press("Tab")
+            pg.keyboard.type("1999", delay=40)
+            pg.wait_for_timeout(800)
+            check("live log: editing just the year", pg.evaluate("() => document.querySelector('#dlog-bar input[data-f=since]').value") == "1999-03-08"
+                  and "since=920" in asked[-1], asked[-1:])
             pg.fill("#dlog-bar input[data-f=since]", "0099-12-31")
             pg.wait_for_timeout(800)
-            check("live log: a day before 1970 is dropped, never sent", "since=" not in asked[-1]
-                  and pg.evaluate("() => document.querySelector('#dlog-bar input[data-f=since]').value") == "", asked[-1:])
+            check("live log: a day before 1970 is dropped, never sent or kept", "since=" not in asked[-1]
+                  and pg.evaluate("() => JSON.parse(localStorage.getItem('switchboard.decisionLog')).f.since") == "", asked[-1:])
+            pg.focus("#dlog-bar input[data-f=q]")
+            check("  and cleared from the field when it is left", pg.evaluate("() => document.querySelector('#dlog-bar input[data-f=since]').value") == "")
             ctx.close()
 
             ctx = browser.new_context(viewport={"width": 1280, "height": 900})
@@ -687,8 +722,8 @@ def main():
             pg.click("#dlog-more")
             pg.wait_for_timeout(800)
             lg = pg.evaluate(LOG_JS)
-            check("live log: Load more follows the next cursor", "before=" in asked[-1] and len(lg["ids"]) == 31 and lg["ids"][:25] == first
-                  and len(set(lg["ids"])) == 31 and not lg["more"], (asked[-1:], len(lg["ids"])))
+            check("live log: Load more follows the next cursor", "before=" in asked[-1] and len(lg["ids"]) == 32 and lg["ids"][:25] == first
+                  and len(set(lg["ids"])) == 32 and not lg["more"], (asked[-1:], len(lg["ids"])))
             check("live log: focus stays in the list after the last page", pg.evaluate("() => !!document.activeElement.closest('#dec-history-list')"))
             pg.select_option("#dlog-bar select[data-f=kind]", "all")
             pg.wait_for_timeout(800)

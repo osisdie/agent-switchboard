@@ -4122,7 +4122,8 @@ lanes, and only answers given from the command line, whose emails the mirror mas
 "approver" before the page saw them, share one lane.
 
 **Who a record shows** (the drawer's timeline, committee table and graph alike): a session code as
-it is; "you" for the viewer; "an approver" or "a release manager" for an id the operator lists
+it is, in any case and even after the session ended (a code is any `s:<CODE>` end of an edge, a
+committee row or participant, and the author of a stance, vote, note, consensus item or topic); "you" for the viewer; "an approver" or "a release manager" for an id the operator lists
 (`owner_id`, `approver_ids`, `release_manager_ids`, as in the approvals log); a label board-serve
 masked an email to as it is; an email (an owner on board-serve) without its `board:`/`cli:` prefix;
 any other id "an editor" on the claude.ai Artifact board and in the demo, "someone" elsewhere. A
@@ -4139,7 +4140,8 @@ the page.
 is the last 12 answered, relayed or expired decisions from the state, as before. "Search and filter
 the decision log" opens a filter bar: session, status, committee or not, red lines only, from / to
 (days in the viewer's time zone, on `created_at`, from that day's first to its last millisecond;
-a day before 1970 is dropped), kind and a keyword. Kind defaults to every kind
+a day before 1970 is neither kept nor sent; the field is not rewritten while it is typed in, and
+such a day still in it is cleared when it is left), kind and a keyword. Kind defaults to every kind
 but permission prompts ("Everything" brings them back). On board-serve the rows come from `GET
 /api/chains` 25 at a time with these filters (`permissions=0` by default, `red_line=1`, `since` and
 `until` in epoch ms, `q`), and "Load more" asks for the next page with the `before` cursor from

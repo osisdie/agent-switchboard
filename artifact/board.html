@@ -3603,12 +3603,12 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     const sel = (k, label, opts) => h('label', null, tr(label),
       h('select', { dataset: { f: k }, onchange: (e) => dlogChanged(k, e.target.value) },
         opts.map(([v, t, raw]) => h('option', { value: v, selected: DLOG.f[k] === v ? true : null, text: raw ? t : tr(t) }))));
-    // a day board-serve cannot take (malformed, before 1970) is dropped, never sent or kept
-    const day = (k, label) => h('label', null, tr(label), h('input', { type: 'date', value: DLOG.f[k], dataset: { f: k }, onchange: (e) => {
-      const v = dlogDay(e.target.value) != null ? e.target.value : '';
-      if (v !== e.target.value) e.target.value = v;
-      dlogChanged(k, v);
-    } }));
+    // A day board-serve cannot take (malformed, before 1970) is neither kept nor sent. The field is
+    // never rewritten while it is being edited: typing a year digit by digit passes through years
+    // like 0002. An invalid day still showing when the field is left is cleared then.
+    const day = (k, label) => h('label', null, tr(label), h('input', { type: 'date', value: DLOG.f[k], dataset: { f: k },
+      onchange: (e) => { const v = dlogDay(e.target.value) != null ? e.target.value : ''; if (v !== DLOG.f[k]) dlogChanged(k, v); },
+      onblur: (e) => { if (e.target.value && dlogDay(e.target.value) == null) e.target.value = ''; } }));
     bar.append(
       sel('session', 'Session', [['', 'Any session']].concat(codes.map((c) => [c, c, true]))),
       sel('status', 'Status', DLOG_STATUS),
@@ -8224,7 +8224,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   // answers) and informal discussion notes look different, and a note never counts as a stance.
   // Non-modal: the board stays usable behind it.
   const CHAIN_RE = /^(?:[dcm]-[0-9]+-[a-z0-9]+|t-[0-9]+-[0-9a-f]{6})$/;
-  const CH = { id: null, data: null, state: 'idle', tab: 'timeline', filter: 'all', why: '', seq: 0, from: null, hl: null };
+  const CH = { id: null, data: null, state: 'idle', tab: 'timeline', filter: 'all', why: '', seq: 0, from: null, hl: null, codes: null };
   const NOTE_KIND = { propose: 'proposal', comment: 'comment', support: 'support', concern: 'concern', question: 'question', link: 'link' };
   const CH_ROLE = { asker: 'asking session', recommender: 'recommender', asked: 'was asked' };
   const CH_STANCE = { recommend: 'recommends', agree: 'agrees', object: 'objects', silent: 'no stance yet', not_asked: 'not asked (discussion only)' };
@@ -8367,15 +8367,32 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   }
 
   /* rendering */
+  // The session codes of one chain: every s:<CODE> edge end, the committee rows and participants,
+  // the root's participants, and who made a record only a session makes (a stance, a vote, a note,
+  // a consensus item, a topic). An ended session ("web", tmux's "0") is still a code here.
+  const CH_SESSION_TYPES = new Set(['stance', 'vote', 'note', 'consensus', 'topic']);
+  function chainCodes(c) {
+    const out = new Set(), put = (v) => { v = str(v).trim(); if (v) out.add(v); };
+    for (const e of objs(c && c.edges)) for (const end of [e.from, e.to]) if (str(end).startsWith('s:')) put(str(end).slice(2));
+    for (const n of chainNodes(c)) {
+      if (CH_SESSION_TYPES.has(str(n.type))) put(n.by);
+      if (Array.isArray(n.participants)) n.participants.forEach(put);
+    }
+    for (const r of objs(c && c.committee && c.committee.rows)) put(r.session);
+    if (c && c.root && Array.isArray(c.root.participants)) c.root.participants.forEach(put);
+    return out;
+  }
   // Who made a record, for display: a session code stays; "you" for the viewer; an approver or
   // release manager the operator lists gets that role (the approvals log's wording); the labels
   // board-serve masks emails to stay; an email (an owner on board-serve sees them) stays without
   // its board:/cli: prefix; any other id (a claude.ai user id) is "an editor" on the Artifact
   // board and in the demo, "someone" elsewhere. Never a raw user id.
   const CH_LABELS = new Set(['owner', 'approver', 'release manager', 'asker', 'viewer', 'someone', 'local', 'BOARD']);
-  function chainPerson(by) {
+  function chainPerson(by, codes) {
     const raw = str(by).trim(), v = raw.replace(/^(?:board|cli):/i, '');
     if (!v) return '?';
+    const known = codes || CH.codes;
+    if (known && known.has(raw)) return raw;   // a session of this chain, ended or not, any case
     if ((S.me && (raw === S.me || v === S.me)) || v === 'you') return tr('you');
     if (v === 'committee') return tr('committee');
     if (CH_LABELS.has(v) || S.sessions.some((x) => str(x.code) === v) || /^[A-Z][A-Z0-9_./-]{0,63}$/.test(v)) return v;
@@ -8535,7 +8552,9 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       // the other end: the edge this record makes, else the one that leads to it, else the root
       let other = null, from = true, dashed = t === 'note';
       const oe = (out.get(str(n.id)) || []).find((x) => lane(x.to));
-      const ie = (inn.get(str(n.id)) || []).find((x) => !str(x.from).startsWith('s:') && lane(x.from));
+      // an incoming edge only places a follow-up (a task, a ticket, a PR, a link): a question, a message
+      // or a consensus item starts the chain, and an answer pointing at it is the answer's arrow, not its own
+      const ie = CHG_FOLLOW.has(t) ? (inn.get(str(n.id)) || []).find((x) => !str(x.from).startsWith('s:') && lane(x.from)) : null;
       if (t === 'relay' && str(n.to)) other = 's:' + str(n.to);
       else if (oe) { other = lane(oe.to); dashed = dashed || oe.note === true || oe.formal === false; }
       else if (ie) { other = lane(ie.from); from = false; dashed = dashed || ie.note === true || ie.formal === false; }
@@ -8652,6 +8671,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     const c = CH.data;
     if (CH.state !== 'ok' || !c || !c.root) { box.append(h('p', { class: 'ch-note', text: tr('No chain for this id on this board.') })); return; }
     const r = c.root, nodes = chainNodes(c);
+    CH.codes = chainCodes(c);
     const cm = nodes.find((n) => n.type === 'committee');
     const kindText = r.kind === 'consensus' ? tr('proposed by consensus') : r.kind === 'message' ? tr('message') : r.kind === 'topic' ? tr('opened a topic') : tr('asked');
     const outcome = [];
