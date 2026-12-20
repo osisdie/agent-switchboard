@@ -249,7 +249,7 @@ def main():
             pg = new_page(390, "try{localStorage.setItem('switchboard.lang','zh-TW')}catch(e){}", dark=True)
             pg.wait_for_function("() => !document.getElementById('cmt-decided').hidden", timeout=8000)
             v = pg.evaluate(VIEW_JS)
-            check("zh-TW heading and marks", v["head"] == "你不在時做出的決定" and any(r["red"] == "紅線 · production gate" for r in v["rows"])
+            check("zh-TW heading and marks", v["head"] == "你不在時做出的決定" and any(r["red"] == "紅線 · production 關卡" for r in v["rows"])
                   and any("同意：API, OPS" in r["text"] for r in v["rows"]), v)
             check("  the history tag in zh-TW", "由委員會決定" in v["hist"], v["hist"][:200])
             check("  why and reasons in zh-TW", any((r["why"] or "").startswith("理由：") and (r["notes"] or "").startswith("各 session 的理由：")

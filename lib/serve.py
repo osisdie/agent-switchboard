@@ -86,7 +86,7 @@ listeners (docs/contract.md, "Local adapter API"):
                                        (lib/releases.py; X-Board: 1, no cross-site Sec-Fetch-Site;
                                        any board reader; read-only, never deploys or approves);
                                        adds what the operator's release probes found
-  GET  /api/chains?before=&limit=&session=&status=&committee=&kind=&since=&until=&q=
+  GET  /api/chains?before=&limit=&session=&status=&committee=&red_line=&permissions=&kind=&since=&until=&q=
                                        decision chains, one row per root, newest first; and
   GET  /api/chains/<id>                one chain (d-/c-/m-/t-…): {root, nodes, edges, committee,
                                        notes_hidden, truncated} (lib/chain.py; X-Board: 1, no
@@ -1433,11 +1433,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return self.send_json(200, self.viewer_mask(guard.scrub_tree(out), ident, via, cfg))
 
     def chains_get(self, raw_id, ident, via):
-        """GET /api/chains?before=&limit=&session=&status=&committee=&kind=&since=&until=&q= (one row
-        per root, newest first) and GET /api/chains/<id> (one decision chain), read-only (lib/chain.py).
-        Any identity that may read the board, like GET /api/done-tickets. Ticket text for deciders
-        only; discussion notes per fleet.yaml chain.notes_visible_to (deciders by default; a t- topic
-        is a 404 for anyone else, like a missing one); emails for owners only (viewer_mask)."""
+        """GET /api/chains?before=&limit=&session=&status=&committee=&red_line=&permissions=&kind=&since=
+        &until=&q= (one row per root, newest first) and GET /api/chains/<id> (one decision chain),
+        read-only (lib/chain.py). Any identity that may read the board, like GET /api/done-tickets.
+        Ticket text for deciders only; discussion notes per fleet.yaml chain.notes_visible_to
+        (deciders by default; a t- topic is a 404 for anyone else, like a missing one); emails for
+        owners only (viewer_mask)."""
         cfg = fleet.load_fleet()
         reader = match_id(ident, sorted(deciders(cfg))) is not None
         notes_ok = chain.notes_ok(cfg, reader)

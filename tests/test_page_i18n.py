@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """tests/test_page_i18n.py — optional headless check of the language toggle in artifact/board.html.
 
-With the demo data, every surface is opened (banners, decision cards and a confirm row, tasks,
-expanded session cards, resources, threads, consensus votes, approvals, the Notifications and
-Info dialogs, the profile menu, the usage popover, a toast). Then every text node and every
-title / placeholder / aria-label is checked:
+With the demo data, every surface is opened (banners, decision cards and a confirm row, the
+decision log with its filters, tasks, expanded session cards, resources, threads, consensus votes,
+approvals, the Notifications and Info dialogs, the profile menu, the usage popover, a toast). Then
+every text node and every title / placeholder / aria-label is checked:
   - in 繁體中文, none matches an English UI string of the dictionary (templates included);
   - in English, none matches a Chinese one;
   - data (questions, titles, session codes) stays as it is in both;
@@ -94,6 +94,8 @@ def open_everything(pg):
     for b in pg.query_selector_all(".scard-toggle"):
         b.click()
     pg.evaluate("() => { const d = document.getElementById('dec-history'); if (d) { d.hidden = false; d.open = true; } }")
+    # the decision log (Recent decisions, expanded): its filter bar and rows (kept open across a reload)
+    pg.evaluate("() => { const t = document.getElementById('dlog-toggle'); if (t && t.getAttribute('aria-expanded') !== 'true') t.click(); }")
     pg.evaluate("() => document.querySelectorAll('.ccard details').forEach((d) => { d.open = true; })")
     pg.click('#dec-d-1-demo button:has-text("' + pg.evaluate("() => document.querySelector('#dec-d-1-demo .opts .btn').textContent") + '")')
     pg.hover("#usage")

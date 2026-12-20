@@ -928,6 +928,11 @@ pomodoro:                 # fleet.yaml；全部選填
   討論紀錄只有 approver 和 release manager 看得到（fleet.yaml 的 `chain.notes_visible_to`），其他人只看到
   隱藏了幾則。`?chain=<id>` 可以直接打開；`?d=` 連到已經回答的提問時，會改開它的決策鏈，不再只顯示提示。
   claude.ai Artifact 上的決策鏈只有看板上有的紀錄，可能不完整。
+  第三個分頁是**關係圖**：泳道式的序列圖，每位參與者一欄、每筆紀錄一列（正式紀錄是實線，討論紀錄是虛線；
+  超過七欄時，其餘的併成「其他」）。每筆紀錄都是按鈕，按下去會跳到時間軸上的那一筆。
+- **決策紀錄**。「最近的決策」仍然列出最近 12 筆。按「搜尋與篩選決策紀錄」會出現篩選條件（session、狀態、
+  委員會、紅線、日期、種類和關鍵字）；在 board-serve 上可以用「載入更多」翻完所有決策鏈。權限提示預設不列，
+  要看再選。篩選條件會記在這個瀏覽器裡。claude.ai Artifact 上只篩選看板上有的紀錄。
 
 詳見 [`docs/contract.md`](docs/contract.md) 的「Owner away & consensus」、「Committee advice」、
 「Committee decisions」、「Discussion notes」與「Decision chains」。

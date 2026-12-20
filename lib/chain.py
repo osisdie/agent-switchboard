@@ -6,7 +6,8 @@ topic came about and what followed, derived from the records that already exist 
   build(home, root, reader, notes_ok)    one chain: {root, nodes, edges, committee, notes_hidden,
                                          truncated}; None when the root does not exist for this
                                          viewer (a t- topic for someone who may not read notes)
-  listing(home, reader, notes_ok, ...)   one row per root, newest first (GET /api/chains)
+  listing(home, reader, notes_ok, ...)   one row per root, newest first (GET /api/chains; filters
+                                         include red_line and permissions=0 for the board's log)
   notes_visible_to(cfg)                  "deciders" (default) or "viewers"; anything else fails closed
 
 What a chain may carry (the privacy rules):
@@ -27,6 +28,9 @@ What a chain may carry (the privacy rules):
   `notes_hidden: N`. listing() then leaves out t- roots and note-only message roots, and its
   search runs on what the viewer gets.
 - Notes are information, never stances: they carry formal: false and never count in the stats.
+- A node made by someone who is not a session code gets `lane`, an opaque per-chain key ("p1",
+  "p2", ...) set before the viewer mask, so the board's graph keeps two people masked to the same
+  label in two lanes without learning who they are.
 - events.jsonl is never read.
 
 Caps: replies, latest REPLIES_PER_THREAD per thread; stance history, the latest STANCES_PER_SESSION
@@ -852,7 +856,7 @@ STRUCT_KEYS = frozenset((
     "dir", "target", "role", "binding", "formal", "latest", "depth", "refs", "reply_to", "topic", "thread",
     "decision", "state", "relay", "note_kind", "how", "source", "stage", "gate", "status_reason", "release_kind",
     "repo", "tag", "env", "session", "participants", "relayed_to", "routed_to", "asker", "event", "mode",
-    "red_lines", "asked_kind", "answered_via", "notes_visible", "away_route"))
+    "red_lines", "asked_kind", "answered_via", "notes_visible", "away_route", "lane"))
 
 
 def _structural(k):
@@ -884,6 +888,23 @@ def _replace_hidden(obj, hidden):
             return [walk(v, struct) for v in o]
         return o
     return walk(obj)
+
+
+PERSON_PREFIX_RE = re.compile(r"^(?:board|cli):", re.I)
+
+
+def _person_lanes(nodes):
+    """The graph's lane key for every node made by someone who is not a session code (an email, a
+    prefixed identity): board-serve masks those to role labels per viewer, and two approvers both
+    shown as "approver" must still be two lanes. `lane` ("p1", "p2", ... in order of first
+    appearance in this chain) says only which nodes share a person, never who."""
+    seen = {}
+    for n in nodes:
+        by = n.get("by")
+        if isinstance(by, str) and by.strip() and not CODE_RE.fullmatch(by.strip()):
+            k = PERSON_PREFIX_RE.sub("", by.strip()).lower()
+            n["lane"] = seen.setdefault(k, "p%d" % (len(seen) + 1))
+    return nodes
 
 
 def _node_order(n):
@@ -970,7 +991,7 @@ def build(home, root, reader, notes_ok, now=None):
     table = ch.committee_table(kind, root) if kind in ("decision", "consensus") else None
     root_out = root_row(data, root, reader, notes_ok, now, ch.advice_view if hasattr(ch, "advice_view") else None,
                         by_sid=ch.by_sid)
-    out = {"root": root_out, "nodes": sorted(ch.nodes.values(), key=_node_order),
+    out = {"root": root_out, "nodes": _person_lanes(sorted(ch.nodes.values(), key=_node_order)),
            "edges": ch.edges, "committee": table, "notes_hidden": 0 if notes_ok else notes_total,
            "truncated": ch.truncated if notes_ok else dict(ch.truncated, notes=0)}
     if not reader:
@@ -1073,14 +1094,15 @@ def root_row(data, rid, reader, notes_ok, now, adv_view=None, away_rec=None, by_
 
 
 def list_query(qs):
-    """GET /api/chains query: before, limit, session, status, committee, kind, since, until, q (each at
-    most once). Returns a dict, or raises ValueError(detail)."""
-    keys = {"before", "limit", "session", "status", "committee", "kind", "since", "until", "q"}
+    """GET /api/chains query: before, limit, session, status, committee, red_line, permissions, kind,
+    since, until, q (each at most once). Returns a dict, or raises ValueError(detail)."""
+    keys = {"before", "limit", "session", "status", "committee", "red_line", "permissions", "kind", "since", "until", "q"}
     if set(qs) - keys or any(len(v) != 1 for v in qs.values()):
-        raise ValueError("expected before, limit, session, status, committee, kind, since, until and q, each at most once")
+        raise ValueError("expected before, limit, session, status, committee, red_line, permissions, kind, since, until "
+                         "and q, each at most once")
     get = lambda k: qs[k][0] if k in qs else None  # noqa: E731
     out = {"before": None, "limit": LIST_DEFAULT, "session": None, "status": None, "committee": None,
-           "kind": None, "since": None, "until": None, "q": None}
+           "red": None, "permissions": None, "kind": None, "since": None, "until": None, "q": None}
     if get("before") is not None:
         m = CURSOR_RE.fullmatch(get("before"))
         if not m:
@@ -1098,10 +1120,11 @@ def list_query(qs):
         if not re.fullmatch(r"[a-z_]{1,32}", get("status")):
             raise ValueError("status must be a status word")
         out["status"] = get("status")
-    if get("committee") is not None:
-        if get("committee") not in ("0", "1"):
-            raise ValueError("committee must be 0 or 1")
-        out["committee"] = get("committee") == "1"
+    for k in ("committee", "red_line", "permissions"):
+        if get(k) is not None:
+            if get(k) not in ("0", "1"):
+                raise ValueError("%s must be 0 or 1" % k)
+            out["red" if k == "red_line" else k] = get(k) == "1"
     if get("kind") is not None:
         if get("kind") not in ROW_KINDS:
             raise ValueError("kind must be one of " + ", ".join(ROW_KINDS))
@@ -1119,7 +1142,7 @@ def list_query(qs):
 
 
 def listing(home, reader, notes_ok, before=None, limit=LIST_DEFAULT, session=None, status=None, committee=None,
-            kind=None, since=None, until=None, q=None, view=None, now=None):
+            kind=None, since=None, until=None, q=None, view=None, now=None, red=None, permissions=None):
     """{items, next}: one row per root, newest first (created_at, then id). `view(row) -> row` is the
     viewer's mask; the session filter and the search run on what it returns, so they never find text
     the viewer would not get. Without notes_ok there are no t- roots and no message roots (a message
@@ -1155,6 +1178,11 @@ def listing(home, reader, notes_ok, before=None, limit=LIST_DEFAULT, session=Non
         if status and row["status"] != status:
             continue
         if committee is not None and row["committee"] != committee:
+            continue
+        if red is not None and bool(row["red_line"]) != red:
+            continue
+        # permissions=0: no permission prompts (the board's decision log leaves them out by default)
+        if permissions is False and row["kind"] == "permission":
             continue
         row = guard.scrub_tree(_replace_hidden(row, hidden) if hidden else row)
         if view:
