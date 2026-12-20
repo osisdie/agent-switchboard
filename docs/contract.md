@@ -4834,7 +4834,7 @@ removed):
 
 | state | what the pane shows |
 |---|---|
-| `dialog` | the title (`title_regex`, "This session belongs to another account"), "Started as … (Org)" and "Logged in as … (Org)" (`started_regex`, `logged_in_regex`; the organisation is the `org` group, the last "(…)" on the line), and the rows "Exit Claude Code" (`exit_regex`), "Change login" (`change_login_regex`), "Copy to … and continue" (`copy_regex`) and "Continue, and don't ask again for … → …" (`continue_regex`); "Exit" and "Continue, and don't ask again" must both be there |
+| `dialog` | the title (`title_regex`, "This session belongs to another account"), then, before the first row, "Started as … (Org)" and "Logged in as … (Org)" (`started_regex`, `logged_in_regex`; both required; the organisation is `org_regex`'s `org` group on each, the last "(…)" on the line), and the rows "Exit Claude Code" (`exit_regex`), "Change login" (`change_login_regex`), "Copy to … and continue" (`copy_regex`) and "Continue, and don't ask again for … → …" (`continue_regex`); "Exit" and "Continue, and don't ask again" must both be there |
 | `confirm` | the title (`confirm_title_regex`, "Continue this session as …?"), its text, and the rows "Continue" (`confirm_continue_regex`) and "Go Back" (`confirm_back_regex`; preselected) |
 
 Both end with the hint (`footer_regex`: "enter to confirm · esc to exit" on the dialog, "… esc to
@@ -4843,8 +4843,11 @@ on one of the last `bottom_lines` (3) non-blank lines, nothing below it that loo
 transcript or a working session (`esc to interrupt`, an input-box rule, a `●`, `❯`, `✻` or `⎿`
 line), the title within `block_lines` (20) above the hint, and between them no `●` line, no
 input-box rule and no echoed prompt. The same text quoted in a reply or a tool's output, above the
-input box, is never the dialog. A row that wraps on a narrow pane is read as one row; a highlighted
-line that is no known row stops the walk.
+input box, is never the dialog. **The rows must be the last content before the hint:** after a row
+only blank lines and at most 2 wrapped lines of that row (indented at least to the row's text) may
+follow before the next row or the hint. Anything else there, or a highlighted line that is no
+known row, means the screen is not the dialog (`none`): so a quoted dialog above another modal
+(a model picker with its own "Enter to confirm · Esc to exit") never counts.
 
 **Same organisation only.** `same_org` is true only when both organisation labels are read and
 equal: on the dialog from "Started as" and "Logged in as", on the confirm from its "…started as …
@@ -4868,13 +4871,14 @@ code, running, its own tmux pane, the session lock; else `refused` with `offline
    `step_seconds`, 5) and it must be on the next row of the same dialog, else `partial` (exit 5),
    nothing more sent. At most `max_moves` (6).
 2. The pane is read once more: the highlighted row must be the target, then `Enter`.
-3. The confirm must follow within `confirm_seconds` (10). The dialog still there → `partial`. No
+3. The confirm must follow within `confirm_seconds` (10), read the same twice `stable_seconds`
+   (0.5) apart, so one transient redraw is never taken for it. The dialog still there → `partial`. No
    dialog at all any more → `continued`. On the confirm the highlight moves up to "Continue" the
    same way, is read back, then `Enter` (the organisations were checked on the dialog a step
    earlier; the confirm's text may be cut). A session found on the confirm itself needs
    `same_org` from the confirm's text.
-4. The dialog must be gone within `confirm_seconds` → `continued`; else `unconfirmed` (exit 6),
-   nothing more sent.
+4. The dialog must be gone within `confirm_seconds`, on two equal reads `stable_seconds` apart →
+   `continued`; else `unconfirmed` (exit 6), nothing more sent.
 
 `Escape` is never sent (on the dialog it exits Claude Code), and `Enter` is never pressed while
 "Exit Claude Code", "Change login", "Copy to …" or "Go Back" is highlighted.
@@ -4893,8 +4897,9 @@ state, keys, by, dry_run, pane}` to `events.jsonl`. `reason` is a fixed text; `r
 
 **What the board shows.** The collector's background look of "Resume after a usage limit" reads
 each pane once and classifies it for both features; the entry in `resume-scan.json` gains
-`account: {state, same_org, since}` (or `null`). `board resume --account` records the session's
-state right after it acts. A session with `account` shows the chip **Account switch: waiting to
+`account: {state, same_org, since}` (or `null`) and `account_at` (when the account state was
+looked at; its freshness is judged on that). `board resume --account` records the session's
+account state right after it acts, without renewing the limit look's `at`. A session with `account` shows the chip **Account switch: waiting to
 continue** (every viewer), counts as needing you (the Needs you column, the deck's HITL key and
 its `account switch` label, the office's waiting bench), and the details row **Account switch**:
 for owners **Continue on this account** with a confirm step when `same_org`, else **Answer in the
@@ -4916,8 +4921,9 @@ account_switch:
   block_lines: 20
   footer_regex: 'enter to confirm\b.*\besc to (exit|cancel)'
   title_regex: '^This session belongs to another account\s*$'
-  started_regex: '^Started as\b.*\((?P<org>[^()]*)\)\s*$'
-  logged_in_regex: '^Logged in as\b.*\((?P<org>[^()]*)\)\s*$'
+  started_regex: '^Started as\b'
+  logged_in_regex: '^Logged in as\b'
+  org_regex: '\((?P<org>[^()]*)\)\s*$'
   exit_regex: '^(\d+\.\s*)?Exit Claude Code\s*$'
   change_login_regex: '^(\d+\.\s*)?Change login\s*$'
   copy_regex: '^(\d+\.\s*)?Copy to\b.*'
@@ -4929,8 +4935,10 @@ account_switch:
   max_moves: 6
   step_seconds: 5
   confirm_seconds: 10
+  stable_seconds: 0.5
   alert_minutes: 10
 ```
+A number that is missing, not a number or not positive falls back to its default.
 The look runs every `limit_resume.scan_seconds`. A pattern that does not compile falls back to its
 default.
 

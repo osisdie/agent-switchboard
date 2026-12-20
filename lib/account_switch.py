@@ -64,6 +64,9 @@ DIALOG_ROWS = (("exit", "exit_regex"), ("change", "change_login_regex"), ("copy"
 CONFIRM_ROWS = (("continue", "confirm_continue_regex"), ("back", "confirm_back_regex"))
 TARGET = {"dialog": "continue", "confirm": "continue"}
 NEVER = ("exit", "change", "copy", "back")   # rows Enter is never pressed on
+# A line that starts like another picker's row (a pointer, a bullet, a box edge, "1."): never a
+# wrapped part of one of the dialog's rows.
+WRAP_NOT = re.compile(r"^(\d+[.)]\s|[›>▸▶►❯➜➤•●○◉◯*│|┃])")
 
 
 class UsageError(ValueError):
@@ -131,40 +134,75 @@ class Screen:
         return self.rows.index(kind) if kind in self.rows else None
 
 
+def _num(c, key, cast=int):
+    """A numeric setting: the configured value, or its default when it is missing or not a
+    number (a broken fleet.yaml never stops the CLI)."""
+    try:
+        v = cast(c.get(key))
+        if v > 0:
+            return v
+    except (TypeError, ValueError):
+        pass
+    return cast(fleet.DEFAULTS["account_switch"][key])
+
+
 def _footer(lines, c):
     """The index of the dialog's hint (footer_regex) when it is on one of the last
     `bottom_lines` non-blank lines of LINES, else None."""
     nonblank = [k for k, ln in enumerate(lines) if ln.strip()]
     if not nonblank:
         return None
-    foot = next((k for k in reversed(nonblank[-int(c.get("bottom_lines") or 3):])
+    return next((k for k in reversed(nonblank[-_num(c, "bottom_lines"):])
                  if _rx(c, "footer_regex").search(lines[k])), None)
-    return foot
+
+
+def _col(line):
+    """The column a row's text starts at (after the indent and the cursor mark)."""
+    ln = (line or "").replace("\u00a0", " ")
+    k = len(ln) - len(ln.lstrip())
+    if ln[k:].startswith(MARK):
+        k += len(MARK)
+        k += len(ln[k:]) - len(ln[k:].lstrip())
+    return k
 
 
 def _rows(body, table, c):
-    """[(kind, cursor)] for BODY's rows. A line that matches no row is a wrapped part of the row
-    above it (or text above the rows), unless it is highlighted: then it is an unknown row."""
-    out = []
+    """(rows, first, why) for BODY: rows = [(kind, cursor)] in screen order, first = the index in
+    BODY of the first row. The rows must be the last content of BODY: after a row, only blank
+    lines and at most 2 wrapped lines of that row (indented at least to the row's text) may
+    follow before the next row or the end. A highlighted line that is no known row, or any other
+    line among or after the rows, makes WHY a fixed text (then the screen is not the dialog)."""
+    out, first, last_col, wraps = [], None, None, 0
     pats = [(kind, _rx(c, key)) for kind, key in table]
-    for ln in body:
+    for k, ln in enumerate(body):
         t = _text(ln)
         if not t:
             continue
-        kind = next((k for k, rx in pats if rx.search(t)), None)
-        if kind is None:
-            if _cursor(ln):
-                out.append(("other", True))
+        kind = next((kd for kd, rx in pats if rx.search(t)), None)
+        if kind is not None:
+            out.append((kind, _cursor(ln)))
+            first = k if first is None else first
+            last_col, wraps = _col(ln), 0
             continue
-        out.append((kind, _cursor(ln)))
-    return out
+        if _cursor(ln):
+            return out, first, "a highlighted line is not one of the dialog's rows"
+        if first is None:
+            continue                                  # text above the rows (the dialog's header)
+        wraps += 1
+        if wraps > 2 or _col(ln) < last_col or WRAP_NOT.match(t):
+            return out, first, "other text among or below the dialog's rows"
+    return out, first, None
 
 
 def classify(lines, c):
     """The Screen on LINES (the last `lines` lines of the pane). Only a dialog at the bottom of
-    the screen counts: its hint on one of the last few non-blank lines, its title within
-    `block_lines` above, and between them no assistant "●" line and no input-box rule. The same
-    text quoted in a transcript (above the input box) is never it."""
+    the screen counts: its hint on one of the last few non-blank lines with nothing below it that
+    looks like the transcript; its title within `block_lines` above; for the dialog, "Started as"
+    and "Logged in as" between the title and the first row; its rows the last content before the
+    hint (blank lines and at most 2 wrapped lines of a row between them); and between title and
+    hint no assistant "●" line, no input-box rule, no echoed prompt and no highlighted line that
+    is not one of its rows. The same text quoted in a transcript, also above another modal, is
+    never it."""
     if lines is None:
         return Screen("unknown", "capture-pane failed")
     if not any(ln.strip() for ln in lines):
@@ -177,7 +215,7 @@ def classify(lines, c):
         s = ln.replace("\u00a0", " ").strip()
         if s and (actions._has(c, "busy_regex", [ln]) or rule.search(ln) or s.startswith(BULLET + (MARK, "✻", "⎿"))):  # noqa: SLF001
             return Screen("none", "the dialog text is part of the transcript, not the screen")
-    top = max(0, foot - int(c.get("block_lines") or 20))
+    top = max(0, foot - _num(c, "block_lines"))
     title_rx, confirm_rx = _rx(c, "title_regex"), _rx(c, "confirm_title_regex")
     title, state = None, None
     for k in range(foot - 1, top - 1, -1):
@@ -193,24 +231,30 @@ def classify(lines, c):
     body = lines[title + 1:foot]
     for ln in body:
         s = ln.replace("\u00a0", " ").strip()
-        if s.startswith(BULLET) or rule.search(ln) or (ln.startswith(MARK) and not _rows([ln], DIALOG_ROWS + CONFIRM_ROWS, c)):
+        if s.startswith(BULLET) or rule.search(ln):
             return Screen("none", "the dialog text is part of the transcript, not the screen")
+    table = DIALOG_ROWS if state == "dialog" else CONFIRM_ROWS
+    rows, first, why = _rows(body, table, c)
+    if why:
+        return Screen("none", why)
+    kinds = [k for k, _ in rows]
     if state == "dialog":
-        rows = _rows(body, DIALOG_ROWS, c)
-        kinds = [k for k, _ in rows]
         if "exit" not in kinds or "continue" not in kinds:
             return Screen("unknown", "the account-switch dialog's rows are not recognized")
-        a = next((_org(_rx(c, "started_regex"), _text(ln)) for ln in body if _rx(c, "started_regex").search(_text(ln))), None)
-        b = next((_org(_rx(c, "logged_in_regex"), _text(ln)) for ln in body if _rx(c, "logged_in_regex").search(_text(ln))), None)
+        head = [_text(ln) for ln in body[:first]]
+        srx, lrx, orx = _rx(c, "started_regex"), _rx(c, "logged_in_regex"), _rx(c, "org_regex")
+        started = [t for t in head if srx.search(t)]
+        logged = [t for t in head if lrx.search(t)]
+        if not started or not logged:
+            return Screen("unknown", "the account-switch dialog has no Started as / Logged in as lines above its rows")
+        a, b = _org(orx, started[0]), _org(orx, logged[0])
         same = a is not None and b is not None and a == b
         detail = "the account-switch dialog is open"
     else:
-        rows = _rows(body, CONFIRM_ROWS, c)
-        kinds = [k for k, _ in rows]
         if "continue" not in kinds or "back" not in kinds:
             return Screen("unknown", "the account-switch confirm's rows are not recognized")
         # the confirm text names both accounts; it may wrap, so it is read as one line
-        text = " ".join(_text(ln) for ln in [lines[title]] + body if _text(ln))
+        text = " ".join(_text(ln) for ln in [lines[title]] + body[:first] if _text(ln))
         m = _rx(c, "confirm_orgs_regex").search(text)
         same = False
         if m:
@@ -244,7 +288,7 @@ class Run:
         self.c = conf(cfg)
         self.row = row
         self.pane = row.get("tmux_pane")
-        self.nlines = int(self.c.get("lines") or 40)
+        self.nlines = _num(self.c, "lines")
         self.keys = []
 
     def look(self):
@@ -264,6 +308,23 @@ class Run:
                 return scr
             _sleep()
 
+    def wait_stable(self, pred, secs):
+        """Like wait, but PRED must hold on two equal reads `stable_seconds` apart: one transient
+        redraw is never taken for the next screen."""
+        deadline = time.time() + secs
+        gap = _num(self.c, "stable_seconds", float)
+        while True:
+            scr = self.wait(pred, max(0.0, deadline - time.time()))
+            if not pred(scr):
+                return scr
+            time.sleep(gap)
+            again = self.look()
+            if pred(again) and _same(scr, again):
+                return again
+            if time.time() >= deadline:
+                return again
+            _sleep()
+
     def fail(self, reason):
         return ("partial" if self.keys else "refused"), reason
 
@@ -271,8 +332,8 @@ class Run:
         """Moves the highlight on SCR (dialog or confirm) to its target row, one row at a time,
         each move checked on the next screen. Returns (screen, None) or (None, (result, reason))."""
         state, target = scr.state, TARGET[scr.state]
-        secs = float(self.c.get("step_seconds") or 5)
-        for _ in range(int(self.c.get("max_moves") or 6) + 1):
+        secs = _num(self.c, "step_seconds", float)
+        for _ in range(_num(self.c, "max_moves") + 1):
             if scr.cursor == target:
                 return scr, None
             i, j = scr.index(scr.cursor) if scr.cursor not in (None, "other") else None, scr.index(target)
@@ -288,7 +349,7 @@ class Run:
             if new.rows != scr.rows or new.cursor in (None, "other") or new.index(new.cursor) != want:
                 return None, ("partial", "after %s the highlight is not on the next row; nothing more sent" % key)
             scr = new
-        return None, ("partial", "the highlight did not reach the target row in %d moves" % int(self.c.get("max_moves") or 6))
+        return None, ("partial", "the highlight did not reach the target row in %d moves" % _num(self.c, "max_moves"))
 
     def press(self, state, org_checked=False):
         """Reads the pane again, checks the highlighted row is the target (and no row Enter must
@@ -307,7 +368,7 @@ class Run:
 
     def go(self, scr):
         """Walks from SCR (dialog or confirm) to a closed dialog. Returns (result, reason)."""
-        secs = float(self.c.get("confirm_seconds") or 10)
+        secs = _num(self.c, "confirm_seconds", float)
         checked = False
         if scr.state == "dialog":
             scr, err = self.walk(scr)
@@ -316,7 +377,7 @@ class Run:
             err = self.press("dialog")
             if err:
                 return err
-            scr = self.wait(lambda s: s.state != "dialog", secs)
+            scr = self.wait_stable(lambda s: s.state != "dialog", secs)
             if scr.state == "dialog":
                 return "partial", "the dialog is still there after Enter; nothing more sent"
             if scr.state != "confirm":
@@ -332,7 +393,7 @@ class Run:
         err = self.press("confirm", org_checked=checked)
         if err:
             return err
-        scr = self.wait(lambda s: s.state not in STATES, secs)
+        scr = self.wait_stable(lambda s: s.state not in STATES, secs)
         if scr.state in STATES:
             return "unconfirmed", "the %s is still there %gs after Enter; nothing more sent" % (scr.state, secs)
         if scr.state == "unknown" and scr.detail == "capture-pane failed":
@@ -342,6 +403,10 @@ class Run:
 
 def _sleep():
     actions._sleep("BOARD_ACTION_POLL", "0.5")  # noqa: SLF001
+
+
+def _same(a, b):
+    return (a.state, a.rows, a.cursor, a.same_org) == (b.state, b.rows, b.cursor, b.same_org)
 
 
 def continue_one(home, cfg, row, by=None, dry_run=False, lock_wait=None):
@@ -361,7 +426,10 @@ def continue_one(home, cfg, row, by=None, dry_run=False, lock_wait=None):
         result, reason, rcode = "refused", actions.check_pane(row, row["tmux_pane"]), "pane"
     else:
         lock = actions.SessionLock(home, code)
-        wait = float(c.get("lock_wait_seconds") or 20) if lock_wait is None else lock_wait
+        try:
+            wait = float(c.get("lock_wait_seconds") or 20) if lock_wait is None else lock_wait
+        except (TypeError, ValueError):
+            wait = 20.0
         if not lock.acquire(wait):
             result, reason, rcode = "refused", "another action runs on this session; nothing sent", "locked"
         else:
@@ -410,7 +478,7 @@ def look(cfg, row, lines=None):
         if actions.check_pane(row, pane):
             return None
         c = conf(cfg)
-        lines = actions._screen(pane, int(c.get("lines") or 40))  # noqa: SLF001
+        lines = actions._screen(pane, _num(c, "lines"))  # noqa: SLF001
     return classify(lines, conf(cfg))
 
 

@@ -128,6 +128,22 @@ def confirm(cursor=1, hint="enter to confirm · esc to cancel", orgs=True, b_org
     return "\n".join(out + ["", "  " + hint])
 
 
+def quoted_above_modal(pointer):
+    """The reviewer's screens: the dialog quoted in a reply (highlight on its continue row, no
+    hint), then a different modal whose own hint matches the dialog's."""
+    quoted = dialog(3).split("\n")[len(HEAD):-2]
+    return "\n".join(HEAD + ["● The dialog reads:"] + quoted + ["", "  Select model", "  %s 1. Default" % pointer,
+                                                                "    2. Other", "", "  Enter to confirm · Esc to exit"])
+
+
+REPROS = [quoted_above_modal("❯"), quoted_above_modal("›"), quoted_above_modal("│ ❯").replace("  │ ❯", "  │ ❯"),
+          # the same without the modal's title, its rows indented like the dialog's
+          "\n".join(HEAD + ["● The dialog reads:"] + dialog(3).split("\n")[len(HEAD):-2]
+                    + ["    › Default", "    Other", "  Enter to confirm · Esc to exit"]),
+          "\n".join(HEAD + ["● The dialog reads:"] + dialog(3).split("\n")[len(HEAD):-2]
+                    + ["    1. Default", "  Enter to confirm · Esc to exit"])]
+
+
 def run(*args, env=None):
     r = subprocess.run(list(args), capture_output=True, text=True, env=dict(os.environ, **(env or {})), timeout=120)
     return r.returncode, r.stdout, r.stderr
@@ -141,7 +157,7 @@ def write_fleet(extra="", sessions=None, top=""):
     sessions = sessions if sessions is not None else "  - code: CP\n    cwd: /w\n  - code: QA\n    cwd: /w\n"
     with open(os.path.join(CFG, "fleet.yaml"), "w") as fh:
         fh.write("%sapprovers: [local]\nsession_actions:\n  lock_wait_seconds: 1\n"
-                 "limit_resume:\n  confirm_seconds: 1\naccount_switch:\n  confirm_seconds: 1\n  step_seconds: 0.5\n%s\nsessions:\n%s"
+                 "limit_resume:\n  confirm_seconds: 1\naccount_switch:\n  confirm_seconds: 1\n  step_seconds: 0.5\n  stable_seconds: 0.1\n%s\nsessions:\n%s"
                  % (top, extra, sessions))
 
 
@@ -308,18 +324,29 @@ class ClassifyTest(unittest.TestCase):
         # an input box between the title and the hint
         t5 = "\n".join(HEAD + quoted[:3] + [TOP, "❯ note", RULE, "  enter to confirm · esc to exit"])
         self.assertEqual(self.scr(t5).state, "none")
+        for i, r in enumerate(REPROS):
+            self.assertNotEqual(self.scr(r).state, "dialog", "repro %d:\n%s" % (i, r))
+        # a dialog without its Started as / Logged in as lines above the rows is not it
+        no_head = "\n".join(ln for ln in dialog(3).split("\n") if "Started as" not in ln and "Logged in as" not in ln)
+        self.assertNotEqual(self.scr(no_head).state, "dialog")
+        moved = dialog(3).split("\n")
+        hdr = [ln for ln in moved if "Started as" in ln or "Logged in as" in ln]
+        moved = [ln for ln in moved if ln not in hdr]
+        moved[-2:-2] = hdr                                      # below the rows instead
+        self.assertNotEqual(self.scr("\n".join(moved)).state, "dialog")
         self.assertEqual(self.scr(HEALTHY).state, "none")
         self.assertEqual(self.scr(WORKING).state, "none")
         self.assertEqual(self.scr("").state, "unknown")
         self.assertEqual(account_switch.classify(None, C()).state, "unknown")
 
     def test_rows_must_be_known(self):
-        self.assertEqual(self.scr(dialog().replace("Exit Claude Code", "Leave")).state, "unknown")
-        self.assertEqual(self.scr(dialog().replace("Continue, and don't", "Proceed, and don't")).state, "unknown")
-        self.assertEqual(self.scr(confirm().replace("Go Back", "Later")).state, "unknown")
-        # a highlighted line that is no known row: nothing to walk from
+        for scr in (dialog().replace("Exit Claude Code", "Leave"), dialog(1).replace("Exit Claude Code", "Leave"),
+                    dialog().replace("Continue, and don't", "Proceed, and don't"), confirm().replace("Go Back", "Later"),
+                    confirm(0).replace("Go Back", "Later")):
+            self.assertIn(self.scr(scr).state, ("none", "unknown"), scr)
+        # a highlighted line that is no known row: not the dialog at all
         odd = dialog(cursor=9).replace("    Change login", "  ❯ Something new")
-        self.assertEqual(self.scr(odd).cursor, "other")
+        self.assertEqual(self.scr(odd).state, "none")
 
     def test_patterns_are_configurable(self):
         self.assertEqual(self.scr(dialog(), title_regex="nothing like it").state, "none")
@@ -404,7 +431,7 @@ class PressTest(unittest.TestCase):
     def test_not_on_dialog_refused(self):
         Live()
         quoted = dialog().split("\n")[len(HEAD):]
-        for scr in (HEALTHY, WORKING, "\n".join(HEAD + quoted + [TOP, "❯" + NB, RULE])):
+        for scr in (HEALTHY, WORKING, "\n".join(HEAD + quoted + [TOP, "❯" + NB, RULE]), *REPROS):
             script([scr])
             rc, out, _ = self.go()
             self.assertEqual(rc, 3, out)
@@ -471,6 +498,32 @@ class PressTest(unittest.TestCase):
         self.assertEqual(rc, 5, out)
         self.assertEqual(sent(), ["Enter"])
         self.assertIn("still there", out)
+
+    def test_transient_read_is_not_the_next_screen(self):
+        Live()
+        # after Enter on the confirm one read shows a healthy box, then the confirm again
+        script([confirm(1), confirm(0)], seq={"2": [HEALTHY, confirm(0)]})
+        rc, out, _ = self.go()
+        self.assertEqual(rc, 6, out)
+        self.assertIn("unconfirmed", out)
+        self.assertEqual(sent(), ["Up", "Enter"])
+        # after Enter on the dialog one read shows no dialog, then the dialog again
+        script([dialog(3)], seq={"1": [HEALTHY, dialog(3)]})
+        rc, out, _ = self.go()
+        self.assertEqual(rc, 5, out)
+        self.assertIn("still there", out)
+        self.assertEqual(sent(), ["Enter"])
+
+    def test_bad_numbers_fall_back(self):
+        write_fleet("  lines: lots\n  max_moves: many\n  step_seconds: soon\n  bottom_lines: -1\n  block_lines: null")
+        Live()
+        script([dialog(0)])
+        rc, out, err = self.go("--dry-run")
+        self.assertEqual(rc, 0, out + err)
+        self.assertNotIn("Traceback", out + err)
+        script([dialog(0), dialog(1), dialog(2), dialog(3), confirm(1), confirm(0), HEALTHY])
+        rc, out, err = self.go()
+        self.assertEqual(rc, 0, out + err)
 
     def test_confirm_does_not_close(self):
         Live()
@@ -622,9 +675,13 @@ class CollectorTest(unittest.TestCase):
         with open(LOG) as fh:
             caps = [ln for ln in fh if ln.startswith("capture-pane")]
         self.assertEqual(len(caps), 1, "one capture per pane per look")
-        resume.remember(HOME, {"code": "CP", "session_id": "s-cp"}, "idle")
+        resume.remember(HOME, {"code": "CP", "session_id": "s-cp"}, "idle", now=1000)
         self.assertEqual(resume.load_scan(HOME)["sessions"]["CP"]["account"]["state"], "dialog",
                          "a limit resume keeps the account look")
+        resume.remember_account(HOME, {"code": "CP", "session_id": "s-cp"}, None, now=5000)
+        e = resume.load_scan(HOME)["sessions"]["CP"]
+        self.assertEqual((e["state"], e["at"], e["account"], e["account_at"]), ("idle", 1000, None, 5000),
+                         "an account continue never renews the limit look")
 
     def test_alert(self):
         now = int(time.time() * 1000)

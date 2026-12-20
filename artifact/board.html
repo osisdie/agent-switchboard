@@ -4307,7 +4307,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   };
   function accountOf(s) {
     const a = s && s.account && typeof s.account === 'object' ? s.account : null;
-    return a && ACCOUNT_STATE[str(a.state)] && str(s.state) !== 'offline' ? a : null;
+    return a && Object.hasOwn(ACCOUNT_STATE, str(a.state)) && str(s.state) !== 'offline' ? a : null;
   }
   function accountChip(s) {
     const a = accountOf(s);

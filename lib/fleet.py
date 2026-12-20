@@ -164,9 +164,11 @@ DEFAULTS = {
         "block_lines": 20,
         "footer_regex": r"enter to confirm\b.*\besc to (exit|cancel)",
         "title_regex": r"^This session belongs to another account\s*$",
-        # The organisation is the `org` group: the last "( … )" on the line.
-        "started_regex": r"^Started as\b.*\((?P<org>[^()]*)\)\s*$",
-        "logged_in_regex": r"^Logged in as\b.*\((?P<org>[^()]*)\)\s*$",
+        # Both lines must sit between the title and the first row; the organisation is org_regex's
+        # `org` group on each: the last "( … )" on the line (none: cannot tell, not the same).
+        "started_regex": r"^Started as\b",
+        "logged_in_regex": r"^Logged in as\b",
+        "org_regex": r"\((?P<org>[^()]*)\)\s*$",
         "exit_regex": r"^(\d+\.\s*)?Exit Claude Code\s*$",
         "change_login_regex": r"^(\d+\.\s*)?Change login\s*$",
         "copy_regex": r"^(\d+\.\s*)?Copy to\b.*",
@@ -179,6 +181,8 @@ DEFAULTS = {
         "max_moves": 6,
         "step_seconds": 5,
         "confirm_seconds": 10,
+        # After Enter, the next screen must read the same twice this far apart (no transient redraw).
+        "stable_seconds": 0.5,
         # One warn alert when sessions sit on the dialog this long (0: never).
         "alert_minutes": 10,
     },
