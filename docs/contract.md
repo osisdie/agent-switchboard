@@ -2838,15 +2838,17 @@ route, no field and no new power.
      page checks `→ <to>` against a stricter pattern than the server's clean-up
      (`^→ [A-Za-z0-9_.@-]{1,64}$`); anything else is dropped, which fails safe;
   4. **Pending**: what its card lists as pending (`sessionPending()`): its open decisions
-     (`?d=<id>`, each with a `?chain=<id>` link, the same text as on its card), plus the decision of
-     the prompt it shows when that decision is not on the board, and the card's "answer in the
-     session" note when that prompt can no longer be answered here; the pending consensus items it proposed or takes part in (`?c=<id>`, the
-     proposal as the Consensus section shows it) and board messages relayed to it and not answered
-     (`?m=<id>`, linked by recipient, never their body). A plain click stays on the page: `?chain=`
-     opens the chain drawer, the others close the drawer and show the card (a `?d=` with no card
-     opens its chain). The hrefs work as deep links when copied or opened in a new tab (the demo
-     keeps `demo=1` in them). A session that needs you never says "Nothing waits on you here.": with
-     nothing to link it says "Waiting for you in the session";
+     (`?d=<id>`, each with a `?chain=<id>` link, the same text as on its card), plus the decision
+     of the prompt it shows when that decision is not on the board, and the card's "answer in the
+     session" note when that prompt can no longer be answered here; the pending consensus items it
+     proposed or takes part in (`?c=<id>`, the proposal as the Consensus section shows it) and
+     board messages relayed to it and not answered (`?m=<id>`, linked by recipient, never their
+     body). A plain click stays on the page: `?chain=` opens the chain drawer, the others close the
+     drawer and show the card (a `?d=` with no card opens its chain; with no card the focus goes
+     back to the character first, so a notice leaves it there and the chain drawer returns there).
+     The hrefs work as deep links when copied or opened in a new tab (the demo keeps `demo=1` in
+     them). A session that needs you never says "Nothing waits on you here.": with nothing to link
+     it says "Waiting for you in the session";
   5. **Open session card**: `revealSession(code)`, the session's card (`#` + `panelId(code)`).
 
   It follows live updates while open (rebuilt only when what it shows changed, the focus kept on
@@ -2857,7 +2859,8 @@ route, no field and no new power.
   `<body>`. Escape closes the top layer only: with the chain drawer open over this one, Escape in
   either drawer or on a character closes the chain drawer. Escape on a character closes the office
   drawer and leaves the focus on that character. Folding the section closes it (the focus moves to
-  the heading only when it was in the drawer). The Artifact mirror has no card, so no Done, no ✉️ messages and no "says".
+  the heading only when it was in the drawer). The Artifact mirror has no card, so no Done, no ✉️
+  messages and no "says".
 - **Keyboard.** The room is one tab stop (roving `tabindex`): Tab lands on the character focused
   last (by code and area), else the first. ← / → move through the characters in page order,
   ↑ / ↓ to the nearest row that way (within the same area first), Home / End to the ends; Enter or

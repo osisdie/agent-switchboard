@@ -136,6 +136,10 @@ FOCUS_JS = """() => { const a = document.activeElement, z = a && a.closest && a.
   return { code: a && a.dataset ? a.dataset.code || null : null, zone: z ? z.id : null, old: !!(a && a.__old), connected: !!(a && a.isConnected),
     stops: [...document.querySelectorAll('#office .of-chr[data-code]')].filter((e) => e.getAttribute('tabindex') !== '-1').map((e) => e.dataset.code) }; }"""
 
+# The code search fades every character and back: reconcile() builds new nodes for them all (the
+# node that opened the drawer is gone, so <dialog>.close() has nothing to hand the focus back to).
+REBUILD_JS = """() => { const q = document.getElementById('of-q'); q.value = 'zz'; q.dispatchEvent(new Event('input')); q.value = ''; q.dispatchEvent(new Event('input')); }"""
+
 FOLDS_JS = """() => Object.fromEntries([...document.querySelectorAll('section.sec')].filter((s) => !s.hidden).map((s) => [s.id, s.classList.contains('sec-folded')]))"""
 
 RUNNING_JS = """() => document.getAnimations().filter((a) => a.playState === 'running' && a.effect && a.effect.target
@@ -406,6 +410,22 @@ def main():
         pg.evaluate("() => document.getElementById('office').scrollIntoView({ block: 'start' })")
         pg.wait_for_function("() => document.querySelectorAll('#office .of-chr[data-code]').length > 0", timeout=20000)
         pg.wait_for_timeout(150)
+
+        print("the drawer: a link with no card on the board")
+        pg2 = new_page()
+        open_office(pg2)
+        pg2.click('#of-bench .of-chr[data-code="API"]')
+        pg2.wait_for_timeout(150)
+        pg2.evaluate("() => { for (const e of document.querySelectorAll('#office .of-chr')) e.__old = 1; }")
+        pg2.evaluate(REBUILD_JS)
+        check("  (the API character was rebuilt meanwhile)", not pg2.evaluate("() => document.querySelector('#of-bench .of-chr[data-code=\"API\"]').__old"))
+        pg2.evaluate("() => document.getElementById('cons-c-2-demo').remove()")
+        pg2.click('#of-drawer a[href="?demo=1&c=c-2-demo"]')
+        pg2.wait_for_timeout(150)
+        f = pg2.evaluate(FOCUS_JS)
+        check("  ?c= with no rendered card: the drawer closes, the focus is back on API (not <body>)",
+              f["code"] == "API" and f["zone"] == "of-bench" and not pg2.evaluate("() => document.getElementById('of-drawer').open"), f)
+        pg2.close()
 
         print("Open session card")
         pg.click('#of-desks .of-chr[data-code="DOCS"]')
@@ -796,6 +816,22 @@ def main():
             pg.wait_for_function("(id) => { const p = document.getElementById(id); return !!p && p.getClientRects().length > 0; }", arg=panel_id("STALE"), timeout=5000)
             r = pg.evaluate("(id) => document.getElementById(id).textContent", panel_id("STALE"))
             check("  the card shows the same note", "Answer in the session: the board can no longer press this prompt" in r, r[-300:])
+            # the prompt's ?d= has no card on the board: the focus goes back to the character (a notice,
+            # or the chain drawer, which then returns there), never <body>
+            pg.click('#of-bench .of-chr[data-code="GONE"]')
+            pg.wait_for_timeout(150)
+            pg.evaluate("() => { for (const e of document.querySelectorAll('#office .of-chr')) e.__old = 1; }")
+            pg.evaluate(REBUILD_JS)
+            check("  (the GONE character was rebuilt meanwhile)", not pg.evaluate("() => document.querySelector('#of-bench .of-chr[data-code=\"GONE\"]').__old"))
+            pg.click('#of-drawer a[href="?d=d-1700000001-gone"]')
+            pg.wait_for_timeout(600)
+            chain_open = pg.evaluate("() => document.getElementById('chain').open")
+            if chain_open:
+                pg.keyboard.press("Escape")
+                pg.wait_for_timeout(100)
+            f = pg.evaluate(FOCUS_JS)
+            check("  its ?d= with no card: the drawer closes and the focus is on the GONE character (chain open: %s)" % chain_open,
+                  f["code"] == "GONE" and f["zone"] == "of-bench" and not pg.evaluate("() => document.getElementById('of-drawer').open || document.getElementById('chain').open"), f)
 
             # The chain drawer opened from the drawer's Trace link, then the drawer is rebuilt under it:
             # Escape still lands on the (new) Trace link

@@ -7735,9 +7735,11 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   function ofGo(param, id) {
     const k = LINKS.find((x) => x.param === param);
     if (!k || !k.re.test(id)) return;
-    ofCloseDrawer('keep');
     if (param === 'm' && S.messages.some((m) => str(m.id) === id)) { S.msgShow.add(id); S.msgOpen.add(id); renderMessages(); }
     const card = document.getElementById(k.el + id);
+    // The card takes the focus; with no card the focus goes back to the character first, so a
+    // notice leaves it there and a chain drawer opened from here goes back there (never <body>).
+    ofCloseDrawer(card ? 'keep' : 'opener');
     if (card) revealCard(card);
     else if (param === 'd') openChain(id, { focus: true, gone: k.gone });
     else toast(tr(k.gone));
@@ -7819,16 +7821,17 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   const ofShown = (el) => !!el && el.getClientRects().length > 0;
   function ofRoomTarget() {
     const stop = OF.cur && ofCharEl(OF.cur.code, OF.cur.zone);
-    const el = (ofShown(stop) && stop) || [...document.querySelectorAll(OF_ROVE)].find(ofShown);
-    if (el) return el;
+    return (ofShown(stop) && stop) || [...document.querySelectorAll(OF_ROVE)].find(ofShown) || null;
+  }
+  // the section heading, made focusable (by script only) for the cases above
+  function ofHead() {
     const head = $('#h-office');
     head.tabIndex = -1;
     return head;
   }
   function ofFocusRoom() {
     const el = ofRoomTarget();
-    if (el.matches(OF_ROVE)) ofSetCur(el);
-    el.focus({ preventScroll: true });
+    if (el) { ofSetCur(el); el.focus({ preventScroll: true }); } else ofHead().focus({ preventScroll: true });
   }
   // how: 'opener' returns the focus to the character that opened it (Escape, Close); 'keep' leaves
   // the focus alone (the caller moves it, or it is already outside the drawer); 'room' moves it to
@@ -7842,7 +7845,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     const opener = code && ofCharEl(code, zone), back = ofShown(opener) ? opener : null;
     // a chain drawer opened from here would go back to a node that is gone: the opener instead
     // (or the room)
-    if (chainBack) CH.from = back || ofRoomTarget();
+    if (chainBack) CH.from = back || ofRoomTarget() || ofHead();
     if (how === 'opener') { if (back) { ofSetCur(back); back.focus(); } else ofFocusRoom(); }
     else if (how === 'room' || (how === 'auto' && inside)) ofFocusRoom();
   }
