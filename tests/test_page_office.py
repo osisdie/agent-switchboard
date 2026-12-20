@@ -188,6 +188,25 @@ def claude_stub(empty=False):
 })();""").replace("const query = (path)", "if (%s) data.sessions = [];\n  const query = (path)" % ("true" if empty else "false"))
 
 
+# What a step waits for, instead of a fixed pause: the drawer open on a code (or closed), the chain
+# drawer open on an id with its body rendered (openChain is async) or closed, a session card shown.
+DRAWER_ON = """(code) => document.getElementById('of-drawer').open && document.getElementById('of-dr-title').textContent === code
+  && document.getElementById('of-dr-body').children.length > 0"""
+DRAWER_OFF = "() => !document.getElementById('of-drawer').open"
+CHAIN_ON = """(id) => document.getElementById('chain').open && document.getElementById('chain-id').textContent === id
+  && !!document.querySelector('#chain-body .ch-tabs, #chain-body .ch-note')"""
+CHAIN_OFF = "() => !document.getElementById('chain').open"
+CARD_SHOWN = "(id) => { const p = document.getElementById(id); return !!p && p.getClientRects().length > 0; }"
+
+
+def until(pg, js, arg=None, timeout=5000):
+    """Wait until JS holds in the page; when it never does, the check that follows reports it."""
+    try:
+        pg.wait_for_function(js, arg=arg, timeout=timeout)
+    except Exception:  # noqa: BLE001 - reported by the check that follows
+        pass
+
+
 def free_port():
     sock = socket.socket()
     sock.bind(("127.0.0.1", 0))
@@ -311,7 +330,7 @@ def main():
 
         print("the drawer")
         pg.click('#of-desks .of-chr[data-code="DOCS"]')
-        pg.wait_for_timeout(150)
+        until(pg, DRAWER_ON, "DOCS")
         d = pg.evaluate(DRAWER_JS)
         check("clicking a character opens its drawer (non-modal), focus on its heading", d["open"] and d["code"] == "DOCS" and d["focus"] == "of-dr-title"
               and pg.evaluate("() => !document.getElementById('of-drawer').matches(':modal')"), d)
@@ -329,26 +348,26 @@ def main():
         r = pg.evaluate(OVERFLOW_JS)
         check("  no horizontal scroll with the drawer open", r["sw"] <= r["vw"] and not r["out"], r)
         pg.keyboard.press("Escape")
-        pg.wait_for_timeout(100)
+        until(pg, DRAWER_OFF)
         f = pg.evaluate(FOCUS_JS)
         check("Escape closes it and the focus is back on DOCS", not pg.evaluate("() => document.getElementById('of-drawer').open") and f["code"] == "DOCS" and f["zone"] == "of-desks", f)
 
         print("the drawer: Escape after a re-render replaced the character")
         pg.click('#of-desks .of-chr[data-code="DOCS"]')
-        pg.wait_for_timeout(100)
+        until(pg, DRAWER_ON, "DOCS")
         pg.evaluate("() => { for (const e of document.querySelectorAll('#office .of-chr')) e.__old = 1; }")
         # the code search fades every desk: reconcile() builds new nodes (the focus stays in the drawer)
         pg.evaluate("() => { const q = document.getElementById('of-q'); q.value = 'zz'; q.dispatchEvent(new Event('input')); q.value = ''; q.dispatchEvent(new Event('input')); }")
         pg.wait_for_timeout(100)
         check("  the desk was rebuilt meanwhile", not pg.evaluate("() => document.querySelector('#of-desks .of-chr[data-code=\"DOCS\"]').__old"))
         pg.keyboard.press("Escape")
-        pg.wait_for_timeout(100)
+        until(pg, DRAWER_OFF)
         f = pg.evaluate(FOCUS_JS)
         check("  Escape: the focus is on the new DOCS node", f["code"] == "DOCS" and f["zone"] == "of-desks" and not f["old"] and f["connected"], f)
 
         print("the drawer: a session waiting for you")
         pg.click('#of-bench .of-chr[data-code="API"]')
-        pg.wait_for_timeout(150)
+        until(pg, DRAWER_ON, "API")
         d = pg.evaluate(DRAWER_JS)
         check("pending links: ?d= with a ?chain= for each decision, ?c= for its consensus, ?m= for messages (demo=1 kept)",
               d["links"] == ["?demo=1&" + x for x in ("d=d-1-demo", "chain=d-1-demo", "d=d-5-demo", "chain=d-5-demo", "c=c-2-demo", "m=m-2-demo", "m=m-97-old")], d["links"])
@@ -356,34 +375,34 @@ def main():
               and "Test results for order pagination are in." in d["text"] and "Bump the shared test fixture" in d["text"], d["text"])
         check("  never the prompt", "Add cursor pagination to GET /orders" not in d["text"])
         pg.click('#of-drawer a[href="?demo=1&chain=d-1-demo"]')
-        pg.wait_for_timeout(300)
+        until(pg, CHAIN_ON, "d-1-demo")
         r = pg.evaluate("() => [document.getElementById('chain').open, document.getElementById('chain-id').textContent, document.getElementById('of-drawer').open, location.search]")
         check("  ?chain= opens the decision chain over the drawer, on this page", r[0] and r[1] == "d-1-demo" and r[2] and r[3] == "?demo=1", r)
         pg.keyboard.press("Escape")
-        pg.wait_for_timeout(100)
+        until(pg, CHAIN_OFF)
         r = pg.evaluate("() => [document.getElementById('chain').open, document.getElementById('of-drawer').open, document.activeElement.getAttribute('href')]")
         check("  Escape closes the chain only; the focus is back on its link", r == [False, True, "?demo=1&chain=d-1-demo"], r)
         # Escape on a room character while the chain is open: the top layer (the chain) closes, the
         # office drawer stays, the focus stays on that character
         pg.click('#of-drawer a[href="?demo=1&chain=d-1-demo"]')
-        pg.wait_for_timeout(300)
+        until(pg, CHAIN_ON, "d-1-demo")
         pg.focus('#of-desks .of-chr[data-code="DOCS"]')
         pg.keyboard.press("Escape")
-        pg.wait_for_timeout(100)
+        until(pg, CHAIN_OFF)
         r = pg.evaluate("() => [document.getElementById('chain').open, document.getElementById('of-drawer').open, document.activeElement.dataset.code || null]")
         check("  Escape on a character with the chain open: the chain closes, the office drawer stays, the focus stays", r == [False, True, "DOCS"], r)
         pg.keyboard.press("Escape")
-        pg.wait_for_timeout(100)
+        until(pg, DRAWER_OFF)
         r = pg.evaluate("() => [document.getElementById('of-drawer').open, document.activeElement.dataset.code || null, document.activeElement.closest('#of-desks') ? 'desks' : '']")
         check("  again, on a character that is not the opener: the drawer closes and the focus stays on it", r == [False, "DOCS", "desks"], r)
         # Escape in the office drawer with the chain open closes the chain only
         pg.click('#of-bench .of-chr[data-code="API"]')
-        pg.wait_for_timeout(150)
+        until(pg, DRAWER_ON, "API")
         pg.click('#of-drawer a[href="?demo=1&chain=d-1-demo"]')
-        pg.wait_for_timeout(300)
+        until(pg, CHAIN_ON, "d-1-demo")
         pg.focus('#of-drawer a[href="?demo=1&d=d-5-demo"]')
         pg.keyboard.press("Escape")
-        pg.wait_for_timeout(100)
+        until(pg, CHAIN_OFF)
         r = pg.evaluate("() => [document.getElementById('chain').open, document.getElementById('of-drawer').open, document.activeElement.getAttribute('href')]")
         check("  Escape in the office drawer with the chain open: the chain closes, the focus stays", r == [False, True, "?demo=1&d=d-5-demo"], r)
         pg.click('#of-drawer a[href="?demo=1&d=d-1-demo"]')
@@ -399,10 +418,10 @@ def main():
 
         print("the drawer: folding the section with the focus inside")
         pg.click('#of-desks .of-chr[data-code="DOCS"]')
-        pg.wait_for_timeout(100)
+        until(pg, DRAWER_ON, "DOCS")
         pg.focus('#of-drawer [data-of-card]')
         pg.evaluate("() => document.querySelector('#office .sec-fold').click()")
-        pg.wait_for_timeout(100)
+        until(pg, "() => document.getElementById('office').classList.contains('sec-folded') && !document.getElementById('of-drawer').open")
         r = pg.evaluate("() => [document.getElementById('office').classList.contains('sec-folded'), document.getElementById('of-drawer').open, document.activeElement.id]")
         check("  the drawer closes and the focus goes to the section heading, never <body>", r == [True, False, "h-office"], r)
         check("  folded hides the room", not pg.evaluate("() => document.getElementById('of-body').getClientRects().length"))
@@ -415,13 +434,13 @@ def main():
         pg2 = new_page()
         open_office(pg2)
         pg2.click('#of-bench .of-chr[data-code="API"]')
-        pg2.wait_for_timeout(150)
+        until(pg2, DRAWER_ON, "API")
         pg2.evaluate("() => { for (const e of document.querySelectorAll('#office .of-chr')) e.__old = 1; }")
         pg2.evaluate(REBUILD_JS)
         check("  (the API character was rebuilt meanwhile)", not pg2.evaluate("() => document.querySelector('#of-bench .of-chr[data-code=\"API\"]').__old"))
         pg2.evaluate("() => document.getElementById('cons-c-2-demo').remove()")
         pg2.click('#of-drawer a[href="?demo=1&c=c-2-demo"]')
-        pg2.wait_for_timeout(150)
+        until(pg2, DRAWER_OFF)
         f = pg2.evaluate(FOCUS_JS)
         check("  ?c= with no rendered card: the drawer closes, the focus is back on API (not <body>)",
               f["code"] == "API" and f["zone"] == "of-bench" and not pg2.evaluate("() => document.getElementById('of-drawer').open"), f)
@@ -429,7 +448,7 @@ def main():
 
         print("Open session card")
         pg.click('#of-desks .of-chr[data-code="DOCS"]')
-        pg.wait_for_timeout(100)
+        until(pg, DRAWER_ON, "DOCS")
         pg.click('#of-drawer [data-of-card]')
         pid = panel_id("DOCS")
         try:   # the page scrolls smoothly: wait until the card is in view
@@ -445,9 +464,9 @@ def main():
         pg.evaluate("() => document.getElementById('office').scrollIntoView({ block: 'start' })")
         pg.wait_for_timeout(200)
         pg.click('#of-bench .of-chr[data-code="API"]')
-        pg.wait_for_timeout(100)
+        until(pg, DRAWER_ON, "API")
         pg.click('#of-drawer [data-of-card]')
-        pg.wait_for_timeout(400)
+        until(pg, CARD_SHOWN, panel_id("API"))
         check("  from the bench too", pg.evaluate("(id) => { const p = document.getElementById(id); return !!p && p.getClientRects().length > 0; }", panel_id("API")))
 
         print("keyboard: one tab stop, arrow keys")
@@ -486,18 +505,18 @@ def main():
         for _ in range(3):
             pg.keyboard.press("ArrowRight")
         pg.keyboard.press("Enter")
-        pg.wait_for_timeout(150)
+        until(pg, DRAWER_ON, "DOCS")
         d = pg.evaluate(DRAWER_JS)
         check("  Enter opens the focused character's drawer", d["open"] and d["code"] == "DOCS", d["code"])
         pg.keyboard.press("Escape")
-        pg.wait_for_timeout(100)
+        until(pg, DRAWER_OFF)
         check("  Escape: back on DOCS", pg.evaluate(FOCUS_JS)["code"] == "DOCS")
         pg.keyboard.press("ArrowRight")
         pg.keyboard.press(" ")
-        pg.wait_for_timeout(150)
+        until(pg, DRAWER_ON, "OPS")
         check("  Space opens it too", pg.evaluate(DRAWER_JS)["code"] == "OPS")
         pg.click("#of-dr-close")
-        pg.wait_for_timeout(100)
+        until(pg, DRAWER_OFF)
         f = pg.evaluate(FOCUS_JS)
         check("  Close also returns the focus", f["code"] == "OPS" and not pg.evaluate("() => document.getElementById('of-drawer').open"), f)
         pg.focus("#of-dec")
@@ -512,7 +531,7 @@ def main():
         pg.click('#of-filters .of-chip[data-of-filter="all"]')
         pg.wait_for_timeout(100)
         pg.click("#of-dec")
-        pg.wait_for_timeout(400)
+        until(pg, "() => { const r = document.getElementById('h-decisions').getBoundingClientRect(); return r.top >= 0 && r.top < innerHeight; }")
         check("the 📜 link lands on Decisions", pg.evaluate("""() => { const r = document.getElementById('h-decisions').getBoundingClientRect(); return r.top >= 0 && r.top < innerHeight; }"""))
 
         print("kept open")
@@ -598,7 +617,7 @@ def main():
         check("  every session in it", sorted(x.split(":")[0] for x in f["rows"]) == sorted(DEMO_CODES), f["rows"])
         check("the element budget at 390 px: under 1500", f["count"] < 1500, f["count"])
         pg.click('#of-floor .of-chr[data-code="API"]')
-        pg.wait_for_timeout(200)
+        until(pg, DRAWER_ON, "API")
         d = pg.evaluate(DRAWER_JS)
         check("  a row opens the drawer, full screen", d["open"] and d["code"] == "API" and abs(d["w"] - d["vw"]) < 1 and abs(d["h"] - d["vh"]) < 1
               and d["left"] == 0 and d["top"] == 0, d)
@@ -606,20 +625,20 @@ def main():
         check("  no horizontal scroll with the drawer open", r["sw"] <= r["vw"] and not r["out"], r)
         check("  the element budget with the drawer open: under 1500", pg.evaluate("() => document.querySelectorAll('#office *').length") < 1500)
         pg.keyboard.press("Escape")
-        pg.wait_for_timeout(100)
+        until(pg, DRAWER_OFF)
         f = pg.evaluate(FOCUS_JS)
         check("  Escape: back on the API row", f["code"] == "API" and f["zone"] == "of-floor", f)
         pg.keyboard.press("ArrowDown")
         f = pg.evaluate(FOCUS_JS)
         check("  ↓ moves down the list", f["code"] == "WEB" and f["zone"] == "of-floor" and f["stops"] == ["WEB"], f)
         pg.click('#of-floor .of-chr[data-code="DOCS"]')
-        pg.wait_for_timeout(100)
+        until(pg, DRAWER_ON, "DOCS")
         pg.click('#of-drawer [data-of-card]')
-        pg.wait_for_timeout(400)
+        until(pg, CARD_SHOWN, panel_id("DOCS"))
         check("  Open session card from there", pg.evaluate("(id) => { const p = document.getElementById(id); return !!p && p.getClientRects().length > 0; }", panel_id("DOCS")))
         pg.set_viewport_size({"width": 1100, "height": 860})
         pg.evaluate("() => document.getElementById('office').scrollIntoView({ block: 'start' })")
-        pg.wait_for_timeout(800)
+        until(pg, "() => document.querySelectorAll('#of-floor *').length === 0 && document.querySelectorAll('#of-desks .of-desk').length > 0")
         f = pg.evaluate("() => [document.querySelectorAll('#of-floor *').length, document.querySelectorAll('#of-desks .of-desk').length]")
         check("wider again: the room comes back and the floor list is emptied", f[0] == 0 and f[1] == len(DEMO_CODES), f)
         pg.close()
@@ -635,7 +654,7 @@ def main():
         check("  bubbles too", b.get("WEB") == "❓ 等你回答" and b.get("DOCS") == "✏️ 編輯中" and b.get("API") == "🔑 權限：Bash", b)
         for code, sel in (("API", "#of-bench"), ("DOCS", "#of-desks"), ("MOBILE", "#of-desks")):
             pg.click('%s .of-chr[data-code="%s"]' % (sel, code))
-            pg.wait_for_timeout(150)
+            until(pg, DRAWER_ON, code)
             texts = pg.evaluate(TEXTS_JS)
             left = sorted({t for t in texts for k, rx in en_res if rx.match(t)})
             check("  the %s drawer: no English UI string left" % code, not left and pg.evaluate(DRAWER_JS)["code"] == code, left[:20])
@@ -686,13 +705,13 @@ def main():
         check("  no ✉️ and no summary", not any("✉️" in d["marks"] for d in o["desks"]) and "secret-ish" not in o["text"], [d["marks"] for d in o["desks"]])
         check("  the 📜 link counts the pending decision", o["dec"] == "📜 1 pending → Decisions", o["dec"])
         pg.click('#of-bench .of-chr[data-code="WEB"]')
-        pg.wait_for_timeout(150)
+        until(pg, DRAWER_ON, "WEB")
         d = pg.evaluate(DRAWER_JS)
         check("  the drawer: only what the mirror has (no Done)", d["secs"] == ["doing", "pending"] and d["links"] == ["?d=d-1-stub", "?chain=d-1-stub"]
               and "Which one?" in d["text"], d)
         pg.keyboard.press("Escape")
         pg.click('#of-desks .of-chr[data-code="API"]')
-        pg.wait_for_timeout(150)
+        until(pg, DRAWER_ON, "API")
         d = pg.evaluate(DRAWER_JS)
         check("  no ?m= link in the mirror (as no ✉️)", d["links"] == [] and "hello" not in d["text"], d["links"])
         pg.close()
@@ -774,7 +793,7 @@ def main():
             pg = new_page()
             open_office(pg, "http://127.0.0.1:%d/" % port)
             pg.click('#of-desks .of-chr[data-code="CP"]')
-            pg.wait_for_timeout(150)
+            until(pg, DRAWER_ON, "CP")
             d = pg.evaluate(DRAWER_JS)
             check("an approver sees what it says, never the prompt", "Checking the office drawer now." in d["text"] and "Ship the office drawer" not in d["text"], d["text"])
             check("  done: newest first, every tool by name", [x["tool"] for x in d["done"]] == ["mcp__browser__type", "SendMessage", "CronCreate"], d["done"])
@@ -788,26 +807,26 @@ def main():
             check("a live update while the drawer is open: the desk is rebuilt, the drawer and its focus stay", r == [False, True, True], r)
             check("  the drawer follows it", "Running Edit: …/drawer.py" in pg.evaluate(DRAWER_JS)["text"])
             pg.keyboard.press("Escape")
-            pg.wait_for_timeout(100)
+            until(pg, DRAWER_OFF)
             f = pg.evaluate(FOCUS_JS)
             check("  Escape: the focus is on the new CP node", f["code"] == "CP" and f["zone"] == "of-desks" and not f["old"] and f["connected"], f)
 
             # Pending lists what the card lists (sessionPending), and a needs-you session always says so
             pend_js = "() => { const p = document.querySelector('#of-drawer [data-sec=\"pending\"]'); return p ? p.innerText : ''; }"
             pg.click('#of-bench .of-chr[data-code="NEED"]')
-            pg.wait_for_timeout(150)
+            until(pg, DRAWER_ON, "NEED")
             t = pg.evaluate(pend_js)
             check("needs you with nothing to link: Pending says it waits in the session, never \"Nothing waits on you here.\"",
                   "Waiting for you in the session" in t and "Nothing waits on you here." not in t, t)
             pg.keyboard.press("Escape")
             pg.click('#of-bench .of-chr[data-code="GONE"]')
-            pg.wait_for_timeout(150)
+            until(pg, DRAWER_ON, "GONE")
             d, t = pg.evaluate(DRAWER_JS), pg.evaluate(pend_js)
             check("  a prompt whose decision is not on the board: listed as on the card (Permission: Bash, ?d=)",
                   "Permission: Bash" in t and "?d=d-1700000001-gone" in d["links"] and "Nothing waits on you here." not in t, (d["links"], t))
             pg.keyboard.press("Escape")
             pg.click('#of-bench .of-chr[data-code="STALE"]')
-            pg.wait_for_timeout(150)
+            until(pg, DRAWER_ON, "STALE")
             d, t = pg.evaluate(DRAWER_JS), pg.evaluate(pend_js)
             check("  a prompt whose decision went stale: the card's \"answer in the session\" note, no dead link",
                   "Answer in the session: the board can no longer press this prompt" in t and "?d=d-1700000002-stale" not in d["links"]
@@ -819,16 +838,16 @@ def main():
             # the prompt's ?d= has no card on the board: the focus goes back to the character (a notice,
             # or the chain drawer, which then returns there), never <body>
             pg.click('#of-bench .of-chr[data-code="GONE"]')
-            pg.wait_for_timeout(150)
+            until(pg, DRAWER_ON, "GONE")
             pg.evaluate("() => { for (const e of document.querySelectorAll('#office .of-chr')) e.__old = 1; }")
             pg.evaluate(REBUILD_JS)
             check("  (the GONE character was rebuilt meanwhile)", not pg.evaluate("() => document.querySelector('#of-bench .of-chr[data-code=\"GONE\"]').__old"))
             pg.click('#of-drawer a[href="?d=d-1700000001-gone"]')
-            pg.wait_for_timeout(600)
+            until(pg, "() => !document.getElementById('of-drawer').open && (document.getElementById('chain').open || !!document.querySelector('.toast'))")
             chain_open = pg.evaluate("() => document.getElementById('chain').open")
             if chain_open:
                 pg.keyboard.press("Escape")
-                pg.wait_for_timeout(100)
+                until(pg, CHAIN_OFF)
             f = pg.evaluate(FOCUS_JS)
             check("  its ?d= with no card: the drawer closes and the focus is on the GONE character (chain open: %s)" % chain_open,
                   f["code"] == "GONE" and f["zone"] == "of-bench" and not pg.evaluate("() => document.getElementById('of-drawer').open || document.getElementById('chain').open"), f)
@@ -836,7 +855,7 @@ def main():
             # The chain drawer opened from the drawer's Trace link, then the drawer is rebuilt under it:
             # Escape still lands on the (new) Trace link
             pg.click('#of-desks .of-chr[data-code="WEB"]')
-            pg.wait_for_timeout(150)
+            until(pg, DRAWER_ON, "WEB")
             pg.click('#of-drawer a[href="?chain=d-1700000003-webq"]')
             pg.wait_for_function("() => document.getElementById('chain').open && document.getElementById('chain').contains(document.activeElement)", timeout=8000)
             pg.evaluate("() => { document.querySelector('#of-drawer a[href=\"?chain=d-1700000003-webq\"]').__old = 1; }")
@@ -845,7 +864,7 @@ def main():
             r = pg.evaluate("() => [document.getElementById('chain').open, !!document.querySelector('#of-drawer a[href=\"?chain=d-1700000003-webq\"]').__old]")
             check("a drawer rebuilt while the chain is open over it (new nodes)", r == [True, False], r)
             pg.keyboard.press("Escape")
-            pg.wait_for_timeout(100)
+            until(pg, CHAIN_OFF)
             r = pg.evaluate("""() => { const a = document.activeElement; return [document.getElementById('chain').open, document.getElementById('of-drawer').open,
               a.getAttribute('href'), !!a.__old, a.isConnected]; }""")
             check("  Escape closes the chain and the focus is on the new Trace link", r == [False, True, "?chain=d-1700000003-webq", False, True], r)
@@ -856,7 +875,7 @@ def main():
             pg.wait_for_function("() => document.getElementById('of-drawer').innerText.includes('This session is no longer on the board.')", timeout=8000)
             check("  the session is gone: the focus is on the drawer heading", pg.evaluate("() => document.activeElement.id") == "of-dr-title")
             pg.keyboard.press("Escape")
-            pg.wait_for_timeout(100)
+            until(pg, DRAWER_OFF)
             f = pg.evaluate(FOCUS_JS)
             check("  Escape: the opener is gone, the focus goes to a character in the room", bool(f["code"]) and f["code"] != "WEB" and f["connected"]
                   and not pg.evaluate("() => document.getElementById('of-drawer').open"), f)
@@ -868,7 +887,7 @@ def main():
             pg.wait_for_function("() => (document.querySelector('#of-desks .of-chr[data-code=\"CP\"] .of-bubble') || {}).textContent === '🔎 Reading'", timeout=8000)
             pg.wait_for_timeout(300)
             pg.click('#of-desks .of-chr[data-code="CP"]')
-            pg.wait_for_timeout(150)
+            until(pg, DRAWER_ON, "CP")
             d = pg.evaluate(DRAWER_JS)
             check("a non-approver: the note, never what it says or the prompt", "Only approvers see what the session says." in d["text"]
                   and "Checking the office drawer now." not in pg.content() and "Ship the office drawer" not in pg.content(), d["text"])

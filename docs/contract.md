@@ -979,7 +979,7 @@ $BOARD_HOME/
 | `GET /api/events` | `text/event-stream`: `event: state` with the full state at once and after every change (1 s mtime poll; only when the state differs), `: keepalive` every 25 s |
 | `POST /api/decisions/<id>/answer` `{answer}` | `<id>` must match `^d-[0-9]+-[a-z0-9]+$`. With empty `approvers` → 403 `no_approvers` (fails closed). The identity is then checked **before anything is written**, with the rule of `board answer` (`approvers`; for a production decision, gate or stage, `release_managers`, falling back to `approvers`): not allowed → 403 `not_approver`, audited, file untouched (so it can never cancel an approver's answer that waits for the relay). `board answer` exit 8 (the gate's task was busy) → 409 `task_busy`: try again. Otherwise `board answer <id> --answer-file <tmp> --by <identity>` (argv, no shell; the answer goes by a 0600 file under `$BOARD_HOME` that is removed afterwards, so `-`, `--help` or `--answer-file` typed as an answer are recorded literally) → 200 `{status: "answered"}`. For `kind: "permission"` (`answer` = `allow`\|`deny`; `allow` with `summary_truncated` → 409 `review_in_session`), it then runs `board press <from> <answer> --expect <tool_use_id>` → 200 `{status: "relayed"}`; exit 3 → 409 `stale`; exit 4 → 403 `press_refused`; exit 7 → 409 `screen_not_ready` (the decision is pending again; the body adds `scrolled`, `attempts`, `question` and `elsewhere`). A pane question (`source: "pane"`) that is not `pressable` → 409 `answer_in_session`, untouched. A pressable form of several questions takes `{options: [i, j, ...]}` instead of `answer` (2–4 numbers, one per question, 1–8, no `answer`/`option`); a wrong count, a number out of its question's range, a boolean, free text, or `options` on any other decision → 400 `bad_options`, untouched. It runs `board answer <id> --options i,j --by <identity>`, then `board press` like below. With free text for some questions, or a multi-select question (alone or in a form), it takes `{answers: [{question_index, option} \| {question_index, text} \| {question_index, labels}, ...]}` instead (one entry per question, in order, exactly one of `option` 1–8, `text` or `labels` per entry, no `options`/`answer`/`option`; `labels` — a list of exact, distinct option labels, `[]` allowed — for and only for a multi-select question; 1–4 entries, 1 only for a lone multi-select question; else 400 `bad_answers`); text is cleaned as by `board answer --form-file` and must then be 1–200 characters, not ending in `\;` and not the "Type something" row itself (else 400 `bad_answers`; `question_index`, when given, an integer equal to the entry's position), and each text is screened by the secret guard before anything is written: a request for a secret or a secret-shaped value → 400 `held_answer`, audited; it goes to `board answer <id> --form-file <0600 tmp file> --by <identity>` (removed afterwards), then `board press`; an optional `option` (1–10, a pane question's clicked button) goes to `board answer --option` (mismatch → 400 `bad_option`, untouched; `option` on any other decision → 400); otherwise, when `board answer` set `relay: "press"`, it runs `board press <from> answer --expect <tool_use_id>` with the same results (plus exit 5 → 409 `partial`; with `box: true` in the body when a box of a multi-select question did not flip, `status_reason: "partial_box"`: a digit may be left in "Type something"), and with `relay: "operator"` it returns 200 `{status: "answered"}` for the operator to relay. A decision already `relayed`/`stale`/`timeout` → 409 `gone`; one the committee decided (`answered_by: "committee"`, or `board answer` exit 9) → 409 `committee_decided`, audited. |
 | `GET /api/done-tickets?before=&limit=&away=` | the done-tickets list (the page's "Done tickets" section, see "Tickets: done"). `X-Board: 1` and no cross-site `Sec-Fetch-Site` (else 403 `csrf`, before identity); any identity that may read the board, as for `/api/messages`. Newest first by `at`, then id; `before` is the cursor `<at>.<id>` of the last record shown, `limit` 1..100 (default 50), `away` `current` (the away period now) or `last` (the last one that ended; none → an empty list). → 200 `{items, next, away: {current, last}}`; each item `{id, at, provider, key, title, url, note, how, by, session, task_id, links: {ticket}}`: `links.ticket` is the KEY's tracker link built by the server from the `fleet.yaml` ticket link templates (see "Tickets: done", links) or null; `url` is the recorded url, null when it is only an origin or the same as `links.ticket`. Through the same viewer filter as the state (emails for owners only). A bad parameter → 400 `bad_request`. Local files only: never a tracker call |
-| `GET /api/chains?before=&limit=&session=&status=&committee=&kind=&since=&until=&q=` | the decision chain list (see "Decision chains"). `X-Board: 1` and no cross-site `Sec-Fetch-Site` (else 403 `csrf`, before identity); any identity that may read the board. One row per root, newest first by `created_at`, then id; `before` is the cursor `<created_at>.<id>` from `next`, `limit` 1..100 (default 50), `session` a session code (the asker, the recommender, a participant or, for a reader of notes, a note author), `status` a status word, `committee` `0`/`1`, `kind` `question`, `permission`, `owner_call`, `consensus`, `message` or `topic`, `since`/`until` epoch ms on `created_at`, `q` at most 200 characters matched (case-insensitive) on what the viewer gets. → 200 `{items, next, notes_visible}`. An unknown, repeated or bad parameter → 400 `bad_request`. Read only: any other method → 404 |
+| `GET /api/chains?before=&limit=&session=&status=&committee=&red_line=&permissions=&kind=&since=&until=&q=` | the decision chain list (see "Decision chains"). `X-Board: 1` and no cross-site `Sec-Fetch-Site` (else 403 `csrf`, before identity); any identity that may read the board. One row per root, newest first by `created_at`, then id; `before` is the cursor `<created_at>.<id>` from `next`, `limit` 1..100 (default 50), `session` a session code (the asker, the recommender, a participant or, for a reader of notes, a note author), `status` a status word, `committee` `0`/`1`, `red_line` `0`/`1` (the row's `red_line`), `permissions` `0` (leave out permission prompts; `1` or absent keeps them), `kind` `question`, `permission`, `owner_call`, `consensus`, `message` or `topic`, `since`/`until` epoch ms on `created_at`, `q` at most 200 characters matched (case-insensitive) on what the viewer gets. → 200 `{items, next, notes_visible}`. An unknown, repeated or bad parameter → 400 `bad_request`. Read only: any other method → 404 |
 | `GET /api/chains/<id>` | one decision chain, built and masked for this viewer (see "Decision chains"). Same header and identity rules as the list. `<id>` must match `^(d|c|m)-[0-9]+-[a-z0-9]+$` or `^t-[0-9]+-[0-9a-f]{6}$` (else 400 `bad_id`), with no query (else 400 `bad_request`); no such root, or a free topic for a viewer who may not read notes → 404 `not_found`. → 200 `{root, nodes, edges, committee, notes_hidden, notes_visible, truncated}` |
 | `GET /api/releases[?history=1&before=&limit=]` | the Releases panel (see "Releases"). `X-Board: 1` and no cross-site `Sec-Fetch-Site` (else 403 `csrf`, before identity); any identity that may read the board. Without `history` → 200 `{environments, production, repos: [{repo, latest: {id, at, tag, commit, note, url, migrations, by, links: {tag, commit}, ticket_links: [{key, url}]}\|null, envs: {<env>: {id, at, tag, note, by, links: {tag}, ticket_links}}}]}` (with a `releases.repos` allowlist exactly those repos, in its order, even without records; without one every repo by name; only configured environments: other records stay on disk, hidden). With `history=1` → 200 `{items, next}`, every record newest first (each with `links` and `ticket_links` too); `before` is the cursor `<at>.<id>`, `limit` 1..100 (default 50). Through the same viewer filter as the state. A bad parameter (or `before`/`limit` without `history=1`) → 400 `bad_request`. Every link is built by the server from `fleet.yaml` templates (see "Releases: links"), `null` or absent from the list when there is none. Without `history`, each row also carries `probe` (the repo's probe entry or `null`) and `state: {latest, envs: {<env>: cell}}` (the merged cells), and the body `probes: {enabled, interval_minutes, last_run_at, running, queued, repos, cooldown_until: {<repo>: ms}, can_trigger}` (see "Releases: probes"). Read-only; the only write is `POST /api/releases/probe`, which asks for a check; local files only, never git, CI or a tracker |
 | `GET /api/bg` | background work (see "Background work"). `X-Board: 1` and no cross-site `Sec-Fetch-Site` (else 403 `csrf`, before identity); any identity that may read the board. → 200 `{bg: {items, groups, detail_visible}}`, the same as `state.bg` for this viewer: approvers get each item's `detail` and `targets` and each group's `targets`; everyone else gets neither, a label only when its `label_src` is `description` (else `""`), each group's `why_public` as `why` and its `cause` without `target`, and `private: "hidden"` on each item. Through the same viewer filter as the state. Local state only |
@@ -4048,6 +4048,10 @@ truncated}`:
   `note` (`formal: false`, information only), `task`, `gate`, `ticket`, `pr`, `release` and `link`
   (another root this one follows from, `dir: "up"`, or led to, `dir: "down"`; at most two steps and
   40 links each way).
+- `lane` (on a node whose `by` is not a session code: an email or a prefixed identity): an opaque
+  key, `p1`, `p2`, … in order of first appearance in this chain, the same for every node of one
+  person. It is set before the viewer mask, so the graph keeps two approvers both masked as
+  "approver" in two lanes; it says which records share a person, never who.
 - `edges`: `{from, to, type}` (`asks`, `answers`, `relays`, `raises`, `recommends`, `agrees`,
   `objects`, `votes`, `gates`, `follows`, `led_to`, `notes`, `replies_to`); an endpoint may be a
   session (`s:<CODE>`). An edge that only a discussion note made has `note: true`.
@@ -4094,14 +4098,59 @@ task gives its id, title, status, gates, PR and ticket `{provider, key, url}`, n
 pending card's committee advice, a consensus item), from `?chain=<id>` and from a `?d=` link whose
 card is gone (see "Board links in alerts"). It is non-modal (the board stays usable; Escape or Close
 closes it and focus goes back where it was), a right-hand panel on wide screens and full screen on
-phones. A summary (who asked, the outcome, the committee, the red line, the follow-ups), then two
+phones. A summary (who asked, the outcome, the committee, the red line, the follow-ups), then three
 tabs: the **timeline** (formal records with a solid border and a bold verb; discussion notes
 indented, dashed and in italics, each marked "discussion, not a vote"; filters for formal records
-only and discussion only when there are notes) and the **committee** table (the rows above, the
-formal-only stats, earlier stances). For a viewer without notes it shows "Discussion hidden (n)".
+only and discussion only when there are notes), the **committee** table (the rows above, the
+formal-only stats, earlier stances) and the **graph** (below; arrow keys move between the tabs).
+For a viewer without notes it shows "Discussion hidden (n)".
 In the **claude.ai Artifact**, which has no board-serve, the page builds a partial chain from what
 the board carries (decisions, advice, consensus, messages and tasks) in the browser, and marks it
 as possibly incomplete: no notes, no done-ticket or release history, nothing written back.
+
+**The graph** is the drawer's third tab: an inline SVG swimlane sequence diagram of the same chain,
+drawn from the nodes and edges this viewer got and nothing else (no note, note-only edge or
+note-only lane for a viewer without notes). A fixed layout with no library: one column per
+participant, the root's asker first, then in order of first appearance, then BOARD (relays), the
+committee and follow-ups (tasks, gates, tickets, PRs, releases, linked roots); one row per timeline
+entry, oldest first. A lane is a session code, or a node's `lane` key for a person, never the label
+it was masked to; two lanes shown with the same label are numbered ("approver 1", "approver 2"),
+counted across the columns and "Others" alike. At most 7 columns: past that the last participants
+share one "Others" column (each record there still names its author). The claude.ai Artifact
+mirror has no `lane`: there a lane is the raw `by`, so distinct claude.ai user ids stay separate
+lanes, and only answers given from the command line, whose emails the mirror masked to
+"approver" before the page saw them, share one lane.
+
+**Who a record shows** (the drawer's timeline, committee table and graph alike): a session code as
+it is, in any case and even after the session ended (a code is any `s:<CODE>` end of an edge, a
+committee row or participant, and the author of a stance, vote, note, consensus item or topic); "you" for the viewer; "an approver" or "a release manager" for an id the operator lists
+(`owner_id`, `approver_ids`, `release_manager_ids`, as in the approvals log); a label board-serve
+masked an email to as it is; an email (an owner on board-serve) without its `board:`/`cli:` prefix;
+any other id "an editor" on the claude.ai Artifact board and in the demo, "someone" elsewhere. A
+raw claude.ai user id is never printed; a graph lane's DOM handle is its position, not the id. An arrow runs from the record's author to the lane it answers (the edge it
+makes, else the edge that leads to it, else the root's asker); formal records (stances, votes,
+answers, the committee) are solid, discussion notes and their arrows dashed and lighter, other
+records thin. Every record is a `<g tabindex="0" role="button">` with an `aria-label` (time, who,
+what); focus or hover shows that text under the graph, and Enter, Space or a click switches to the
+timeline with every record shown, scrolls to that entry, highlights and focuses it. The SVG is not
+`aria-hidden`; the timeline stays the full text version. The graph scrolls inside its own box, never
+the page.
+
+**The decision log** is "Recent decisions" on the board, extended (not a second list). Closed, it
+is the last 12 answered, relayed or expired decisions from the state, as before. "Search and filter
+the decision log" opens a filter bar: session, status, committee or not, red lines only, from / to
+(days in the viewer's time zone, on `created_at`, from that day's first to its last millisecond;
+a day before 1970 is neither kept nor sent; the field is not rewritten while it is typed in, and
+such a day still in it is cleared when it is left), kind and a keyword. Kind defaults to every kind
+but permission prompts ("Everything" brings them back). On board-serve the rows come from `GET
+/api/chains` 25 at a time with these filters (`permissions=0` by default, `red_line=1`, `since` and
+`until` in epoch ms, `q`), and "Load more" asks for the next page with the `before` cursor from
+`next`. In the claude.ai Artifact and the demo the same filters run on the decisions and consensus
+items the page holds, with no paging. On board-serve the section is shown even when the state
+holds no closed decision, so the log stays reachable; until the first page arrives it says it is
+loading, never "0 shown". Each row has a Trace button into the drawer. The filters and
+whether the log is open are kept in this browser's localStorage (`switchboard.decisionLog`); with
+storage blocked they last for the page view.
 
 ## Owner availability (do not disturb)
 

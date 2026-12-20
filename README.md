@@ -1058,6 +1058,14 @@ never counts, and the dangerous things still wait for you.
   (fleet.yaml `chain.notes_visible_to`); everyone else sees how many are hidden. `?chain=<id>`
   opens it directly, and a `?d=` link to an ask that is already answered opens its chain instead of
   a notice. In the claude.ai Artifact the chain is partial (what the board carries).
+  A third tab draws the chain as a **graph**: a swimlane diagram with one column per participant
+  and one row per record (formal records solid, discussion notes dashed; past seven columns the
+  rest share "Others"). Each record is a button that jumps to its entry in the timeline.
+- **Decision log.** "Recent decisions" still lists the last 12. "Search and filter the decision
+  log" adds filters (session, status, committee, red lines, dates, kind and a keyword) and, on
+  board-serve, pages through every chain with "Load more"; permission prompts are left out unless
+  you ask for them. The filters are remembered in this browser. In the claude.ai Artifact the
+  filters run on what the board carries.
 
 Details: [`docs/contract.md`](docs/contract.md), "Owner away & consensus", "Committee advice",
 "Committee decisions", "Discussion notes" and "Decision chains".

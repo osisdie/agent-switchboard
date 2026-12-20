@@ -146,6 +146,16 @@ def fixtures(home):
                                                        "by": "local", "prior": "relayed"}})
     w(p("messages", "m-310-ask", "replies", "r-%d-aa11bb.json" % (NOW - 29 * MIN)),
       {"id": "r-%d-aa11bb" % (NOW - 29 * MIN), "from": "WEB", "body": "looking", "created_at": NOW - 29 * MIN, "args": {"x": "DESK-LEAK"}})
+    # a thread two approvers replied to (masked to the same label for a non-owner: the graph's lanes)
+    w(p("messages", "m-320-two.json"), {"id": "m-320-two", "to": "API", "body": "who takes the rollback drill?",
+                                        "by": "owner@example.com", "created_at": NOW - 28 * MIN, "status": "replied"})
+    for i, who in enumerate(("first.approver@example.com", "board:second.approver@example.com", "API", "First.Approver@example.com")):
+        w(p("messages", "m-320-two", "replies", "r-%d-cc%04x.json" % (NOW - (27 - i) * MIN, i)),
+          {"id": "r-%d-cc%04x" % (NOW - (27 - i) * MIN, i), "from": who, "body": "reply %d" % i, "created_at": NOW - (27 - i) * MIN})
+    # a permission prompt: in the list, left out with permissions=0 (the board's decision log default)
+    w(p("decisions", "d-85-perm.json"), {"id": "d-85-perm", "kind": "permission", "from": "OPS", "tool_name": "Bash",
+                                         "summary": "make deploy", "status": "answered", "answer": "allow",
+                                         "answered_by": "local", "answered_at": NOW - 84 * MIN, "created_at": NOW - 85 * MIN})
 
 
 def write_fleet(port, approvers="[local]", askers="[]", extra=""):
@@ -179,7 +189,7 @@ ALLOWED = set(chain.DECISION_KEYS) | set(chain.MESSAGE_KEYS) | set(chain.REPLY_K
     "reply_to", "topic", "task_id", "task_title", "gates", "pr", "ticket", "provider", "key", "url", "state",
     "retained", "how", "done_by", "session", "repo", "tag", "env", "release_kind", "target", "dir", "depth",
     "note", "recommended_by", "rationale", "settings", "mode", "red_lines", "away_since", "api", "name",
-    "owner_call", "decision", "attachments",
+    "owner_call", "decision", "attachments", "lane",
     # the committee table
     "rows", "stats", "recommend", "role", "asked_first_at", "asked_last_at", "asked_kind", "history", "no_discussion",
     "note_column", "task"}
@@ -412,7 +422,7 @@ class ChainServe(unittest.TestCase):
     def test_list_rows_and_filters(self):
         st, lst = self.get("/api/chains?limit=100")
         rows = {r["id"]: r for r in lst["items"]}
-        self.assertEqual(set(rows), {"d-100-root", "d-90-up", "d-95-noteonly", "d-400-oc", "c-200-con", TOPIC})
+        self.assertEqual(set(rows), {"d-100-root", "d-90-up", "d-95-noteonly", "d-400-oc", "c-200-con", "d-85-perm", TOPIC})
         r = rows["d-100-root"]
         self.assertEqual((r["committee"], r["red_line"], r["notes"], r["stances"]),
                          (True, True, 2, {"recommend": 1, "agree": 1, "object": 0, "silent": 1}))
@@ -435,6 +445,33 @@ class ChainServe(unittest.TestCase):
         self.assertEqual([r["refs"] for r in lst["items"] if r["id"] == "d-100-root"], [["d-90-up"]])
         self.assertNotIn("OPS", [r for r in lst["items"] if r["id"] == "d-100-root"][0]["participants"])
         self.assertFalse(lst["notes_visible"])
+
+    def test_list_red_line_and_permissions(self):
+        ids = lambda q: [x["id"] for x in self.get("/api/chains?limit=100&" + q)[1]["items"]]  # noqa: E731
+        self.assertEqual(ids("red_line=1"), ["d-100-root"])
+        self.assertNotIn("d-100-root", ids("red_line=0"))
+        self.assertIn("d-85-perm", ids("permissions=1"))
+        self.assertIn("d-85-perm", ids(""), "no permissions= keeps today's list")
+        self.assertNotIn("d-85-perm", ids("permissions=0"))
+        self.assertEqual(ids("permissions=0&kind=permission"), [])
+        self.assertEqual(ids("kind=permission"), ["d-85-perm"])
+        self.assertEqual(set(ids("permissions=0")), set(ids("")) - {"d-85-perm"})
+        for q in ("red_line=yes", "permissions=2", "red_line=1&red_line=0", "permissions="):
+            self.assertEqual(self.get("/api/chains?" + q)[0], 400, q)
+
+    def test_person_lanes(self):
+        """The graph's lanes: two approvers both masked as "approver" keep two lanes (an opaque per-chain
+        key, never the label or the email); one person under two spellings is one lane; a session
+        code has no lane key (its code is the lane)."""
+        write_fleet(self.port, approvers="[local, first.approver@example.com, second.approver@example.com]")
+        st, out = self.get("/api/chains/m-320-two")
+        self.assertEqual(st, 200, out)
+        got = [(n["by"], n.get("lane")) for n in out["nodes"] if n["type"] in ("message", "reply")]
+        self.assertEqual(got, [("owner", "p1"), ("approver", "p2"), ("approver", "p3"), ("API", None), ("approver", "p2")])
+        self.assertNotIn("example.com", json.dumps(out))
+        st, out = self.get("/api/chains/d-100-root")
+        self.assertEqual([n for n in out["nodes"] if "lane" in n and n["type"] in ("stance", "question", "note")], [],
+                         "sessions are lanes by their code")
 
     # ---------------------------------------------------------------- config
     def test_bad_config_fails_closed(self):
