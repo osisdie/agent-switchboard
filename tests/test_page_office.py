@@ -307,18 +307,19 @@ def main():
         check("  their desks are empty chairs", all(desk[c]["chair"] and not desk[c]["chibi"] for c in bench), [desk[c] for c in bench])
         check("offline is an empty desk (no character, struck name plate)", desk["MOBILE"]["offline"] and desk["MOBILE"]["chair"] and not desk["MOBILE"]["chibi"], desk["MOBILE"])
         check("working sessions stay at their desks", o["chars"]["DOCS"]["area"] == "desk" and o["chars"]["OPS"]["area"] == "desk", o["chars"].get("DOCS"))
-        check("a usage limit and long idle go to the break room", o["chars"]["DATA"]["area"] == "rest" and o["chars"]["QA"]["area"] == "rest",
-              (o["chars"].get("DATA"), o["chars"].get("QA")))
+        check("a usage limit goes to the break room", o["chars"]["DATA"]["area"] == "rest", o["chars"].get("DATA"))
+        check("idle 26 min but waiting on its background agent: QA stays at its desk", o["chars"]["QA"]["area"] == "desk" and not desk["QA"]["chair"],
+              (o["chars"].get("QA"), desk["QA"]))
         b = {c: v["bubble"] for c, v in o["chars"].items()}
         check("bubbles: permission with the tool name, question, plan",
               b["API"] == "🔑 Permission: Bash" and b["WEB"] == "❓ Waiting for you" and b["CP"] == "📜 Plan approval", b)
-        check("bubbles: editing, talking to DOCS (a fresh → DOCS), usage limit, idle",
-              b["DOCS"] == "✏️ Editing" and b["OPS"] == "💬 → DOCS" and b["DATA"] == "⏳ Usage limit" and b["QA"] == "💤 Idle", b)
+        check("bubbles: editing, talking to DOCS (a fresh → DOCS), usage limit, waiting on teammates",
+              b["DOCS"] == "✏️ Editing" and b["OPS"] == "💬 → DOCS" and b["DATA"] == "⏳ Usage limit" and b["QA"] == "⏳ Waiting on teammates", b)
         check("never a tool summary in the office", not any(x in o["text"] for x in ("npm run migrate", "kubectl", "configuration.md", "upgrade-v2")), o["text"][:300])
         check("unread board messages put ✉️ on the desk", "✉️" in desk["DOCS"]["marks"] and "✉️" not in desk["CP"]["marks"], [(d["code"], d["marks"]) for d in o["desks"]])
         check("a pending production gate puts 🚩 on its desk", "🚩" in desk["OPS"]["marks"], desk["OPS"]["marks"])
         check("animation classes by state", "of-st-working" in o["chars"]["DOCS"]["anim"] and "of-st-needs" in o["chars"]["API"]["anim"]
-              and "of-st-sleep" in o["chars"]["QA"]["anim"], [o["chars"][c]["anim"] for c in ("DOCS", "API", "QA")])
+              and "of-st-sleep" in o["chars"]["DATA"]["anim"], [o["chars"][c]["anim"] for c in ("DOCS", "API", "DATA")])
         check("labels say who, the state and the bubble", o["chars"]["API"]["label"] == "API: Needs you · Permission: Bash. Opens its details", o["chars"]["API"]["label"])
         check("the bell counts the bench", o["bell"] == "🛎3", o["bell"])
         check("📜 N pending links to Decisions with the same count", re.fullmatch(r"📜 (\d+) pending → Decisions", o["dec"]) is not None
@@ -358,7 +359,8 @@ def main():
         check("  teammates and agents never go to the server room", not any("teammate" in r["label"] or "agent" in r["label"] or "workflow" in r["label"] for r in c["racks"]), c["racks"])
         check("the meeting table: the pending consensus and the open advice", [m["links"] for m in c["meet"]] == [
               ["?demo=1&c=c-2-demo", "?demo=1&chain=c-2-demo"], ["?demo=1&d=d-5-demo", "?demo=1&chain=d-5-demo"], ["?demo=1&d=d-6-demo", "?demo=1&chain=d-6-demo"]], c["meet"])
-        check("  a head per participant with its vote or stance", c["meet"][0]["seats"] == ["API ✅", "WEB ✅", "QA ⏳"] and c["meet"][2]["seats"] == ["DATA ✅", "OPS ⏳", "API ❌"], c["meet"])
+        check("  a head per participant with its vote or stance (★ recommends, as in the chain)", c["meet"][0]["seats"] == ["API ✅", "WEB ✅", "QA ⏳"] and c["meet"][1]["seats"] == ["WEB ★", "API ⏳", "QA ✅"]
+              and c["meet"][2]["seats"] == ["DATA ★", "OPS ⏳", "API ❌"], c["meet"])
         check("  the text the Consensus and Decisions sections show", "Bump the shared test fixture to v2" in c["meet"][0]["text"]
               and "Committee advice: Release the certificate rotation to production?" in c["meet"][2]["text"], c["meet"])
         check("a talk line from OPS to DOCS (a fresh → DOCS), with a paper plane", c["talk"] == ["OPS>DOCS"] and c["plane"] == 1, c["talk"])
@@ -681,22 +683,30 @@ def main():
         pg.close()
 
         print("the 30 s clock")
-        pg = new_page()
+        pg = new_page("window.__ofT0 = Date.now();")
         pg.clock.install()
         open_office(pg)
         before = pg.evaluate("() => document.querySelector('#of-bench .of-chr[data-code=\"API\"] .of-min').textContent")
         pg.evaluate("() => { for (const e of document.querySelectorAll('#of-bench .of-chr')) e.__keep = 1; }")
         talk_js = "() => [[...document.querySelectorAll('#of-talk g')].map((g) => g.dataset.from + '>' + g.dataset.to), document.querySelector('#of-desks .of-chr[data-code=\"OPS\"] .of-bubble').textContent]"
         until(pg, "() => document.querySelectorAll('#of-talk g').length === 1")
+        # The demo's → DOCS is 75 s old when the demo starts (at or after T0, when the page began), so
+        # it expires within [T0 + 45 s, ref + 45 s]; the 30 s clock ticks at T0 + 30 s and next at or
+        # after T0 + 60 s. P1 = T0 + 42 s: still drawn. P2 = ref + 46 s: past the expiry, before the
+        # next tick, so only the expiry timer (ofTalkTimer) can have taken it away.
+        t_ref, t_0 = pg.evaluate("() => [Date.now(), window.__ofT0]")
         t0 = pg.evaluate(talk_js)
-        pg.clock.fast_forward(30000)
+        pg.clock.fast_forward(t_0 + 42000 - pg.evaluate("() => Date.now()"))
         until(pg, "() => document.querySelectorAll('#of-talk g').length === 1")
         t1 = pg.evaluate(talk_js)
-        check("talk line: drawn while the → DOCS is under 2 minutes old (1 min, then 1.5 min)", t0 == [["OPS>DOCS"], "💬 → DOCS"] and t1 == t0, (t0, t1))
-        pg.clock.fast_forward(5 * 60000 - 30000)
-        until(pg, "() => document.querySelectorAll('#of-talk g').length === 0")
+        check("talk line: drawn while the → DOCS is under 2 minutes old (75 s, then about 117 s)", t0 == [["OPS>DOCS"], "💬 → DOCS"] and t1 == t0, (t0, t1))
+        check("  (the page started under 12 s before the reference, so the next tick is after P2)", t_ref - t_0 < 12000, t_ref - t_0)
+        pg.clock.run_for(t_ref + 46000 - pg.evaluate("() => Date.now()"))
+        until(pg, "() => document.querySelectorAll('#of-talk g').length === 0", timeout=2000)
         t2 = pg.evaluate(talk_js)
-        check("  gone once it is over 2 minutes old; the bubble is the tool again", t2 == [[], "⚙️ Running a command"], t2)
+        check("  gone just past 2 minutes, between two 30 s ticks (the expiry timer); the bubble is the tool again", t2 == [[], "⚙️ Running a command"], t2)
+        pg.clock.fast_forward(t_ref + 5 * 60000 - pg.evaluate("() => Date.now()"))
+        until(pg, "() => document.querySelector('#of-bench .of-chr[data-code=\"API\"] .of-min').textContent === '9 min'")
         after = pg.evaluate("() => document.querySelector('#of-bench .of-chr[data-code=\"API\"] .of-min').textContent")
         check("the bench's minutes move on", before == "4 min" and after == "9 min", (before, after))
         check("  updated in place (same nodes)", pg.evaluate("() => [...document.querySelectorAll('#of-bench .of-chr')].every((e) => e.__keep === 1)"))
@@ -777,7 +787,9 @@ def main():
                      ("{ code: 'CP', about: 'build and deploy pipeline', aliases: ['CP', 'pipeline'], state: 'needs-you'",
                       "{ code: 'CP', about: 'build and deploy pipeline', aliases: ['CP', 'pipeline'], state: 'done'"),
                      ("{ id: 'd-6-demo', kind: 'question', from: 'OPS'", "{ id: 'd-6-demo', kind: 'question', from: 'API'"),
-                     ("{ tool: 'SendMessage', summary: '→ DOCS', ms: 4, ok: true, at: now - 1 * min }",
+                     ("{ code: 'QA', kind: 'agent', id: 'a9f1', label: 'Re-run the flaky upload test 20 times', detail: 'general-purpose', status: 'running'",
+                      "{ code: 'QA', kind: 'agent', id: 'a9f1', label: 'Re-run the flaky upload test 20 times', detail: 'general-purpose', status: 'stale'"),
+                     ("{ tool: 'SendMessage', summary: '→ DOCS', ms: 4, ok: true, at: now - 1.25 * min }",
                       "{ tool: 'SendMessage', summary: '→ DOCS', ms: 4, ok: true, at: now - 3 * min }, { tool: 'SendMessage', summary: 'to DOCS', ms: 4, ok: true, at: now - 0.5 * min }, "
                       "{ tool: 'SendMessage', summary: '→ DOCS; and more', ms: 4, ok: true, at: now - 0.5 * min }")):
             check("  the demo still has: " + a[:40], src.count(a) == 1)
@@ -793,6 +805,7 @@ def main():
             b = {c: (v["area"], v["bubble"]) for c, v in o["chars"].items()}
             check("🧪 a Bash test run", b.get("OPS") == ("desk", "🧪 Testing"), b.get("OPS"))
             check("☕ just finished, at its desk", b.get("CP") == ("desk", "☕ Just finished"), b.get("CP"))
+            check("💤 long idle with nothing running (QA's agent went stale): the break room", b.get("QA") == ("rest", "💤 Idle"), b.get("QA"))
             check("🚩 a production gate wins on the bench", b.get("API") == ("bench", "🚩 Production gate"), b.get("API"))
             check("  the summary still never shows", "npm test" not in o["text"], o["text"][:200])
             check("no talk line for a → DOCS over 2 minutes old, nor for summaries in another shape",
@@ -885,8 +898,8 @@ def main():
             with open(os.path.join(home, "cards.json"), "w", encoding="utf-8") as fh:
                 json.dump({"sessions": {"CP": {"state_since": now - 60000, "doing": "Checking the office drawer now.", "prompt": "Ship the office drawer",
                                                "teammates": [], "meter": None, "branch": None, "done": [
-                                                   {"tool": "Edit", "summary": "…/a.py", "ms": 100, "ok": True, "at": now - 60000},
-                                                   {"tool": "CronCreate", "summary": "every hour: the secret cron prompt", "ms": 5, "ok": True, "at": now - 50000},
+                                                   {"tool": "Edit", "summary": "…/a.py", "ms": 100, "ok": True, "at": now - 400000},
+                                                   {"tool": "CronCreate", "summary": "every hour: the secret cron prompt", "ms": 5, "ok": True, "at": now - 350000},
                                                    {"tool": "SendMessage", "summary": "\u2192 WEB", "ms": 5, "ok": True, "at": now - 300000},
                                                    {"tool": "mcp__browser__type", "summary": "typed hunter2", "ms": 5, "ok": True, "at": now - 30000}]}}}, fh)
             env = dict(os.environ, BOARD_HOME=home, BOARD_CONFIG_DIR=cfg, CLAUDE_SESSIONS_DIR=sess,
@@ -1042,11 +1055,12 @@ def main():
             bg_items = ([bgi("LEAD", "shell", "b0", "Watch the deploy", "description"), bgi("LEAD", "cron", "c1", "secret-cron-prompt", "prompt", "stale")]
                         + [bgi("LEAD", "shell", "b%d" % n, "secret-cmd-label-%d" % n, "command") for n in range(1, 6)]
                         + [bgi("LEAD", "teammate", "dev@crew", "dev", "name"), bgi("LEAD", "teammate", "helper@crew", "Help with the docs", "description"),
-                           bgi("PEER", "agent", "a1", "secret-agent-prompt", "prompt"), bgi("PEER", "workflow", "w1", "Nightly dry run", "description")])
+                           bgi("PEER", "agent", "a1", "secret-agent-prompt", "prompt"), bgi("PEER", "workflow", "w1", "Nightly dry run", "description"),
+                           bgi("LONG", "agent", "a9", "Long check", "description")])
 
             def write_snap2(lead_title="Lead"):
                 rows = [row(0, "LEAD", "done", lead_title), row(1, "WAIT", "done"), row(2, "TALK1", "working"), row(3, "TALK2", "working"),
-                        row(4, "TALK3", "working"), row(5, "PEER", "working"), row(6, "TALK4", "working")]
+                        row(4, "TALK3", "working"), row(5, "PEER", "working"), row(6, "TALK4", "working"), row(7, "LONG", "done"), row(8, "IDLE", "done")]
                 with open(os.path.join(home, "snapshot.json.tmp"), "w", encoding="utf-8") as fh:
                     json.dump({"generated_at": now, "sessions": rows, "decisions": [], "tasks": [], "bg": {"items": bg_items, "groups": []}}, fh)
                 os.replace(os.path.join(home, "snapshot.json.tmp"), os.path.join(home, "snapshot.json"))
@@ -1055,6 +1069,22 @@ def main():
                 return [{"tool": "SendMessage", "summary": x, "ms": 3, "ok": True, "at": at} for x, at in xs]
 
             write_snap2()
+            mtg = "d-1700000009-mtg"
+            os.makedirs(os.path.join(home, "decisions"))
+            os.makedirs(os.path.join(home, "advice"))
+            with open(os.path.join(home, "owner-away"), "w", encoding="utf-8") as fh:
+                json.dump({"since": now - 600000, "by": "LEAD", "said": "out"}, fh)
+
+            def write_mtg(status):
+                with open(os.path.join(home, "decisions", mtg + ".json"), "w", encoding="utf-8") as fh:
+                    json.dump(dict({"id": mtg, "kind": "question", "from": "LEAD", "question": "Ship the crew view?", "options": ["yes", "no"],
+                                    "status": status, "created_at": now - 60000}, **({"answer": "yes", "answered_by": "local", "answered_at": now} if status == "answered" else {})), fh)
+
+            write_mtg("pending")
+            with open(os.path.join(home, "advice", mtg + ".json"), "w", encoding="utf-8") as fh:
+                json.dump({"decision_id": mtg, "from": "WAIT", "participants": ["WAIT"], "recommendation": "Ship it.", "status": "open",
+                           "stances": [{"by": "WAIT", "stance": "recommend", "at": now - 50000}, {"by": "PEER", "stance": "object", "at": now - 40000}],
+                           "away": {"since": now - 600000}, "created_at": now - 50000, "updated_at": now - 40000}, fh)
             with open(os.path.join(home, "cards.json"), "w", encoding="utf-8") as fh:
                 json.dump({"sessions": {
                     "LEAD": {"state_since": now - 60000, "teammates": [{"name": "dev", "title": "Card fields", "busy": False, "idle": False, "idle_s": 30, "rss_mb": 300}], "done": []},
@@ -1064,6 +1094,8 @@ def main():
                     "TALK3": {"state_since": now - 60000, "teammates": [], "done": done(("\u2192 PEER; rm -rf /", now - 10000), ("to PEER", now - 10000),
                                                                                         ("\u2192 " + "P" * 65, now - 10000))},
                     "TALK4": {"state_since": now - 60000, "teammates": [], "done": done(("\u2192 NOBODY", now - 10000))},
+                    "LONG": {"state_since": now - 20 * 60000, "teammates": [], "done": []},
+                    "IDLE": {"state_since": now - 20 * 60000, "teammates": [], "done": []},
                     "PEER": {"state_since": now - 60000, "teammates": [], "done": []}}}, fh)
             env = dict(os.environ, BOARD_HOME=home, BOARD_CONFIG_DIR=cfg, CLAUDE_SESSIONS_DIR=sess,
                        CLAUDE_JSON=os.path.join(home, "no-claude.json"), ALERT_DESKTOP="0")
@@ -1090,6 +1122,10 @@ def main():
             check("busy only from the pane: dev idles (its bg item runs), helper is only in bg (unknown, neutral)",
                   [(m["name"], m["busy"], m["anim"]) for m in lead["mates"]] == [("dev", "false", "sleep"), ("helper", "null", "")], lead["mates"])
             check("  a running bg teammate is not \"waiting on teammates\": LEAD just finished", b.get("LEAD") == "☕ Just finished" and "⏳" not in lead["marks"], (b.get("LEAD"), lead["marks"]))
+            o = pg.evaluate(OFFICE_JS)["chars"]
+            check("done for 20 minutes with a running bg agent: LONG stays at its desk with ⏳ (never 💤)",
+                  (o.get("LONG") or {}).get("area") == "desk" and b.get("LONG") == "⏳ Waiting on teammates" and "⏳" in c["desks"]["LONG"]["marks"], (o.get("LONG"), c["desks"].get("LONG")))
+            check("  done for 20 minutes with nothing running: IDLE is in the break room", (o.get("IDLE") or {}).get("area") == "rest" and b.get("IDLE") == "💤 Idle", o.get("IDLE"))
             check("  a busy teammate pane is: ⏳ for WAIT", b.get("WAIT") == "⏳ Waiting on teammates" and "⏳" in c["desks"]["WAIT"]["marks"], (b.get("WAIT"), c["desks"]["WAIT"]["marks"]))
             rack = next((r for r in c["racks"] if r["code"] == "LEAD"), None)
             check("a rack lights 6 items, then +N; stale is grey", rack is not None and len(rack["leds"]) == 6 and rack["more"] == "+1"
@@ -1102,6 +1138,22 @@ def main():
             c2 = pg.evaluate(CREW_JS)
             check("  the TALK1 line is gone once 2 minutes old (the page clock moved on)", c2["talk"] == [], c2["talk"])
 
+            # The meeting ends while its chain is open (opened from the meeting table): Escape still
+            # puts the focus in the office, never on <body>
+            m = [x for x in c2["meet"] if "Ship the crew view?" in x["text"]]
+            check("open advice at the meeting table, someone who weighed in seated too", len(m) == 1 and m[0]["seats"] == ["WAIT ★", "PEER ❌"]
+                  and m[0]["links"] == ["?d=" + mtg, "?chain=" + mtg], m)
+            pg.click('#of-meet a[href="?chain=%s"]' % mtg)
+            until(pg, CHAIN_ON, mtg, timeout=8000)
+            write_mtg("answered")
+            until(pg, "() => !document.querySelector('#of-meet .of-mtg')", timeout=8000)
+            r = pg.evaluate("() => [document.getElementById('chain').open, document.querySelectorAll('#of-meet .of-mtg').length]")
+            check("  (answered: the meeting is gone while the chain is open)", r == [True, 0], r)
+            pg.keyboard.press("Escape")
+            until(pg, CHAIN_OFF)
+            r = pg.evaluate("""() => { const a = document.activeElement; return [a.tagName, !!a.closest('#office'), a.dataset.code || a.id || '']; }""")
+            check("  Escape: the focus lands in the office (the room's tab stop or the 📜 link), not <body>", r[0] != "BODY" and r[1] and r[2] != "", r)
+
             fleet2("boss@example.com")
             write_snap2("Lead v2")
             pg.wait_for_function("() => !document.getElementById('office').outerHTML.includes('secret-cmd-label')", timeout=8000)
@@ -1110,8 +1162,8 @@ def main():
             rack = next((r for r in c["racks"] if r["code"] == "LEAD"), None)
             check("a non-approver: no bg label other than a description, anywhere on the page",
                   not any(x in html for x in ("secret-cmd-label", "secret-cron-prompt", "secret-agent-prompt", "secret-detail")), [x for x in ("secret-cmd-label", "secret-cron-prompt", "secret-agent-prompt") if x in html])
-            check("  the description stays on its rack; the others are kind and status only", rack is not None and "Watch the deploy" in rack["label"]
-                  and "background shell, running; background shell, running" in rack["label"], rack)
+            check("  the description stays on its rack; the others say (no description), as Background work does", rack is not None
+                  and "background shell, running: Watch the deploy; session cron, stale (not confirmed for a day): (no description); background shell, running: (no description)" in rack["label"], rack)
             check("  dots: the agent without its label, the workflow's description", sorted(x["label"] for x in c["desks"]["PEER"]["dots"]) == ["background agent: (no description)", "workflow: Nightly dry run"],
                   c["desks"]["PEER"]["dots"])
             check("  teammates still by name (bg ids are public), busy still from the pane", [(m["name"], m["busy"]) for m in c["desks"]["LEAD"]["mates"]] == [("dev", "false"), ("helper", "null")],

@@ -2811,10 +2811,10 @@ new power.
   |---|---|---|
   | `needs-you` | waiting bench (its desk shows an empty chair) | 🚩 `Production gate` if a pending decision has `gate: production`; else by `waitKind`: 🔑 `Permission: <tool name>`, 📜 `Plan approval`, ❓ `Waiting for you` |
   | `s.limit` set, or `operator.limit` | break room | ⏳ `Usage limit` |
-  | `done` / `rest` for over 15 min (`card.state_since`, else `updated_at`) | break room | 💤 `Idle` |
+  | `done` / `rest` for over 15 min (`card.state_since`, else `updated_at`), not waiting on teammates | break room | 💤 `Idle` |
   | `offline` | its own desk, empty, name plate struck through | 🚪 `Out` |
   | `working` | its own desk | 💬 `→ <to>` while it talks to someone (see Talk lines); else by the last `recent` tool: 🧪 `Testing` (a Bash command naming test, pytest, jest, vitest, lint, tsc or build), ✏️ `Editing`, 🔎 `Reading`, 🌐 `On the web`, 🤖 `Subagent`, ⚙️ `Running a command`, else ⌨️ `Working` |
-  | `done` / `rest`, recent | its own desk | 💬 `→ <to>` while it talks to someone; else ⏳ `Waiting on teammates` (see below); else ✉️ `New message` (see below); else ☕ `Just finished` |
+  | `done` / `rest`, recent, or waiting on teammates however long | its own desk | 💬 `→ <to>` while it talks to someone; else ⏳ `Waiting on teammates` (see below); else ✉️ `New message` (see below); else ☕ `Just finished` |
 
   Bubbles are an icon and a fixed phrase only (or SendMessage's `→ <to>`): a tool summary is never
   shown (the Bash summary is read only to tell a test run apart). A desk also shows ✉️ while a board message is `relayed` to it
@@ -2831,17 +2831,22 @@ new power.
   - **Subagents** (at most 3 dots on the desk top): `recent` entries of `Agent` (or `Task`) are bright
     (in progress, their allowlisted description as the label); bg `kind: agent` and `workflow` that
     are `running` are half bright, labelled `<kind>: <label>` with the Background work section's rule
-    (`bgLabel()`: `(no description)` when board-serve blanked it). A click opens the lead's drawer.
+    (`bgLabel()`: `(no description)` when board-serve blanked it, the same words on racks, dots and
+    in the drawer). A click opens the lead's drawer.
   - **⏳ waiting on teammates**: the lead is `done` / `rest` (not waiting for you) while a teammate
     pane is busy or a bg `agent` / `workflow` is `running`. A running bg `teammate` never counts.
+    Such a lead is not idle: it stays at its desk however long ago it finished.
   - The desk's `aria-label` adds the counts (`5 teammates · 4 subagents · 2 in the server room`,
     `waiting on teammates`); the dots and the `+N` chips carry their own labels.
 - **Meeting table.** One table per pending `consensus[]` item and per `open` `advice[]` item, with a
-  small head per participant: ✅ agrees (or recommends), ❌ objects, ⏳ no vote yet (the latest vote or
-  stance of each). Its topic is the text the Consensus or Decisions section already shows this
+  small head per participant and per anyone else who voted or weighed in: ★ recommends, ✅ agrees,
+  ❌ objects, ⏳ no vote yet (the latest vote or stance of each, marked as the decision chain marks
+  them). Its topic is the text the Consensus or Decisions section already shows this
   viewer (the proposal; `Committee advice: <question>`), linked to its card (`?c=<id>`, `?d=<id>`,
   `demo=1` kept in the demo; a plain click shows the card here, a `?d=` with no card opens its chain,
-  else the deep link's notice) and to its chain (⛓ `chainLink()`, `?chain=<id>`).
+  else the deep link's notice) and to its chain (⛓ `chainLink()`, `?chain=<id>`). A chain drawer
+  opened from here goes back to the same link, rebuilt or not; when the meeting is over by then, to
+  the room's tab stop (else the 📜 link), never `<body>`.
 - **Server room.** One rack per bg `code` (fleet order, then by name) for the other kinds: `shell`,
   `monitor`, `cron`, `wakeup`, `durable_cron`. A light per item, at most 6, then `+N`: running green
   (blinking), scheduled yellow and square, stale grey; a possible duplicate is ringed. The rack's
@@ -2919,7 +2924,7 @@ new power.
 - **Phone.** Below 640 px a floor list grouped by area replaces the room; only one of the two is in
   the page at a time (`#office *` stays under 1500 elements with the demo, and with 8 sessions whose
   every cap is full). Each row adds its crew counts; the meeting table and the server room follow
-  as text rows (no talk lines).
+  as text rows (a rack's row lists up to 6 items, then "N more"; no talk lines).
 - **Motion and theme.** `prefers-reduced-motion: reduce` turns every office animation off. Light
   and dark use `--office-*` tokens only; the active chip and the bench badge keep 4.5:1.
 - **Artifact page.** The mirror has no `card` and no `recent`: the office shows state, place and

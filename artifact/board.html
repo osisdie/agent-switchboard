@@ -7749,7 +7749,8 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     if (col === 'needs') return 'bench';
     if (ofLimited(s)) return 'rest';
     const since = ofSince(s);
-    return col === 'done' && since && now - since > OF_IDLE_MS ? 'rest' : 'desk';
+    // a lead that waits on its teammates is not idle: it stays at its desk (⏳)
+    return col === 'done' && !ofWaitTeam(s) && since && now - since > OF_IDLE_MS ? 'rest' : 'desk';
   }
   const ofGroup = (s) => ({ needs: 'needs', working: 'working', done: 'idle', offline: 'offline' }[colOf(s)]);
   const ofMatch = (s) => (OF.filter === 'all' || ofGroup(s) === OF.filter) && (!OF.q || lc(s.code).includes(OF.q));
@@ -7782,7 +7783,8 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       const name = str(i.id).split('@')[0];
       if (!name) continue;
       const t = by.get(name);
-      if (t) { if (!t.title) t.title = str(i.label); } else by.set(name, { name, title: str(i.label), busy: null });
+      // a bg teammate's label as Background work words it ("(no description)" when it has none)
+      if (t) { if (!t.title) t.title = bgLabel(i); } else by.set(name, { name, title: bgLabel(i), busy: null });
     }
     return [...by.values()];
   }
@@ -7970,11 +7972,13 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     b.classList.toggle('hot', bench > 0);
   }
   // The meeting table: pending consensus items and open committee advice, each a table with a small
-  // head per participant (✅ agrees, ❌ objects, ⏳ not yet: the latest vote or stance) and a link to
-  // its card (?c= / ?d=, the text the Consensus and Decisions sections already show) and its chain.
-  const OF_MARK = { agree: '✅', recommend: '✅', object: '❌' };
+  // head per participant (★ recommends, ✅ agrees, ❌ objects, ⏳ not yet: the latest vote or stance,
+  // marked as the chain marks them) and a link to its card (?c= / ?d=, the text the Consensus and
+  // Decisions sections already show) and its chain.
+  const OF_MARK = { agree: '✅', recommend: '★', object: '❌' };
   function ofMeetings() {
-    const out = [], seats = (people, marks) => [...new Set(people.map(str).filter(Boolean))].map((code) => ({ code, v: marks.get(code) || '' }));
+    // who was asked, and anyone else who voted or weighed in (as the Decisions section's advice)
+    const out = [], seats = (people, marks) => [...new Set(people.map(str).concat([...marks.keys()]).filter(Boolean))].map((code) => ({ code, v: marks.get(code) || '' }));
     const last = (list, key) => { const m = new Map(); for (const x of objs(list)) m.set(str(x.by), str(x[key])); return m; };
     for (const c of S.consensus) {
       if (!c || c.status !== 'pending' || !/^c-[0-9]+-[a-z0-9]+$/.test(str(c.id))) continue;
@@ -7989,7 +7993,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     }
     return out;
   }
-  const ofVoteWord = (v) => tr(OF_MARK[v] === '✅' ? 'agrees' : OF_MARK[v] === '❌' ? 'objects' : 'no vote yet');
+  const ofVoteWord = (v) => tr(v === 'recommend' ? 'recommends' : v === 'agree' ? 'agrees' : v === 'object' ? 'objects' : 'no vote yet');
   const ofSeat = (x) => {
     const head = h('span', { class: 'of-head', 'aria-hidden': 'true' });
     head.style.setProperty('--of-hue', String(djb2(x.code) % 360));
@@ -8028,7 +8032,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     const rank = (c) => (order.has(c) ? order.get(c) : order.has(c.split('/')[0]) ? order.get(c.split('/')[0]) + 0.5 : 1e6);
     return [...by].sort((x, y) => rank(x[0]) - rank(y[0]) || (x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : 0));
   }
-  const ofBgWords = (i) => trMap(BG_KIND, i.kind) + ', ' + trMap(BG_STATUS, i.status) + (str(i.label) ? ': ' + bgLabel(i) : '') + (i.group ? ' (' + tr('possible duplicate') + ')' : '');
+  const ofBgWords = (i) => trMap(BG_KIND, i.kind) + ', ' + trMap(BG_STATUS, i.status) + ': ' + bgLabel(i) + (i.group ? ' (' + tr('possible duplicate') + ')' : '');
   const ofRackSig = ([, items]) => JSON.stringify(items.map((i) => [i.kind, i.status, str(i.label), !!i.group]));
   function ofRack([code, items]) {
     const shown = items.slice(0, OF_MAX_LEDS), more = items.length - shown.length;
@@ -8120,7 +8124,8 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       reconcile($('#of-floor'), areas, (a) => a.z, sigOf, (a) => h('div', { class: 'of-area' },
         h('h3', { text: tr(a.name) }),
         a.meets ? h('ul', null, a.meets.map((m) => h('li', { class: 'of-fl-item' }, ofTopic(m), h('div', null, m.seats.map(ofSeat)))))
-          : a.racks ? h('ul', null, a.racks.map(([code, items]) => h('li', { class: 'of-fl-item', dataset: { code } }, h('b', { translate: 'no', text: code }), ' · ', items.map(ofBgWords).join('; '))))
+          : a.racks ? h('ul', null, a.racks.map(([code, items]) => h('li', { class: 'of-fl-item', dataset: { code } }, h('b', { translate: 'no', text: code }), ' · ', items.slice(0, OF_MAX_LEDS).map(ofBgWords).join('; ')
+            + (items.length > OF_MAX_LEDS ? '; ' + tr('{n} more', { n: items.length - OF_MAX_LEDS }) : ''))))
             : h('ul', null, a.list.map((s) => {
               const b = ofBubble(s, a.z), crew = crews.get(s).text, label = ofLabel(s, b, crew);
               return h('li', { class: ofMatch(s) ? null : 'of-dim' }, h('button', { type: 'button', class: 'of-chr', dataset: { code: str(s.code), place: a.z, focus: 'chr-' + str(s.code) }, title: label, 'aria-label': label },
@@ -8146,10 +8151,11 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       $('#of-racks-none').hidden = racks.length > 0;
       ofTalkSoon();
     }
-    // a chain drawer opened from a meeting link goes back to that link: point it at the rebuilt node
-    if (CH.from && !CH.from.isConnected && CH.from.dataset && CH.from.dataset.focus) {
-      const k = CH.from.dataset.focus, nu = [...document.querySelectorAll('#of-meet [data-focus], #of-floor [data-focus]')].find((el) => el.dataset.focus === k);
-      if (nu) CH.from = nu;
+    // a chain drawer opened from a meeting link goes back to that link: point it at the rebuilt
+    // node, or (the meeting is over) at the room's tab stop, else the 📜 link; never <body>
+    if (CH.from && !CH.from.isConnected && CH.from.closest && CH.from.closest('.of-mtg, .of-fl-item')) {
+      const k = CH.from.dataset.focus || '', nu = k && [...document.querySelectorAll('#of-meet [data-focus], #of-floor [data-focus]')].find((el) => el.dataset.focus === k);
+      CH.from = nu || ofRoomTarget() || $('#of-dec');
     }
     ofTalkTimer(now);
     ofRove();
@@ -10289,7 +10295,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       { code: 'WEB', about: 'frontend app', aliases: ['WEB', 'frontend'], state: 'needs-you', status: 'idle', task: 'Redesigning the settings page layout', title: 'Settings page redesign', repo: 'web-app', branch: 'settings-layout', last_event: 'Stop', notification_type: null, recent: [], tmux: 'WEB:@2.%5', remote_url: '#demo-session-web', pending: null, updated_at: now - 9 * min },
       { code: 'CP', about: 'build and deploy pipeline', aliases: ['CP', 'pipeline'], state: 'needs-you', status: 'idle', task: 'Splitting the deploy pipeline into stages', title: 'Deploy pipeline split', repo: 'ci-config', branch: 'split-deploy', last_event: 'PreToolUse', notification_type: null, recent: [], tmux: 'CP:@1.%6', remote_url: '#demo-session-cp', pending: { tool_name: 'ExitPlanMode', summary: 'build first, then staging, then production', tool_use_id: 'toolu_demo11' }, updated_at: now - 1 * min },
       { code: 'DOCS', about: 'user docs and the changelog', aliases: ['DOCS'], state: 'working', status: 'busy', task: 'Writing the upgrade guide for v2', title: 'Upgrade guide for v2', repo: 'docs-site', branch: 'main', last_event: 'PreToolUse', notification_type: null, recent: [{ tool: 'Read', summary: '…/upgrade-v2.md' }, { tool: 'Edit', summary: '…/configuration.md' }], tmux: 'DOCS:@1.%8', remote_url: null, rc: { on: false, want: 'on', source: 'session', pending: true, last: null }, pending: null, card: { state_since: now - 22 * min, doing: 'Two teammates are drafting the configuration and migration chapters; I am merging their notes.', prompt: 'Write the v2 upgrade guide', meter: { ctx_pct: 34, cost_usd: 2.1, model: 'Demo Model', at: now - min }, teammates: [{ name: 'writer', title: 'Draft the configuration chapter', busy: true, idle: false, idle_s: 20, rss_mb: 310 }, { name: 'checker', title: 'Check every code sample builds', busy: false, idle: true, idle_s: 2400, rss_mb: 280 }], done: [{ tool: 'Bash', summary: 'npm run build:docs', ms: 52000, ok: false, at: now - 9 * min }, { tool: 'Read', summary: '…/upgrade-v2.md', ms: 40, ok: true, at: now - 2 * min }], branch: { base: 'origin/main', ahead: 1, behind: 4, subject: 'docs: upgrade guide outline' } }, updated_at: now - 1 * min },
-      { code: 'OPS', about: 'infrastructure / gitops', aliases: ['OPS', 'infra'], state: 'working', status: 'busy', task: 'Rotating staging certificates', title: 'Rotate staging certificates', repo: 'infra', branch: 'cert-rotation', last_event: 'PreToolUse', notification_type: null, recent: [{ tool: 'Agent', summary: 'Find the hosts that use each certificate' }, { tool: 'Agent', summary: 'Draft the rotation runbook' }, { tool: 'Bash', summary: 'kubectl -n staging get certificates' }], tmux: 'OPS:@4.%11', remote_url: '#demo-session-ops', pending: null, card: { state_since: now - 3 * min, doing: 'Listing the certificates that expire this month.', meter: { ctx_pct: 18, cost_usd: 0.42, model: 'Demo Model', at: now - min }, teammates: [{ name: 'probe', title: 'Probe every ingress host', busy: true, idle: false, idle_s: 5, rss_mb: 290 }, { name: 'renewer', title: 'Renew the staging certificates', busy: false, idle: false, idle_s: 300, rss_mb: 300 }, { name: 'scanner', title: 'Scan the cluster for old secrets', busy: true, idle: false, idle_s: 12, rss_mb: 280 }, { name: 'notes', title: 'Keep the change log', busy: false, idle: true, idle_s: 2200, rss_mb: 260 }], done: [{ tool: 'SendMessage', summary: '→ DOCS', ms: 4, ok: true, at: now - 1 * min }], branch: { base: 'origin/main', ahead: 0, behind: 0, subject: 'chore: bump cert-manager' } }, updated_at: now - 3 * min },
+      { code: 'OPS', about: 'infrastructure / gitops', aliases: ['OPS', 'infra'], state: 'working', status: 'busy', task: 'Rotating staging certificates', title: 'Rotate staging certificates', repo: 'infra', branch: 'cert-rotation', last_event: 'PreToolUse', notification_type: null, recent: [{ tool: 'Agent', summary: 'Find the hosts that use each certificate' }, { tool: 'Agent', summary: 'Draft the rotation runbook' }, { tool: 'Bash', summary: 'kubectl -n staging get certificates' }], tmux: 'OPS:@4.%11', remote_url: '#demo-session-ops', pending: null, card: { state_since: now - 3 * min, doing: 'Listing the certificates that expire this month.', meter: { ctx_pct: 18, cost_usd: 0.42, model: 'Demo Model', at: now - min }, teammates: [{ name: 'probe', title: 'Probe every ingress host', busy: true, idle: false, idle_s: 5, rss_mb: 290 }, { name: 'renewer', title: 'Renew the staging certificates', busy: false, idle: false, idle_s: 300, rss_mb: 300 }, { name: 'scanner', title: 'Scan the cluster for old secrets', busy: true, idle: false, idle_s: 12, rss_mb: 280 }, { name: 'notes', title: 'Keep the change log', busy: false, idle: true, idle_s: 2200, rss_mb: 260 }], done: [{ tool: 'SendMessage', summary: '→ DOCS', ms: 4, ok: true, at: now - 1.25 * min }], branch: { base: 'origin/main', ahead: 0, behind: 0, subject: 'chore: bump cert-manager' } }, updated_at: now - 3 * min },
       { code: 'QA', about: 'end-to-end tests and flaky test triage', aliases: ['QA'], state: 'done', status: 'idle', task: 'Flaky test triage finished: 3 fixed, 1 quarantined', title: 'Flaky test triage', repo: 'web-app', branch: 'fix/flaky-upload', last_event: 'Stop', notification_type: 'idle_prompt', recent: [], tmux: 'QA:@1.%2', remote_url: null, compact: { queued: null, last: { result: 'confirmed', at: now - 50 * min }, done_at: now - 50 * min }, pending: null, updated_at: now - 26 * min },
       { code: 'DATA', about: 'data jobs and reports', aliases: ['DATA'], limit: { state: 'idle', since: now - 12 * min }, state: 'rest', status: 'idle', task: '', title: null, repo: 'warehouse', branch: 'main', last_event: 'SessionStart', notification_type: null, recent: [], tmux: 'DATA:@1.%14', remote_url: null, rc: { on: false, want: 'on', source: 'default', blocked: 'do_not_track', pending: false, last: null }, pending: null, updated_at: now - 70 * min },
       { code: 'MOBILE', about: 'mobile app', aliases: ['MOBILE', 'app'], state: 'offline', status: 'idle', task: 'Release notes draft', title: null, repo: null, branch: null, last_event: null, notification_type: null, recent: [], tmux: null, remote_url: null, pending: null, updated_at: now - 5 * 60 * min },
