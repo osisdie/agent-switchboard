@@ -32,6 +32,8 @@ Usage (bin/board runs these):
                                                              shows a limit; the others skipped
   resume.py --scan [--json]                                  classify every running pane (read-only)
   resume.py --scan-store                                     the collector's background look
+  resume.py --account ...                                    lib/account_switch.py: continue sessions
+                                                             stuck on the account-switch dialog
 
 Exit codes: 0 resumed (also --dry-run of a limit screen, and --all with nothing to do), 1 error,
             2 usage, 3 refused: nothing sent (reason_code not_limited, offline, pane, locked,
@@ -39,9 +41,12 @@ Exit codes: 0 resumed (also --dry-run of a limit screen, and --all with nothing 
             or Claude is still at the limit.
 
 State:
-  $BOARD_HOME/resume-scan.json  {at, sessions: {CODE: {sid, state, since, at}}}: the collector's
-                                throttled look at the panes (in the background), what the board's
-                                "usage limit" chip and Resume buttons follow (0600; flock
+  $BOARD_HOME/resume-scan.json  {at, sessions: {CODE: {sid, state, since, at, account, account_at}}}: the
+                                collector's throttled look at the panes (in the background), what
+                                the board's "usage limit" chip and Resume buttons follow, and the
+                                account-switch dialog (account: {state, same_org, since} or null,
+                                looked at account_at; lib/account_switch.py) from the same
+                                capture (0600; flock
                                 resume-scan.lock)
   $BOARD_HOME/resume-scan.spawned  when the collector last started a look (at most one per
                                 scan_seconds, even when every look fails)
@@ -503,9 +508,31 @@ def update_scan(home, fn):
             fcntl.flock(lf, fcntl.LOCK_UN)
 
 
-def _entry(prev, sid, state, now):
-    since = prev.get("since") if prev and prev.get("sid") == sid and prev.get("state") == state else now
-    return {"sid": sid, "state": state, "since": since, "at": now}
+KEEP = object()   # _entry: keep the previous account look (same session process)
+
+
+def _acct(prev, sid, scr, now):
+    """The account part of an entry from a Screen (lib/account_switch.py): {state, same_org,
+    since} on the dialog or its confirm, else None. Only the state and the boolean are kept."""
+    import account_switch  # noqa: WPS433
+    if scr is None or scr.state not in account_switch.STATES:
+        return None
+    old = (prev or {}).get("account") if prev and prev.get("sid") == sid else None
+    since = old.get("since") if isinstance(old, dict) and old.get("state") in account_switch.STATES else now
+    return {"state": scr.state, "same_org": bool(scr.same_org), "since": since}
+
+
+def _entry(prev, sid, state, now, acct=KEEP):
+    """ACCT: a Screen (or None) from the same look, or KEEP: the previous one for this process.
+    `at` is when the limit state was looked at, `account_at` when the account state was."""
+    same = bool(prev) and prev.get("sid") == sid
+    since = prev.get("since") if same and prev.get("state") == state else now
+    if acct is KEEP:
+        account = prev.get("account") if same else None
+        account_at = int(prev.get("account_at") or prev.get("at") or 0) if same else 0
+    else:
+        account, account_at = _acct(prev, sid, acct, now), now
+    return {"sid": sid, "state": state, "since": since, "at": now, "account": account, "account_at": account_at}
 
 
 def remember(home, row, state, now=None):
@@ -521,17 +548,47 @@ def remember(home, row, state, now=None):
         pass
 
 
-def look(cfg, row):
-    """The state of one running session's pane, read-only; None when it cannot be read."""
+def remember_account(home, row, scr, now=None):
+    """Records one session's account-switch look (a Screen or None) right after `board resume
+    --account`, keeping its limit look."""
+    now = now if now is not None else now_ms()
+    code = str(row.get("code"))
+
+    def fn(doc):
+        prev = doc["sessions"].get(code)
+        same = isinstance(prev, dict) and prev.get("sid") == row.get("session_id")
+        e = _entry(prev, row.get("session_id"), prev.get("state") if same else None, now, scr)
+        # the limit look is not renewed: its state, since and `at` stay as they were
+        e["since"], e["at"] = (prev.get("since"), prev.get("at")) if same else (now, 0)
+        doc["sessions"][code] = e
+    try:
+        update_scan(home, fn)
+    except OSError:
+        pass
+
+
+def look_both(cfg, row):
+    """(limit state, account Screen) of one running session's pane from ONE capture, read-only;
+    None when it cannot be read."""
+    import account_switch  # noqa: WPS433
     pane = row.get("tmux_pane")
     if (not pane or not row.get("session_id") or not row.get("pid") or row.get("state") == "offline"
             or not actions.CODE_RE.fullmatch(str(row.get("code") or ""))):
         return None
     if actions.check_pane(row, pane):
         return None
-    c = conf(cfg)
-    st, _why = classify(actions._screen(pane, int(c.get("lines") or 40)), c)  # noqa: SLF001
-    return st
+    c, ac = conf(cfg), account_switch.conf(cfg)
+    n = max(int(c.get("lines") or 40), account_switch._num(ac, "lines"))  # noqa: SLF001
+    lines = actions._screen(pane, n)  # noqa: SLF001
+    st, _why = classify(lines[-int(c.get("lines") or 40):] if lines is not None else None, c)
+    acct = account_switch.classify(lines[-account_switch._num(ac, "lines"):] if lines is not None else None, ac)  # noqa: SLF001
+    return st, acct
+
+
+def look(cfg, row):
+    """The limit state of one running session's pane, read-only; None when it cannot be read."""
+    both = look_both(cfg, row)
+    return both[0] if both else None
 
 
 def scan(home, cfg, sessions, now):
@@ -546,17 +603,27 @@ def scan(home, cfg, sessions, now):
         if actions.run_busy(home, code):
             keep.add(code)
             continue
-        st = look(cfg, r)
-        if st is not None:
-            looked[code] = (r.get("session_id"), st if st in LIMIT_STATES else None)
+        both = look_both(cfg, r)
+        if both is not None:
+            st, acct = both
+            looked[code] = (r.get("session_id"), st if st in LIMIT_STATES else None, acct)
 
     def fn(doc):
         cur = doc.get("sessions") or {}
         out = {}
-        for code, (sid, st) in looked.items():
-            out[code] = _entry(cur.get(code), sid, st, now)
+        for code, (sid, st, acct) in looked.items():
+            prev = cur.get(code) if isinstance(cur.get(code), dict) else None
+            e = _entry(prev, sid, st, now, acct)
+            if prev and prev.get("sid") == sid:
+                # a part written after this look started (by `board resume`) wins over it
+                if int(prev.get("at") or 0) > now:
+                    e.update({k: prev.get(k) for k in ("state", "since", "at")})
+                if int(prev.get("account_at") or 0) > now:
+                    e.update({k: prev.get(k) for k in ("account", "account_at")})
+            out[code] = e
         for code, e in cur.items():
-            if isinstance(e, dict) and (code in keep or int(e.get("at") or 0) > now):
+            if code not in out and isinstance(e, dict) and (code in keep or int(e.get("at") or 0) > now
+                                                            or int(e.get("account_at") or 0) > now):
                 out[code] = e
         doc["sessions"], doc["at"] = out, now
     return update_scan(home, fn)
@@ -616,7 +683,8 @@ def spawn_scan(home):
 
 
 def annotate(sessions, cfg, home, now, do_scan=False):
-    """Adds `limit` ({state, since}) to the rows the last look found at a usage limit. With
+    """Adds `limit` ({state, since}) to the rows the last look found at a usage limit, and
+    `account` ({state, same_org, since}) to the rows it found on the account-switch dialog. With
     DO_SCAN (the looping collector) a new look starts in the background every scan_seconds (0:
     never); its result shows from the next collector run on."""
     c = conf(cfg)
@@ -631,9 +699,14 @@ def annotate(sessions, cfg, home, now, do_scan=False):
     seen = doc.get("sessions") or {}
     for r in sessions:
         e = seen.get(str(r.get("code") or ""))
-        if (isinstance(e, dict) and e.get("state") in LIMIT_STATES and e.get("sid") == r.get("session_id")
-                and r.get("state") != "offline" and now - int(e.get("at") or 0) <= max_age):
+        if not (isinstance(e, dict) and e.get("sid") == r.get("session_id") and r.get("state") != "offline"):
+            continue
+        if e.get("state") in LIMIT_STATES and now - int(e.get("at") or 0) <= max_age:
             r["limit"] = {"state": e["state"], "since": e.get("since")}
+        a = e.get("account")
+        if (isinstance(a, dict) and a.get("state") in ("dialog", "confirm")
+                and now - int(e.get("account_at") or e.get("at") or 0) <= max_age):
+            r["account"] = {"state": a["state"], "same_org": a.get("same_org") is True, "since": a.get("since")}
     return sessions
 
 
@@ -670,6 +743,9 @@ def exit_for(results):
 
 
 def main(argv):
+    if "--account" in argv:
+        import account_switch  # noqa: WPS433
+        return account_switch.main([a for a in argv if a != "--account"])
     ap = argparse.ArgumentParser(prog="board resume", description="resume sessions stuck on a usage limit")
     ap.add_argument("codes", nargs="*", metavar="CODE")
     ap.add_argument("--all", action="store_true")

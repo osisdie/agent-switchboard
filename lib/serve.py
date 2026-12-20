@@ -68,7 +68,8 @@ listeners (docs/contract.md, "Local adapter API"):
                                        apply` types the fixed command in the background)
   POST /api/rc                         {"code": "CODE"|"all", "state": "on"|"off"}  (the same for
                                        Remote Control, also for all sessions)
-  POST /api/resume                     {"code": "CODE"} | {"codes": ["CODE", ...]}  (owners only;
+  POST /api/resume                     {"code": "CODE"} | {"codes": ["CODE", ...]}, optional
+                                       "mode": "limit" (default) | "account" (owners only;
                                        `board resume CODE...` in the background, exactly the codes
                                        the owner confirmed: a session stuck on a usage limit gets
                                        the fewest keys that resume it, nothing when its screen is
@@ -248,7 +249,8 @@ FORWARD_HEADERS = ("Cf-Connecting-Ip", "Cf-Ray", "X-Forwarded-For", "Forwarded",
                    "Cf-Access-Authenticated-User-Email", "Cf-Access-Jwt-Assertion")
 MAX_RESUME = 64          # POST /api/resume: at most this many codes at once
 SESSION_KEYS = ("code", "aliases", "state", "status", "tmux", "remote_url", "pending", "updated_at",
-                "title", "repo", "branch", "last_event", "notification_type", "recent", "rc", "compact", "limit")
+                "title", "repo", "branch", "last_event", "notification_type", "recent", "rc", "compact", "limit",
+                "account")
 # Card extras from cards.json (lib/cards.py). CARD_PRIVATE ones reach approvers only (state_for).
 CARD_KEYS = ("teammates", "meter", "done", "doing", "prompt", "branch", "state_since")
 CARD_PRIVATE = ("doing", "prompt")
@@ -2814,25 +2816,29 @@ class Handler(http.server.BaseHTTPRequestHandler):
         accepted). Owners only, checked before the input (keys go into sessions on the owner's
         machine). `board resume` runs in the background: it reads each pane and sends nothing
         unless the screen is one of Claude's limit screens; each attempt is in events.jsonl."""
-        code, codes = body.get("code"), body.get("codes")
+        code, codes, mode = body.get("code"), body.get("codes"), body.get("mode")
         by = self.owner(ident, via, "resume", what="resume sessions", code=self._audit_str(code),
-                        codes=[self._audit_str(c) for c in codes[:MAX_RESUME]] if isinstance(codes, list) else self._audit_str(codes))
+                        codes=[self._audit_str(c) for c in codes[:MAX_RESUME]] if isinstance(codes, list) else self._audit_str(codes),
+                        mode=self._audit_str(mode))
+        if mode not in (None, "limit", "account"):
+            raise Refused(400, "bad_mode", "mode must be \"limit\" or \"account\"")
         if (code is None) == (codes is None):
             raise Refused(400, "bad_code", "give code or codes")
         codes = [code] if codes is None else codes
         if (not isinstance(codes, list) or not codes or len(codes) > MAX_RESUME or len(set(map(str, codes))) != len(codes)
                 or not all(self.known_code(c) for c in codes)):
             raise Refused(400, "bad_code", "codes must be 1-%d distinct sessions on this board" % MAX_RESUME)
-        argv = [BOARD, "resume"] + list(codes) + ["--by", "board:%s" % by]
+        # mode "account": the account-switch dialog (lib/account_switch.py), same guards and audit
+        argv = [BOARD, "resume"] + (["--account"] if mode == "account" else []) + list(codes) + ["--by", "board:%s" % by]
         try:
             subprocess.Popen(argv, env=dict(os.environ, BOARD_HOME=self.server.home),  # noqa: S603
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                              start_new_session=True)
         except OSError as exc:
             log("board resume could not start: %r" % exc)
-            self.audit(ident, via, "resume", codes=codes, result="error")
+            self.audit(ident, via, "resume", codes=codes, mode=mode or "limit", result="error")
             raise Refused(500, "resume_failed", "board resume could not start") from exc
-        self.audit(ident, via, "resume", codes=codes, result="ok")
+        self.audit(ident, via, "resume", codes=codes, mode=mode or "limit", result="ok")
         self.hub_kick()
         return self.send_json(200, {"status": "started", "codes": codes})
 

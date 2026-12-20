@@ -531,6 +531,7 @@ dialog.notif { width: min(720px, calc(100vw - 24px)); }
 .rcchip { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 11px; font-weight: 600; padding: 0 6px; border: 1px solid var(--rule); border-radius: 9px; color: var(--muted); white-space: nowrap; }
 .rcchip.on { border-color: var(--cord); color: var(--cord); }
 .rcchip.pending { border-style: dashed; border-color: var(--lamp); color: var(--lamp-ink); }
+.achip { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 11px; font-weight: 600; padding: 0 6px; border: 1px solid var(--deny); border-radius: 9px; color: var(--deny); white-space: nowrap; }
 .lchip { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 11px; font-weight: 600; padding: 0 6px; border: 1px solid var(--deny); border-radius: 9px; color: var(--deny); white-space: nowrap; }
 .rc-ctl, .act-ctl { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
 .rc-ctl .note, .act-ctl .note { flex-basis: 100%; }
@@ -1305,6 +1306,7 @@ a.rel-tag, .rel-sub a.mono, a.rel-ticket { text-decoration: underline; text-unde
 /* waiting: the key blinks in the colour of what it waits for */
 .dkey.w-question { --kc: var(--dk-q); }
 .dkey.w-plan { --kc: var(--dk-plan); }
+.dkey.w-account { --kc: var(--dk-perm); }
 .dkey.w-permission { --kc: var(--dk-perm); }
 .dkey.waiting { border-color: var(--kc); box-shadow: inset 0 0 0 2px var(--kc), 0 0 14px color-mix(in srgb, var(--kc) 45%, transparent); animation: dk-blink 1s steps(1, end) infinite; }
 .dkey.waiting .k-dot { background: var(--kc); }
@@ -1355,6 +1357,7 @@ a.rel-tag, .rel-sub a.mono, a.rel-ticket { text-decoration: underline; text-unde
 .dkey .k-pill.waiting { animation: none; box-shadow: inset 0 0 0 2px var(--kc); }
 .dkey .k-pill.w-question { --kc: var(--dk-q); }
 .dkey .k-pill.w-plan { --kc: var(--dk-plan); }
+.dkey .k-pill.w-account { --kc: var(--dk-perm); }
 .dkey .k-pill.w-permission { --kc: var(--dk-perm); }
 .dkey .k-pill.st-working .k-dot { background: var(--dk-work); }
 .dkey .k-pill.st-done .k-dot { background: var(--dk-ok); }
@@ -1366,7 +1369,7 @@ a.rel-tag, .rel-sub a.mono, a.rel-ticket { text-decoration: underline; text-unde
 .dcell.has-sec .k-lab { padding-right: 34px; }
 /* the alert wave: a ring in the waiting colour from the key that started waiting */
 .dwave { position: absolute; z-index: 2; width: 60px; height: 60px; margin: -30px 0 0 -30px; border-radius: 50%; pointer-events: none; background: radial-gradient(circle, transparent 50%, var(--kc) 58%, transparent 70%); opacity: 0; animation: dk-wave 1.6s ease-out 1 forwards; }
-.dwave.w-question { --kc: var(--dk-q); } .dwave.w-plan { --kc: var(--dk-plan); } .dwave.w-permission { --kc: var(--dk-perm); }
+.dwave.w-question { --kc: var(--dk-q); } .dwave.w-plan { --kc: var(--dk-plan); } .dwave.w-permission { --kc: var(--dk-perm); } .dwave.w-account { --kc: var(--dk-perm); }
 @keyframes dk-wave { 0% { transform: scale(.3); opacity: .95; } 100% { transform: scale(var(--s, 14)); opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .dwave { display: none; } }
 .deck-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin-top: 8px; padding: 10px 12px; border-radius: var(--r); border: 1px solid color-mix(in srgb, var(--lamp) 40%, var(--rule)); background: var(--lamp-soft); color: var(--lamp-ink); }
@@ -2700,7 +2703,12 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     { key: 'done', title: 'Done / idle', lamp: 'done', states: ['done', 'rest'], none: 'No idle sessions.' },
     { key: 'offline', title: 'Offline', lamp: 'offline', states: ['offline'], none: 'Every known session is running.' },
   ];
-  function colOf(s) { const st = str(s.state); for (const c of COLS) if (c.states.includes(st)) return c.key; return 'done'; }
+  function colOf(s) {
+    const st = str(s.state);
+    if (st !== 'offline' && accountOf(s)) return 'needs';   // the account-switch dialog waits for someone
+    for (const c of COLS) if (c.states.includes(st)) return c.key;
+    return 'done';
+  }
   const isOpen = (d) => d.status === 'pending' || d.status === 'unauthorized';
   // A board ask its session may already have answered in the pane (the collector's hint) goes last:
   // it stays open (never closed automatically), de-emphasised, with "Mark answered in session".
@@ -2927,6 +2935,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
         a.said ? h('span', { class: 'said', text: '“' + str(a.said) + '”' + (a.legacy ? tr(' (free-text record)') : '') }) : null));
     }
     limitBanner(box);
+    accountBanner(box);
     const muted = activeMutes();
     if (muted.length) {
       const urgentToo = muted.some((m) => m.include_urgent);
@@ -2940,6 +2949,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       const hb = ts(S.operator && S.operator.heartbeat_at);
       box.append(h('div', { class: 'banner down', role: 'alert' }, h('span', { class: 'lamp', 'aria-hidden': 'true' }),
         h('strong', { text: hb ? tr('Operator offline since {at}', { at: hhmm(hb) }) : tr('Operator has not checked in') }),
+        operatorOnAccount() ? h('p', { class: 'op-acct', text: tr('Operator session is waiting on an account-switch dialog') }) : null,
         h('p', { text: tr('Board data may be stale; Slack keeps alerting, so check Slack or tmux. Answers you give here are saved and relayed when the operator returns.') }),
         lim ? h('span', { class: 'lim', text: lim.text }) : null));
     }
@@ -3885,6 +3895,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     const last = recent[recent.length - 1];
     if (col === 'offline') return { text: ts(s.updated_at) ? tr('Offline, last seen {ago}', { ago: rel(ts(s.updated_at)) }) : tr('Offline') };
     if (col === 'needs') {
+      if (accountOf(s)) return { waiting: true, text: tr('Account switch: waiting to continue') };
       if (p && str(p.tool_name) === 'ExitPlanMode') return { waiting: true, text: tr('Waiting: plan approval') + (p.summary ? ' · ' + clip(p.summary, 120) : '') };
       // An AskUserQuestion picker is a question (as in waitKind), not a permission prompt.
       if (p && str(p.tool_name) === 'AskUserQuestion') return { waiting: true, text: p.summary ? tr('Waiting: {what}', { what: clip(p.summary, 120) }) : tr('Waiting for you in the session') };
@@ -3909,7 +3920,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     return 'sd-' + str(code).replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 40) + '-' + djb2(code).toString(36);
   }
   function cardSig(s) {
-    return JSON.stringify(s) + '|' + JSON.stringify(rcView(s)) + '|' + S.busy.has('rc:' + s.code) + S.busy.has('compact:' + s.code) + (S.drafts.compactAsk === s.code) + S.busy.has('resume:' + s.code) + S.busy.has('resume:all') + (S.drafts.resumeAsk === s.code) + rcEditor() + '|' + openCards.has(s.code) + '|' + sessionDecisions(s).map((d) => d.id + (d.question || '')).join(',') + '|' + pomoSig(s.code) + '|' + ticketSig(s.code) + '|' + bgSig(s.code);
+    return JSON.stringify(s) + '|' + JSON.stringify(rcView(s)) + '|' + S.busy.has('rc:' + s.code) + S.busy.has('compact:' + s.code) + (S.drafts.compactAsk === s.code) + S.busy.has('resume:' + s.code) + S.busy.has('resume:all') + (S.drafts.resumeAsk === s.code) + S.busy.has('acct:' + s.code) + S.busy.has('acct:all') + (S.drafts.acctAsk === s.code) + rcEditor() + '|' + openCards.has(s.code) + '|' + sessionDecisions(s).map((d) => d.id + (d.question || '')).join(',') + '|' + pomoSig(s.code) + '|' + ticketSig(s.code) + '|' + bgSig(s.code);
   }
   // Card extras from board-serve (cards.json, lib/cards.py): teammates, meter, recent tool calls,
   // what it says (approvers only), branch, time in state. Absent in Artifact mode.
@@ -3972,6 +3983,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
         npend ? h('span', { class: 'sbadge', title: tr('Waiting for you: {n}', { n: npend }), 'aria-label': tr('Waiting for you: {n}', { n: npend }), text: String(npend) }) : null,
         rcChip(s),
         limitChip(s),
+        accountChip(s),
         timeEl(s.updated_at)),
       h('span', { class: 'stitle' + (title || task || says ? '' : ' none'), text: title || task || says || tr('No title yet') }),
       where ? h('span', { class: 'swhere', text: where }) : null,
@@ -4073,6 +4085,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       if (rv.running || rv.want) wh.row('Remote Control', rcControl(s, rv));
       if (rv.running || compactView(s).doneAt) wh.row('Compact', compactControl(s));
       if (limitOf(s)) wh.row('Usage limit', resumeControl(s));
+      if (accountOf(s)) wh.row('Account switch', accountControl(s));
       const aliases = (Array.isArray(s.aliases) ? s.aliases : []).map(str).filter((a) => a && lc(a) !== lc(s.code));
       if (aliases.length) wh.row('Also', aliases.join(', '));
       const t = ts(s.updated_at);
@@ -4278,6 +4291,82 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
           h('button', { class: 'btn', type: 'button', dataset: { resume: 'all-cancel' }, onclick: () => { S.drafts.resumeAll = false; renderBanners(); }, text: tr('Cancel') }));
       } else {
         b.append(h('button', { class: 'btn', type: 'button', disabled: busy || null, dataset: { resume: 'all' }, onclick: () => { S.drafts.resumeAll = true; renderBanners(); }, text: tr('Resume all') }));
+      }
+    }
+    box.append(b);
+  }
+  // Continue after an account switch (docs/contract.md, "Continue after an account switch"). The
+  // collector's look marks a session stuck on Claude Code's "This session belongs to another
+  // account" dialog or its confirm (s.account: {state, same_org, since}; no account names, no
+  // organisation). Owners continue it on the account now logged in, only when both accounts are in
+  // the same organisation: board-serve runs `board resume --account`, which reads the pane again,
+  // moves the highlight and checks it before each Enter. Otherwise: answer in the session.
+  const ACCOUNT_STATE = {
+    dialog: 'Claude Code asks which account to continue this session on.',
+    confirm: 'Claude Code asks to confirm continuing on the account now logged in.',
+  };
+  function accountOf(s) {
+    const a = s && s.account && typeof s.account === 'object' ? s.account : null;
+    return a && Object.hasOwn(ACCOUNT_STATE, str(a.state)) && str(s.state) !== 'offline' ? a : null;
+  }
+  function accountChip(s) {
+    const a = accountOf(s);
+    if (!a) return null;
+    const label = tr(ACCOUNT_STATE[str(a.state)]);
+    return h('span', { class: 'achip', title: label, 'aria-label': label, text: tr('Account switch: waiting to continue') });
+  }
+  // The operator session: operator.json's operator_session, else the usual code (BOARD).
+  function operatorOnAccount() {
+    const op = str(S.operator && S.operator.operator_session) || 'BOARD';
+    const s = S.sessions.find((x) => str(x.code) === op);
+    return !!(s && accountOf(s));
+  }
+  function accountControl(s) {
+    const a = accountOf(s), busy = S.busy.has('acct:' + s.code) || S.busy.has('acct:all'), ask = S.drafts.acctAsk === s.code;
+    const box = h('span', { class: 'act-ctl acct-ctl' }, h('span', { class: 'acct-state', text: tr(ACCOUNT_STATE[str(a.state)]) }));
+    if (a.same_org !== true) {
+      box.append(h('span', { class: 'note', dataset: { acct: 'manual' }, text: tr('Answer in the session: the accounts are not in the same organisation, or the board cannot tell.') }));
+      return box;
+    }
+    if (!awayEditor()) return box;
+    if (ask) {
+      box.append(h('span', { class: 'note', text: tr('Continue {code} on the account now logged in? Its screen is read first; the highlighted option is checked before each Enter.', { code: s.code }) }),
+        h('button', { class: 'btn primary', type: 'button', disabled: busy || null, dataset: { acct: 'confirm' }, onclick: () => { delete S.drafts.acctAsk; continueAccount([s.code], 'acct:' + s.code); }, text: tr('Yes, continue') }),
+        h('button', { class: 'btn', type: 'button', dataset: { acct: 'cancel' }, onclick: () => { delete S.drafts.acctAsk; renderBoard(); }, text: tr('Cancel') }));
+    } else {
+      box.append(h('button', { class: 'btn', type: 'button', disabled: busy || null, dataset: { acct: 'ask' },
+        'aria-label': tr('Continue {code} on this account', { code: s.code }), onclick: () => { S.drafts.acctAsk = s.code; renderBoard(); }, text: tr('Continue on this account') }));
+    }
+    return box;
+  }
+  function continueAccount(codes, key) {
+    if (S.demo) {
+      S.sessions = S.sessions.map((x) => (codes.includes(x.code) ? Object.assign({}, x, { account: null }) : x));
+      renderAll(); toast(tr('Demo: shown on this page only. Nothing was saved or sent.'));
+      return;
+    }
+    if (!isLocal() || !adapter.resume || S.busy.has(key)) return;
+    S.busy.add(key); renderAll();
+    adapter.resume(codes, 'account').then(() => toast(codes.length > 1 ? tr('Continuing the sessions on the account now logged in. Each card updates when its dialog is gone.')
+      : tr('Continuing {code} on the account now logged in. The card updates when the dialog is gone.', { code: codes[0] })))
+      .catch((e) => handleWriteError(e)).finally(() => { S.busy.delete(key); renderAll(); });
+  }
+  function accountBanner(box) {
+    const stuck = S.sessions.filter((x) => accountOf(x));
+    if (!stuck.length) return;
+    const ok = stuck.filter((x) => accountOf(x).same_org === true);
+    const busy = S.busy.has('acct:all'), ask = S.drafts.acctAll;
+    const codes = stuck.map((x) => x.code).join(', ');
+    const b = h('div', { class: 'banner limited', role: 'status', id: 'acct-banner' }, h('span', { class: 'lamp', 'aria-hidden': 'true' }),
+      h('strong', { text: stuck.length === 1 ? tr('1 session waiting on an account-switch dialog: {codes}', { codes }) : tr('{n} sessions waiting on an account-switch dialog: {codes}', { n: stuck.length, codes }) }));
+    if (ok.length < stuck.length) b.append(h('p', { text: tr('Answer in the session for {codes}: another organisation, or the board cannot tell.', { codes: stuck.filter((x) => !ok.includes(x)).map((x) => x.code).join(', ') }) }));
+    if (awayEditor() && ok.length) {
+      if (ask) {
+        b.append(h('p', { text: tr('Continue {codes} on the account now logged in? Each screen is read first; a session no longer on the dialog gets nothing.', { codes: ok.map((x) => x.code).join(', ') }) }),
+          h('button', { class: 'btn primary', type: 'button', disabled: busy || null, dataset: { acct: 'all-confirm' }, onclick: () => { S.drafts.acctAll = false; continueAccount(ok.map((x) => x.code), 'acct:all'); }, text: tr('Yes, continue all') }),
+          h('button', { class: 'btn', type: 'button', dataset: { acct: 'all-cancel' }, onclick: () => { S.drafts.acctAll = false; renderBanners(); }, text: tr('Cancel') }));
+      } else {
+        b.append(h('button', { class: 'btn', type: 'button', disabled: busy || null, dataset: { acct: 'all' }, onclick: () => { S.drafts.acctAll = true; renderBanners(); }, text: tr('Continue all on this account') }));
       }
     }
     box.append(b);
@@ -4551,6 +4640,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     if (isLocal() && S.mode === 'live' && S.resources && S.resources.operator && S.resources.operator.watch === false) {
       box.append(h('div', { class: 'banner down', role: 'alert' }, h('span', { class: 'lamp', 'aria-hidden': 'true' }),
         h('strong', { text: tr('Operator watch is not running') }),
+        operatorOnAccount() ? h('p', { class: 'op-acct', text: tr('Operator session is waiting on an account-switch dialog') }) : null,
         h('p', { text: tr('No board-serve --watch process: answers and messages are saved but not relayed. Restart the operator session.') })));
     }
   }
@@ -6809,7 +6899,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   const USAGE_STALE_MS = 15 * 60 * 1000;
   const CYCLE_MS = 5000;
   const LONG_PRESS_MS = 800;
-  const WAIT_LABEL = { question: 'question', plan: 'plan', permission: 'permission' };
+  const WAIT_LABEL = { question: 'question', plan: 'plan', permission: 'permission', account: 'account switch' };
   let deckCollapsed = (() => { try { return localStorage.getItem(DECK_KEY) === 'collapsed'; } catch (e) { return false; } })();
   let deckCycle = null;            // HITL press cycling: { i, at }
   let deckWaiting = null;          // codes waiting at the last render (null before the first one)
@@ -6821,6 +6911,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     return d.kind === 'permission' ? 'permission' : 'question';
   }
   function waitKind(s) {
+    if (accountOf(s)) return 'account';
     const p = s.pending && typeof s.pending === 'object' ? s.pending : null;
     if (p) {
       const tn = str(p.tool_name);
@@ -6836,7 +6927,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     const out = pendingDecisions().map((d) => ({ dec: d, who: lc(d.from), since: ts(d.created_at) || Date.now(), kind: decKind(d) }));
     const fromCodes = new Set(out.map((t) => t.who));
     for (const s of S.sessions) {
-      if (s.state !== 'needs-you') continue;
+      if (s.state !== 'needs-you' && !(str(s.state) !== 'offline' && accountOf(s))) continue;
       if (fromCodes.has(lc(s.code)) || (s.aliases || []).some((a) => fromCodes.has(lc(a)))) continue;
       out.push({ session: s, who: lc(s.code), since: ts(s.updated_at) || Date.now(), kind: waitKind(s) });
     }
@@ -7841,6 +7932,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       if (ofGate(s)) return { hot: true, icon: '🚩', text: tr('Production gate') };
       const k = waitKind(s), p = s.pending && typeof s.pending === 'object' ? s.pending : null;
       if (k === 'plan') return { hot: true, icon: '📜', text: tr('Plan approval') };
+      if (k === 'account') return { hot: true, icon: '🔐', text: tr('Account switch') };
       if (k === 'permission') return { hot: true, icon: '🔑', text: p && str(p.tool_name) ? tr('Permission: {tool}', { tool: clip(p.tool_name, 24) }) : tr('Permission') };
       return { hot: true, icon: '❓', text: tr('Waiting for you') };
     }
@@ -9984,7 +10076,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       sessionAction(code, action) { return post('/api/sessions/' + encodeURIComponent(code) + '/action', { action }); },
       // Owners only; board-serve runs `board resume CODE... --by board:<identity>` in the background,
       // for exactly these codes.
-      resume(codes) { return post('/api/resume', { codes }); },
+      resume(codes, mode) { return post('/api/resume', mode ? { codes, mode } : { codes }); },
       // Approvers only; board-serve runs `board lesson add|edit|activate|retire|delete --by board:<identity>`.
       addLesson(body) { return post('/api/lessons', body); },
       // One kept day's per-stream pomodoro breakdown (the pushed view has daily totals only).
@@ -10894,6 +10986,25 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       "The limit has reset; Claude's \"continue\" waits for Enter.": "額度已重置；Claude 預填的「continue」在等 Enter。",
       "Stopped at the usage limit; the prompt is empty.": "停在用量上限；輸入框是空的。",
       "usage limit": "用量上限",
+      "Account switch: waiting to continue": "切換帳號：等待繼續",
+      "Account switch": "切換帳號",
+      "account switch": "切換帳號",
+      "Claude Code asks which account to continue this session on.": "Claude Code 在問這個 session 要用哪個帳號繼續。",
+      "Claude Code asks to confirm continuing on the account now logged in.": "Claude Code 在請你確認改用目前登入的帳號繼續。",
+      "Operator session is waiting on an account-switch dialog": "Operator session 停在切換帳號的對話框",
+      "Answer in the session: the accounts are not in the same organisation, or the board cannot tell.": "請到 session 裡回答：兩個帳號不在同一個組織，或看板無法判斷。",
+      "Continue {code} on the account now logged in? Its screen is read first; the highlighted option is checked before each Enter.": "要讓 {code} 改用目前登入的帳號繼續嗎？會先讀取它的畫面，每次按 Enter 前都會確認反白的選項。",
+      "Yes, continue": "是，繼續",
+      "Continue {code} on this account": "讓 {code} 用這個帳號繼續",
+      "Continue on this account": "用這個帳號繼續",
+      "Continuing the sessions on the account now logged in. Each card updates when its dialog is gone.": "正在讓這些 session 改用目前登入的帳號繼續。對話框消失後，各卡片會跟著更新。",
+      "Continuing {code} on the account now logged in. The card updates when the dialog is gone.": "正在讓 {code} 改用目前登入的帳號繼續。對話框消失後，卡片會跟著更新。",
+      "1 session waiting on an account-switch dialog: {codes}": "1 個 session 停在切換帳號的對話框：{codes}",
+      "{n} sessions waiting on an account-switch dialog: {codes}": "{n} 個 session 停在切換帳號的對話框：{codes}",
+      "Answer in the session for {codes}: another organisation, or the board cannot tell.": "{codes} 請到 session 裡回答：不同組織，或看板無法判斷。",
+      "Continue {codes} on the account now logged in? Each screen is read first; a session no longer on the dialog gets nothing.": "要讓 {codes} 改用目前登入的帳號繼續嗎？會先讀取各自的畫面；已經不在對話框的 session 不會收到任何按鍵。",
+      "Yes, continue all": "是，全部繼續",
+      "Continue all on this account": "全部用這個帳號繼續",
       "Usage limit": "用量上限",
       "Resume {code}? Use it once quota is available again. Its screen is read first; nothing is sent unless it still shows the usage limit.": "要讓 {code} 繼續嗎？請在額度恢復後再用。會先讀取它的畫面；畫面不再顯示用量上限時，什麼都不會送出。",
       "Yes, resume": "是，繼續",
