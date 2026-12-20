@@ -3453,7 +3453,10 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     ['owner_call', "Owner's calls"], ['consensus', 'Consensus'], ['message', 'Discussed messages'], ['topic', 'Discussion topics']];
   const DLOG_KIND_TAG = { permission: 'permission prompt', owner_call: "owner's call", consensus: 'consensus', message: 'message', topic: 'discussion topic' };
   const DLOG_STATUS = [['', 'Any status'], ['pending', 'pending'], ['answered', 'answered'], ['relayed', 'relayed'], ['answered_in_pane', 'answered in session'],
-    ['stale', 'stale'], ['timeout', 'expired'], ['unauthorized', 'unauthorized'], ['agreed', 'agreed'], ['objected', 'objected']];
+    ['stale', 'stale'], ['timeout', 'expired'], ['unauthorized', 'unauthorized'], ['replied', 'replied'], ['agreed', 'agreed'], ['objected', 'objected'],
+    ['owner_back', 'back to the owner']];
+  // a session code board-serve's session= filter takes (lib/chain.py CODE_RE: no "/")
+  const DLOG_CODE_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
   const DLOG_CMT = [['', 'Committee or not'], ['1', 'Decided by committee'], ['0', 'Not by committee']];
   const DLOG_PAGE = 25;
   const DLOG = { open: false, f: Object.assign({}, DLOG_F0), items: [], next: null, state: 'idle', why: '', seq: 0, timer: 0 };
@@ -3466,20 +3469,25 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     const one = (k, list) => { if (list.some(([x]) => x === f[k])) DLOG.f[k] = f[k]; };
     one('kind', DLOG_KINDS); one('status', DLOG_STATUS); one('committee', DLOG_CMT);
     DLOG.f.red = f.red === true;
-    for (const k of ['since', 'until']) if (typeof f[k] === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(f[k])) DLOG.f[k] = f[k];
-    if (typeof f.session === 'string' && /^[A-Za-z0-9][A-Za-z0-9_./-]{0,63}$/.test(f.session)) DLOG.f.session = f.session;
+    for (const k of ['since', 'until']) if (dlogDay(f[k]) != null) DLOG.f[k] = f[k];
+    if (typeof f.session === 'string' && DLOG_CODE_RE.test(f.session)) DLOG.f.session = f.session;
     if (typeof f.q === 'string') DLOG.f.q = f.q.slice(0, 200);
   })();
   function dlogSave() {
     try { localStorage.setItem(DLOG_KEY, JSON.stringify({ open: DLOG.open, f: DLOG.f })); } catch (e) { /* storage blocked: this page view only */ }
   }
   const dlogLive = () => isLocal() && !!adapter && typeof adapter.chains === 'function';
-  // a yyyy-mm-dd day in the viewer's time zone: its first (or last) millisecond
+  // a yyyy-mm-dd day in the viewer's time zone: its first (or, end, last) millisecond. The next
+  // midnight minus 1, not + 24 h (a DST day is 23 or 25 hours); setFullYear, so years 0-99 stay
+  // themselves; null for a malformed day or one before 1970 (board-serve takes epoch ms >= 0).
   function dlogDay(d, end) {
     const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(str(d));
     if (!m) return null;
-    const t = new Date(+m[1], +m[2] - 1, +m[3]).getTime();
-    return Number.isFinite(t) ? (end ? t + 86400000 - 1 : t) : null;
+    const y = +m[1], mo = +m[2] - 1, day = +m[3];
+    if (mo > 11 || day < 1 || day > 31) return null;
+    const at = (dd) => { const x = new Date(2000, 0, 1); x.setFullYear(y, mo, dd); return x.getTime(); };
+    const t = end ? at(day + 1) - 1 : at(day);
+    return Number.isFinite(t) && t >= 0 ? t : null;
   }
   function dlogQuery(before) {
     const f = DLOG.f, p = new URLSearchParams({ limit: String(DLOG_PAGE) });
@@ -3506,7 +3514,9 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       const r = await adapter.chains(dlogQuery(before));
       if (seq !== DLOG.seq) return;
       const items = objs(r && r.items).filter((x) => CHAIN_RE.test(str(x.id)));
-      DLOG.items = more ? DLOG.items.concat(items) : items;
+      const seen = new Set(more ? DLOG.items.map((x) => str(x.id)) : []);
+      const fresh = items.filter((x) => !seen.has(str(x.id)) && seen.add(str(x.id)));
+      DLOG.items = more ? DLOG.items.concat(fresh) : fresh;
       DLOG.next = r && typeof r.next === 'string' ? r.next : null;
       DLOG.state = 'ok';
     } catch (e) {
@@ -3563,7 +3573,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   }
   // the session codes a filter can name: the board's sessions (board-serve takes plain codes only)
   function dlogSessions() {
-    const set = new Set(S.sessions.map((s) => str(s.code)).filter((c) => /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(c)));
+    const set = new Set(S.sessions.map((s) => str(s.code)).filter((c) => DLOG_CODE_RE.test(c)));
     if (DLOG.f.session) set.add(DLOG.f.session);
     return [...set].sort();
   }
@@ -3574,16 +3584,31 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     if (!dlogLive()) { renderDecisionLog(); return; }
     if (typing) DLOG.timer = setTimeout(() => dlogFetch(false), 350); else dlogFetch(false);
   }
+  // The session list changes with the board: its options are updated in place, so typing (an IME
+  // composition), the caret and an open select elsewhere in the bar are left alone.
+  function dlogSessionOptions(sel) {
+    const codes = dlogSessions(), want = [''].concat(codes);
+    if ([...sel.options].map((o) => o.value).join('\n') === want.join('\n')) return;
+    const keep = DLOG.f.session;
+    sel.replaceChildren(...want.map((c) => h('option', { value: c, text: c || tr('Any session') })));
+    sel.value = keep;
+  }
   function dlogBar() {
-    const bar = $('#dlog-bar'), codes = dlogSessions(), sig = LANG + '|' + codes.join(',');
-    if (bar.dataset.sig === sig) return;
+    const bar = $('#dlog-bar');
+    if (bar.dataset.sig === LANG) { const s = bar.querySelector('select[data-f=session]'); if (s) dlogSessionOptions(s); return; }
+    const codes = dlogSessions();
     const had = bar.contains(document.activeElement) ? document.activeElement.dataset.f : null;
-    bar.dataset.sig = sig;
+    bar.dataset.sig = LANG;
     bar.textContent = '';
     const sel = (k, label, opts) => h('label', null, tr(label),
       h('select', { dataset: { f: k }, onchange: (e) => dlogChanged(k, e.target.value) },
         opts.map(([v, t, raw]) => h('option', { value: v, selected: DLOG.f[k] === v ? true : null, text: raw ? t : tr(t) }))));
-    const day = (k, label) => h('label', null, tr(label), h('input', { type: 'date', value: DLOG.f[k], dataset: { f: k }, onchange: (e) => dlogChanged(k, /^\d{4}-\d{2}-\d{2}$/.test(e.target.value) ? e.target.value : '') }));
+    // a day board-serve cannot take (malformed, before 1970) is dropped, never sent or kept
+    const day = (k, label) => h('label', null, tr(label), h('input', { type: 'date', value: DLOG.f[k], dataset: { f: k }, onchange: (e) => {
+      const v = dlogDay(e.target.value) != null ? e.target.value : '';
+      if (v !== e.target.value) e.target.value = v;
+      dlogChanged(k, v);
+    } }));
     bar.append(
       sel('session', 'Session', [['', 'Any session']].concat(codes.map((c) => [c, c, true]))),
       sel('status', 'Status', DLOG_STATUS),
@@ -3609,13 +3634,15 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     const live = dlogLive();
     if (live && DLOG.state === 'idle' && hist.open) setTimeout(() => { if (DLOG.open && DLOG.state === 'idle') dlogFetch(false); }, 0);
     const rows = live ? DLOG.items : dlogLocalRows();
+    // not fetched yet (idle) reads as loading: never "0 shown" or "no match" before the answer
+    const loading = live && (DLOG.state === 'loading' || DLOG.state === 'idle');
     reconcile($('#dec-history-list'), rows, (r) => 'log:' + str(r.id), (r) => 'log|' + JSON.stringify(r), dlogRow);
-    more.hidden = !(live && DLOG.next && DLOG.state !== 'loading');
-    st.textContent = live && DLOG.state === 'loading' ? tr('Loading the decision log…')
+    more.hidden = !(live && DLOG.next && !loading);
+    st.textContent = loading ? tr('Loading the decision log…')
       : live && DLOG.state === 'error' ? tr('Could not load the decision log: {why}', { why: DLOG.why || tr('unknown error') })
         : !rows.length ? tr('No decisions match these filters.')
           : live || S.demo ? tr('{n} shown, newest first', { n: rows.length }) : tr('{n} shown, newest first · only what this board carries', { n: rows.length });
-    $('#dec-history-sum').textContent = tr('Decision log ({n} shown)', { n: rows.length });
+    $('#dec-history-sum').textContent = loading && !rows.length ? tr('Decision log') : tr('Decision log ({n} shown)', { n: rows.length });
     return true;
   }
   $('#dlog-toggle').addEventListener('click', () => {
@@ -3648,7 +3675,8 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     const past = S.decisions.filter((d) => !isOpen(d))
       .sort((a, b) => (ts(b.answered_at) || ts(b.created_at)) - (ts(a.answered_at) || ts(a.created_at))).slice(0, 12);
     const hist = $('#dec-history');
-    hist.hidden = past.length === 0 && !DLOG.open;
+    // on board-serve the log can find older chains even when the state holds no closed decision
+    hist.hidden = past.length === 0 && !DLOG.open && !dlogLive();
     if (renderDecisionLog()) return;   // the decision log is open: it owns the list
     $('#dec-history-sum').textContent = tr('Recent decisions ({n}) · answered, relayed or expired', { n: past.length });
     reconcile($('#dec-history-list'), past, (d) => d.id, (d) => JSON.stringify(d) + '|' + JSON.stringify(adviceFor(d.id)), (d) => {
@@ -8339,7 +8367,25 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   }
 
   /* rendering */
-  const chainWho = (code) => h('span', { class: 'code-chip', text: str(code) || '?' });
+  // Who made a record, for display: a session code stays; "you" for the viewer; an approver or
+  // release manager the operator lists gets that role (the approvals log's wording); the labels
+  // board-serve masks emails to stay; an email (an owner on board-serve sees them) stays without
+  // its board:/cli: prefix; any other id (a claude.ai user id) is "an editor" on the Artifact
+  // board and in the demo, "someone" elsewhere. Never a raw user id.
+  const CH_LABELS = new Set(['owner', 'approver', 'release manager', 'asker', 'viewer', 'someone', 'local', 'BOARD']);
+  function chainPerson(by) {
+    const raw = str(by).trim(), v = raw.replace(/^(?:board|cli):/i, '');
+    if (!v) return '?';
+    if ((S.me && (raw === S.me || v === S.me)) || v === 'you') return tr('you');
+    if (v === 'committee') return tr('committee');
+    if (CH_LABELS.has(v) || S.sessions.some((x) => str(x.code) === v) || /^[A-Z][A-Z0-9_./-]{0,63}$/.test(v)) return v;
+    if (v.includes('@')) return v;
+    const op = S.operator || {}, has = (k) => Array.isArray(op[k]) && op[k].map(str).includes(v);
+    if (has('approver_ids') || str(op.owner_id) === v) return tr('an approver');
+    if (has('release_manager_ids')) return tr('a release manager');
+    return tr(isLocal() ? 'someone' : 'an editor');
+  }
+  const chainWho = (code) => h('span', { class: 'code-chip', text: chainPerson(code) });
   // a known status in the viewer's language; anything else as it is
   const CH_STATUS = { answered_in_pane: 'answered in session', timeout: 'expired' };
   const chainStatus = (r) => (r.kind === 'consensus' ? trMap(CONS_LABEL, str(r.status))
@@ -8510,29 +8556,31 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     }
     const cols = kept.concat(others.length ? ['x:others'] : [], special);
     const col = (k) => (k == null ? -1 : cols.includes(k) ? cols.indexOf(k) : cols.indexOf('x:others'));
-    // labels: a session code, the label a person was served (masked or not), numbered when two share one
+    // labels: what chainPerson shows (never a raw user id), numbered when two lanes share one,
+    // counted across the kept columns and "Others" alike; the key stays the lane, never the label
     const raw = (k) => {
       if (k === 'x:committee') return tr('committee');
       if (k === 'x:board') return 'BOARD';
       if (k === 'x:follow') return tr('Follow-ups');
       if (k === 'x:unknown') return '?';
       if (k === 'x:others') return tr('Others ({n})', { n: others.length });
-      if (k.startsWith('s:')) return k.slice(2);
+      if (k.startsWith('s:')) return chainPerson(k.slice(2));
       const n = nodes.find((x) => chgLaneOf(x) === k);
-      return str(n && n.by) || '?';
+      return chainPerson(n && n.by);
     };
-    const labels = new Map(cols.map((k) => [k, raw(k)]));
-    const count = new Map();
-    for (const k of cols) if (!k.startsWith('x:')) count.set(labels.get(k), (count.get(labels.get(k)) || 0) + 1);
-    const nth = new Map();
-    for (const k of cols) {
+    const labels = new Map(order.concat(cols).map((k) => [k, raw(k)]));
+    const count = new Map(), nth = new Map();
+    for (const k of people) count.set(labels.get(k), (count.get(labels.get(k)) || 0) + 1);
+    for (const k of people) {
       const l = labels.get(k);
-      if (k.startsWith('x:') || count.get(l) < 2) continue;
+      if (count.get(l) < 2) continue;
       nth.set(l, (nth.get(l) || 0) + 1);
       labels.set(k, l + ' ' + nth.get(l));
     }
-    const who = (k) => (cols.includes(k) ? labels.get(k) : raw(k));
-    return { rows, cols, labels, col, who, others };
+    const who = (k) => (labels.has(k) ? labels.get(k) : raw(k));
+    // a DOM handle per lane that carries no id: its place in order of appearance
+    const handle = new Map(order.map((k, i) => [k, 'lane-' + i]));
+    return { rows, cols, labels, col, who, others, handle };
   }
   function chainGraph(c) {
     const box = h('div', { class: 'ch-tab', id: 'chain-graph', role: 'tabpanel', 'aria-labelledby': 'chain-tab-graph' });
@@ -8550,7 +8598,8 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     m.cols.forEach((k, i) => {
       const full = m.labels.get(k), short = full.length > 11 ? full.slice(0, 10) + '…' : full;
       lanes.append(svgEl('line', { class: 'chg-lane', x1: cx(i), y1: head - 6, x2: cx(i), y2: H - 4 }),
-        svgEl('text', { class: 'chg-lh' + (k.startsWith('x:') ? ' x' : ''), x: cx(i), y: 18, 'text-anchor': 'middle', 'data-lane': k }, short));
+        svgEl('text', { class: 'chg-lh' + (k.startsWith('x:') ? ' x' : ''), x: cx(i), y: 18, 'text-anchor': 'middle', 'data-lane': m.handle.get(k) || k },
+          svgEl('title', null, full), short));
     });
     svg.append(lanes);
     const edges = svgEl('g', { class: 'chg-edges' }), dots = svgEl('g', { class: 'chg-nodes' });
@@ -8563,9 +8612,9 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
         edges.append(svgEl('line', { class: 'chg-edge ' + (row.dashed ? 'informal' : e.cls), x1: cx(s) + dir * (r + 2), y1: y, x2: cx(t) - dir * (r + 3), y2: y,
           'marker-end': row.dashed ? 'url(#chg-ah-n)' : e.cls === 'formal' ? 'url(#chg-ah)' : 'url(#chg-ah-r)', 'data-for': str(n.id) }));
       }
-      const name = m.col(row.lane) === m.cols.indexOf('x:others') ? str(e.who || n.by) : m.who(row.lane);
+      const name = m.who(row.lane);
       const label = [n.at ? hhmm(ts(n.at)) : '', name, e.verb, e.text ? clip(e.text, 160) : '', e.sub ? clip(e.sub, 120) : ''].filter(Boolean).join(' · ');
-      const g = svgEl('g', { class: 'chg-node ' + e.cls, tabindex: '0', role: 'button', 'aria-label': label, 'data-node': str(n.id), 'data-lane': row.lane, transform: 'translate(' + cx(a) + ' ' + y + ')' },
+      const g = svgEl('g', { class: 'chg-node ' + e.cls, tabindex: '0', role: 'button', 'aria-label': label, 'data-node': str(n.id), 'data-lane': m.handle.get(row.lane) || row.lane, transform: 'translate(' + cx(a) + ' ' + y + ')' },
         svgEl('circle', { class: 'chg-ring', r: r + 4 }), svgEl('circle', { class: 'chg-dot', r }),
         svgEl('text', { class: 'chg-ico', 'text-anchor': 'middle', y: 4, 'aria-hidden': 'true' }, e.ico));
       const show = () => { cap.textContent = label; };
@@ -8584,7 +8633,9 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   }
   // Enter on a graph node: the timeline, every record shown, scrolled to that entry and highlighted.
   function chainShowInTimeline(nid) {
-    Object.assign(CH, { tab: 'timeline', filter: 'all', hl: nid });
+    const n = chainNodes(CH.data).find((x) => str(x.id) === nid);
+    const hidden = !n || (CH.filter === 'formal' && n.formal !== true) || (CH.filter === 'notes' && n.type !== 'note');
+    Object.assign(CH, { tab: 'timeline', hl: nid }, hidden ? { filter: 'all' } : null);
     renderChain();
     const li = [...document.querySelectorAll('#chain-tl li.ch-ev')].find((x) => x.dataset.node === nid);
     if (!li) return;
@@ -11716,6 +11767,8 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       "Kind": "種類",
       "From": "起",
       "To": "迄",
+      "Decision log": "決策紀錄",
+      "a release manager": "release manager",
       "Decision chain": "決策鏈",
       "Demo: this is how an asker or a viewer sees this chain.": "示範：asker 或 viewer 看到的決策鏈就是這樣。",
       "Discussion hidden ({n})": "討論已隱藏（{n}）",

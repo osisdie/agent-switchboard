@@ -4114,9 +4114,19 @@ note-only lane for a viewer without notes). A fixed layout with no library: one 
 participant, the root's asker first, then in order of first appearance, then BOARD (relays), the
 committee and follow-ups (tasks, gates, tickets, PRs, releases, linked roots); one row per timeline
 entry, oldest first. A lane is a session code, or a node's `lane` key for a person, never the label
-it was masked to; two people served the same label are numbered ("approver 1", "approver 2"). At
-most 7 columns: past that the last participants share one "Others" column (each record there
-still names its author). An arrow runs from the record's author to the lane it answers (the edge it
+it was masked to; two lanes shown with the same label are numbered ("approver 1", "approver 2"),
+counted across the columns and "Others" alike. At most 7 columns: past that the last participants
+share one "Others" column (each record there still names its author). The claude.ai Artifact
+mirror has no `lane`: there a lane is the raw `by`, so distinct claude.ai user ids stay separate
+lanes, and only answers given from the command line, whose emails the mirror masked to
+"approver" before the page saw them, share one lane.
+
+**Who a record shows** (the drawer's timeline, committee table and graph alike): a session code as
+it is; "you" for the viewer; "an approver" or "a release manager" for an id the operator lists
+(`owner_id`, `approver_ids`, `release_manager_ids`, as in the approvals log); a label board-serve
+masked an email to as it is; an email (an owner on board-serve) without its `board:`/`cli:` prefix;
+any other id "an editor" on the claude.ai Artifact board and in the demo, "someone" elsewhere. A
+raw claude.ai user id is never printed; a graph lane's DOM handle is its position, not the id. An arrow runs from the record's author to the lane it answers (the edge it
 makes, else the edge that leads to it, else the root's asker); formal records (stances, votes,
 answers, the committee) are solid, discussion notes and their arrows dashed and lighter, other
 records thin. Every record is a `<g tabindex="0" role="button">` with an `aria-label` (time, who,
@@ -4128,12 +4138,15 @@ the page.
 **The decision log** is "Recent decisions" on the board, extended (not a second list). Closed, it
 is the last 12 answered, relayed or expired decisions from the state, as before. "Search and filter
 the decision log" opens a filter bar: session, status, committee or not, red lines only, from / to
-(days in the viewer's time zone, on `created_at`), kind and a keyword. Kind defaults to every kind
+(days in the viewer's time zone, on `created_at`, from that day's first to its last millisecond;
+a day before 1970 is dropped), kind and a keyword. Kind defaults to every kind
 but permission prompts ("Everything" brings them back). On board-serve the rows come from `GET
 /api/chains` 25 at a time with these filters (`permissions=0` by default, `red_line=1`, `since` and
 `until` in epoch ms, `q`), and "Load more" asks for the next page with the `before` cursor from
 `next`. In the claude.ai Artifact and the demo the same filters run on the decisions and consensus
-items the page holds, with no paging. Each row has a Trace button into the drawer. The filters and
+items the page holds, with no paging. On board-serve the section is shown even when the state
+holds no closed decision, so the log stays reachable; until the first page arrives it says it is
+loading, never "0 shown". Each row has a Trace button into the drawer. The filters and
 whether the log is open are kept in this browser's localStorage (`switchboard.decisionLog`); with
 storage blocked they last for the page view.
 

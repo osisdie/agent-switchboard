@@ -119,7 +119,7 @@ GRAPH_JS = """() => {
   const xOf = (g) => Number((g.getAttribute('transform') || '').slice('translate('.length).split(' ')[0]);
   return {
     svg: !!svg, ariaHidden: svg ? svg.getAttribute('aria-hidden') : null, role: svg ? svg.getAttribute('role') : null,
-    heads: heads.map((e) => e.textContent), headX: heads.map((e) => Number(e.getAttribute('x'))),
+    heads: heads.map((e) => [...e.childNodes].filter((c) => c.nodeType === 3).map((c) => c.textContent).join('')), headX: heads.map((e) => Number(e.getAttribute('x'))),
     nodes: nodes.map((g) => ({ id: g.dataset.node, lane: g.dataset.lane, cls: g.getAttribute('class'), tab: g.getAttribute('tabindex'),
       role: g.getAttribute('role'), label: g.getAttribute('aria-label') || '', x: xOf(g), dash: cs(g.querySelector('.chg-dot'), 'strokeDasharray') })),
     edges: all('#chain-graph .chg-edge').map((e) => ({ for: e.dataset.for, cls: e.getAttribute('class'), dash: cs(e, 'strokeDasharray'), stroke: cs(e, 'stroke') })),
@@ -416,6 +416,13 @@ def main():
                   all(n["tab"] == "0" and n["role"] == "button" and len(n["label"]) > 5 for n in g["nodes"]), g["nodes"][:2])
             check("graph: lanes are participants (asker first), then BOARD and follow-ups",
                   g["heads"][:3] == ["QA", "API", "OPS"] and g["heads"][-2:] == ["BOARD", "Follow-ups"], g["heads"])
+            ans = [n for n in g["nodes"] if n["id"].startswith("a:")]
+            check("graph d-3: the answer is \"you\" in its lane and its label", "you" in g["heads"] and ans and ans[0]["label"].split(" · ")[1] == "you", (g["heads"], ans))
+            graph_html = pg.evaluate("() => document.getElementById('chain-body').outerHTML")
+            pg.click("#chain-tab-timeline")
+            tl_html, tl_body = pg.evaluate("() => document.getElementById('chain-body').outerHTML"), pg.evaluate(VIEW_JS)["body"]
+            check("d-3: no raw user id anywhere in the drawer (graph and timeline)", "u_demo_" not in graph_html + tl_html and "you" in tl_body, tl_body[:300])
+            pg.click("#chain-tab-graph")
             notes = [n for n in g["nodes"] if n["id"].startswith("n-")]
             formal = [n for n in g["nodes"] if "formal" in n["cls"].split()]
             check("graph: notes are dashed and informal, formal records solid",
@@ -450,6 +457,13 @@ def main():
             check("graph: Space does the same", v["hl"] == [sid] and v["active"] == sid, (sid, v["hl"], v["active"]))
             pg.click("#chain-body .ch-filter button >> nth=1")
             pg.click("#chain-tab-graph")
+            pg.focus('#chain-graph .chg-node[data-node^="st:"]')
+            pg.keyboard.press("Enter")
+            pg.wait_for_timeout(150)
+            check("graph: a formal record keeps the formal-only filter", pg.evaluate(
+                "() => document.querySelector('#chain-body .ch-filter button:nth-child(2)').getAttribute('aria-pressed')") == "true"
+                  and "note" not in pg.evaluate(VIEW_JS)["types"])
+            pg.click("#chain-tab-graph")
             pg.click('#chain-graph .chg-node[data-node="n-1-demo"]')
             pg.wait_for_timeout(150)
             v = pg.evaluate(VIEW_JS)
@@ -464,7 +478,8 @@ def main():
             lane = {n["id"]: n["lane"] for n in g["nodes"]}
             check("graph: two approvers masked alike keep two lanes", "approver 1" in g["heads"] and "approver 2" in g["heads"]
                   and lane["rp:m-1-demo:a1"] != lane["rp:m-1-demo:a2"] and lane["rp:m-1-demo:a1"] == lane["rp:m-1-demo:a3"], (g["heads"], lane))
-            check("graph: lanes keyed by the lane id, not the label", lane["rp:m-1-demo:a1"].startswith("p:"), lane)
+            check("graph: a lane's DOM handle is its position, never an id or a label", all(re.fullmatch(r"lane-[0-9]+", x) for x in lane.values()), lane)
+            check("graph: the author of the message shows as an editor, never the raw id", g["heads"][0] == "an editor", g["heads"])
 
             go(pg, PAGE + "?demo=1&chain=m-2-demo")
             pg.click("#chain-tab-graph")
@@ -474,6 +489,11 @@ def main():
             check("graph: at most 7 columns, the rest in Others", len(g["heads"]) == 7 and g["heads"][-1] == "Others (2)", g["heads"])
             check("graph: DATA and CP are drawn in Others", others_x is not None and xs["rp:m-2-demo:5"] == others_x == xs["rp:m-2-demo:6"], (xs, others_x))
             check("graph: a node in Others still names its author", "CP" in [n for n in g["nodes"] if n["id"] == "rp:m-2-demo:6"][0]["label"])
+            check("graph m-2: the viewer is \"you\" in the header and the label", g["heads"][0] == "you"
+                  and [n for n in g["nodes"] if n["id"].startswith("msg:")][0]["label"].split(" · ")[1] == "you", (g["heads"], g["nodes"][0]))
+            check("graph m-2: no raw user id anywhere in the drawer", "u_demo_" not in pg.evaluate("() => document.getElementById('chain-body').outerHTML"))
+            check("graph: a lane header carries its full label as a title", pg.evaluate(
+                "() => [...document.querySelectorAll('#chain-graph .chg-lh')].every((t) => t.querySelector('title') && t.querySelector('title').textContent.length)"))
             check("graph: Others is explained under the graph", "DATA, CP" in pg.inner_text("#chain-graph"), pg.inner_text("#chain-graph")[-200:])
 
             go(pg, PAGE + "?demo=1&chain=d-6-demo")
@@ -521,6 +541,8 @@ def main():
             check("log: pending asks and consensus items too", {"d-2-demo", "d-3-demo", "c-2-demo"} <= set(lg["ids"]), lg["ids"])
             check("log: a Trace button on every row", lg["traces"] == len(lg["ids"]), lg)
             check("log: no Load more without board-serve", not lg["more"])
+            check("log: statuses include replied and back to the owner", {"replied", "owner_back"} <= set(pg.evaluate(
+                "() => [...document.querySelectorAll('#dlog-bar select[data-f=status] option')].map((o) => o.value)")))
             pg.select_option("#dlog-bar select[data-f=kind]", "all")
             lg = pg.evaluate(LOG_JS)
             check("log: kind Everything brings permission prompts back", {"d-1-demo", "d-8-demo"} <= set(lg["ids"]), lg["ids"])
@@ -625,6 +647,31 @@ def main():
             ctx.close()
 
             print("local board-serve: the decision log")
+            ctx = browser.new_context(viewport={"width": 1280, "height": 900}, timezone_id="America/New_York")
+            pg = new_page(ctx)
+            pg.add_init_script("try { if (!sessionStorage.getItem('t')) { sessionStorage.setItem('t', '1');"
+                               " localStorage.setItem('switchboard.decisionLog', JSON.stringify({ open: true, f: { since: '0099-01-01', session: 'A/B' } })); } } catch (e) {}")
+            go(pg, base + "/", 1500)
+            lg = pg.evaluate(LOG_JS)
+            check("live log, restored open but not fetched: no count, no \"no match\"", lg["sum"] == "Decision log"
+                  and "No decisions" not in (lg["status"] or "") and "Loading" in (lg["status"] or ""), lg)
+            pg.evaluate("() => { document.getElementById('dec-history').open = true; }")
+            pg.wait_for_timeout(800)
+            got = pg.evaluate("() => [document.querySelector('#dlog-bar input[data-f=since]').value, document.querySelector('#dlog-bar select[data-f=session]').value]")
+            check("live log: a stored day before 1970 and a session with \"/\" are not restored", got == ["", ""], got)
+            asked = []
+            pg.on("request", lambda r: asked.append(r.url) if "/api/chains?" in r.url else None)
+            pg.fill("#dlog-bar input[data-f=since]", "2026-03-08")
+            pg.fill("#dlog-bar input[data-f=until]", "2026-03-08")
+            pg.wait_for_timeout(800)
+            qs = dict(x.split("=", 1) for x in asked[-1].split("?", 1)[1].split("&")) if asked else {}
+            check("live log: a 23-hour DST day is from its first to its last millisecond", qs and int(qs["until"]) - int(qs["since"]) == 23 * 3600000 - 1, qs)
+            pg.fill("#dlog-bar input[data-f=since]", "0099-12-31")
+            pg.wait_for_timeout(800)
+            check("live log: a day before 1970 is dropped, never sent", "since=" not in asked[-1]
+                  and pg.evaluate("() => document.querySelector('#dlog-bar input[data-f=since]').value") == "", asked[-1:])
+            ctx.close()
+
             ctx = browser.new_context(viewport={"width": 1280, "height": 900})
             pg = new_page(ctx)
             asked = []
