@@ -9,6 +9,7 @@ a sentinel secret planted in a transcript never reaches cards.json, its cache, t
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -445,6 +446,18 @@ class Prune(Base):
         self.assertTrue(os.path.exists(os.path.join(HOME, "state", "gone2.json")))
         step([row()], now=NOW + cards.PRUNE_EVERY_MS + 1)
         self.assertFalse(os.path.exists(os.path.join(HOME, "state", "gone2.json")))
+
+
+class PageAllowlist(unittest.TestCase):
+    def test_office_summary_tools_match(self):
+        """The office drawer's copy of the summary allowlist is the server's, tool for tool."""
+        with open(os.path.join(REPO, "artifact", "board.html"), encoding="utf-8") as fh:
+            page = fh.read()
+        m = re.search(r"const OF_SUMMARY_TOOLS = new Set\(\[([^\]]*)\]\)", page)
+        self.assertIsNotNone(m, "OF_SUMMARY_TOOLS not found in board.html")
+        tools = re.findall(r"'([^']*)'", m.group(1))
+        self.assertEqual(len(tools), len(set(tools)))
+        self.assertEqual(set(tools), set(cards.SUMMARY_TOOLS))
 
 
 class PaneList(unittest.TestCase):

@@ -1449,6 +1449,8 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
 }
 #office.of-paused *, #office.of-paused *::before, #office.of-paused *::after { animation-play-state: paused !important; }
 #office .of-body { display: grid; gap: 10px; min-width: 0; }
+/* the rule above outranks the fold's own (.sec.sec-folded > :not(.sec-head)): folded hides the room too */
+#office.sec-folded .of-body { display: none; }
 #office .of-top { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
 #office .of-tools { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 #office .of-chip { border: 1px solid var(--rule); background: var(--office-zone); color: var(--ink); border-radius: 999px; padding: 4px 10px; font: inherit; font-size: 13px; cursor: pointer; }
@@ -3534,6 +3536,21 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     const names = new Set([lc(s.code), ...(Array.isArray(s.aliases) ? s.aliases.map(lc) : [])]);
     return S.decisions.filter((d) => d.status === 'pending' && names.has(lc(d.from)));
   }
+  // What a session's card lists as pending (the office drawer lists the same): { decs, inSession }.
+  // decs: its open decisions, plus the decision of the prompt it shows when that decision is not
+  // on the board; inSession: the "answer in the session" note when the prompt it waits on can no
+  // longer be answered here (a press found the screen scrolled, or it went stale), else ''.
+  function sessionPending(s) {
+    const decs = sessionDecisions(s);
+    const p = s.pending && typeof s.pending === 'object' ? s.pending : null;
+    const waitDec = p && p.decision_id && !decs.some((d) => d.id === p.decision_id) ? S.decisions.find((d) => d.id === p.decision_id) : null;
+    if (p && p.decision_id && !decs.some((d) => d.id === p.decision_id) && !waitDec) decs.push({ id: str(p.decision_id), kind: 'permission', tool_name: p.tool_name });
+    const inSession = waitDec && colOf(s) === 'needs' && !['pending', 'answered', 'relayed', 'answered_in_pane'].includes(waitDec.status)
+      ? (notDelivered(waitDec) ? tr('Your answer was not delivered ({why}). Answer in the session.', { why: reasonText(waitDec) })
+        : waitDec.press_note ? tr(pressScrolled(waitDec) ? 'Answer in the session (screen scrolled)' : 'Answer in the session (not visible on its screen)')
+          : tr('Answer in the session: the board can no longer press this prompt')) : '';
+    return { decs, inSession };
+  }
   // What the session is doing now: { text, waiting }.
   function doingNow(s) {
     const col = colOf(s), p = s.pending && typeof s.pending === 'object' ? s.pending : null;
@@ -3705,18 +3722,8 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
         b.add();
       }
       // Pending
-      const decs = sessionDecisions(s);
-      const p = s.pending && typeof s.pending === 'object' ? s.pending : null;
-      // The prompt the session waits on, when its decision is no longer pending (a press found the
-      // screen scrolled, or it went stale) while the session still shows that prompt: no dead link,
-      // a note to answer it in the session.
-      const waitDec = p && p.decision_id && !decs.some((d) => d.id === p.decision_id) ? S.decisions.find((d) => d.id === p.decision_id) : null;
-      if (p && p.decision_id && !decs.some((d) => d.id === p.decision_id) && !waitDec) decs.push({ id: str(p.decision_id), kind: 'permission', tool_name: p.tool_name });
-      const inSession = waitDec && col === 'needs' && !['pending', 'answered', 'relayed', 'answered_in_pane'].includes(waitDec.status)
-        ? h('span', { class: 'note in-session', text: notDelivered(waitDec)
-            ? tr('Your answer was not delivered ({why}). Answer in the session.', { why: reasonText(waitDec) })
-            : waitDec.press_note ? tr(pressScrolled(waitDec) ? 'Answer in the session (screen scrolled)' : 'Answer in the session (not visible on its screen)')
-              : tr('Answer in the session: the board can no longer press this prompt') }) : null;
+      const sp = sessionPending(s), decs = sp.decs;
+      const inSession = sp.inSession ? h('span', { class: 'note in-session', text: sp.inSession }) : null;
       if (decs.length || inSession) {
         const pe = section('Pending', 'pending');
         if (decs.length) {
@@ -7379,9 +7386,10 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   // A small top-down office (docs/contract.md "Office"): every session is an original geometric
   // chibi (inline SVG: round head, square body, simple accessories) at a fixed desk in fleet order.
   // Only a session that needs you walks to the waiting bench; a usage limit or long idle sends it to
-  // the break room. Bubbles are an icon and a fixed phrase, never a tool summary. It reads sessions,
-  // decisions and messages only, and draws while the section is open, on screen and the tab is
-  // visible. The Artifact mirror has no card and no recent tools: state, place and the 📜 link only.
+  // the break room. Bubbles are an icon and a fixed phrase, never a tool summary. It reads sessions
+  // (with their card), decisions, consensus and messages only, and draws while the section is open,
+  // on screen and the tab is visible. The Artifact mirror has no card and no recent tools: state,
+  // place and the 📜 link only.
   const OF_IDLE_MS = 15 * 60000, OF_TICK_MS = 30000, OF_KEY = 'switchboard.officeFilter';
   const OF_FILTERS = [['all', 'All'], ['needs', 'Needs me'], ['working', 'Busy'], ['idle', 'Idle'], ['offline', 'Offline']];
   const OF_STATE = { needs: 'Needs you', working: 'Working', done: 'Done / idle', offline: 'Offline' };
@@ -7535,7 +7543,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     if (sec) sec.classList.toggle('of-paused', !ofLive());
     // The drawer follows every update while it is open, even with the room off screen; folding
     // the section closes it.
-    if ($('#of-drawer').open) { if (ofOpen()) renderOfDrawer(); else ofCloseDrawer(false); }
+    if ($('#of-drawer').open) { if (ofOpen()) renderOfDrawer(); else ofCloseDrawer('auto'); }
     if (!ofLive()) return;
     const pend = pendingDecisions().length, dec = $('#of-dec');
     const decText = '📜 ' + tr('{n} pending → Decisions', { n: pend });
@@ -7662,7 +7670,12 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   $('#office').addEventListener('keydown', (e) => {
     const c = e.target.closest && e.target.closest('.of-chr[data-code]');
     if (!c || !c.matches(OF_ROVE)) return;
-    if (e.key === 'Escape' && $('#of-drawer').open) { e.preventDefault(); ofCloseDrawer(true); return; }
+    // Escape on a character closes the top layer only (the chain drawer when it is open over the
+    // office drawer, else the office drawer) and leaves the focus where it is.
+    if (e.key === 'Escape') {
+      if ($('#chain').open) { e.preventDefault(); closeChain({ keep: true }); } else if ($('#of-drawer').open) { e.preventDefault(); ofCloseDrawer('keep'); }
+      return;
+    }
     if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key) || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
     e.preventDefault();
     const to = ofMove(c, e.key);
@@ -7680,9 +7693,11 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   // the prompt; tool summaries only for the allowlisted tools (cards.SUMMARY_TOOLS) and
   // SendMessage's "→ <to>", even if another tool's summary arrives; discussion text only as the
   // Decisions and Consensus sections already show it (a message is linked, its body never shown).
-  // The Artifact mirror has no card and no recent tools: only the parts it has.
+  // The Artifact mirror has no card and no recent tools: only the parts it has. The Doing line is
+  // the card's doingNow(), so it carries the same pending summary the card shows.
   // Escape (or Close) returns the focus to the character that opened it, looked up again by its
-  // code: reconcile() may have replaced that node meanwhile.
+  // code: reconcile() may have replaced that node meanwhile. SendMessage's "→ <to>" is checked
+  // against a stricter pattern than the server's clean-up: anything else is dropped (fails safe).
   const OF_SUMMARY_TOOLS = new Set(['Bash', 'Read', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Glob', 'Grep', 'WebFetch', 'WebSearch', 'Agent', 'Task', 'Monitor']);
   function ofToolSummary(r) {
     const tool = str(r.tool), x = str(r.summary);
@@ -7690,35 +7705,44 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     return tool === 'SendMessage' && /^→ [A-Za-z0-9_.@-]{1,64}$/.test(x) ? x : '';
   }
   const OFD = { code: null, zone: '' };
+  // A drawer link: ?<param>=<id>, keeping ?demo=1 so a copied or new-tab link opens the same demo.
+  function ofHref(param, id) {
+    const q = new URLSearchParams();
+    if (S.demo) q.set('demo', '1');
+    q.set(param, id);
+    return '?' + q.toString();
+  }
   const ofPlainClick = (e) => !(e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey);
   // A decision's chain: ?chain=<id> (copy it, or open it in a new tab); a plain click opens the
   // chain drawer here, over this one.
   function chainLink(decisionId) {
     const id = str(decisionId);
     if (!CHAIN_RE.test(id)) return null;
-    return h('a', { class: 'of-dr-chain', href: '?chain=' + encodeURIComponent(id), 'aria-label': tr('Trace {id}', { id }), title: tr('Open the decision chain'), dataset: { focus: 'chain:' + id },
+    return h('a', { class: 'of-dr-chain', href: ofHref('chain', id), 'aria-label': tr('Trace {id}', { id }), title: tr('Open the decision chain'), dataset: { focus: 'chain:' + id },
       onclick: (e) => { if (!ofPlainClick(e)) return; e.preventDefault(); openChain(id, { focus: true }); } }, '⛓ ', tr('Trace'));
   }
-  // Pending for one session: its open decisions (as on its card), the pending consensus items it
-  // proposed or takes part in, and board messages relayed to it that it has not answered.
+  // Pending for one session: what its card lists (sessionPending: open decisions, the decision of
+  // the prompt it shows, the "answer in the session" note), the pending consensus items it proposed
+  // or takes part in, and board messages relayed to it that it has not answered.
   function ofPendingOf(s) {
     const names = new Set([lc(s.code), ...(Array.isArray(s.aliases) ? s.aliases.map(lc) : [])]);
     const cons = S.consensus.filter((c) => c && c.status === 'pending' && (names.has(lc(c.from)) || (Array.isArray(c.participants) && c.participants.some((x) => names.has(lc(x))))));
-    return { decs: sessionDecisions(s), cons, msgs: ofMails(s) };
+    const sp = sessionPending(s);
+    return { decs: sp.decs, inSession: sp.inSession, cons, msgs: ofMails(s) };
   }
   // A ?d= / ?c= / ?m= link clicked here: the card on this board (the drawer steps aside), else a
   // decision's chain, else the same notice the deep link gives.
   function ofGo(param, id) {
     const k = LINKS.find((x) => x.param === param);
     if (!k || !k.re.test(id)) return;
-    ofCloseDrawer(false);
+    ofCloseDrawer('keep');
     if (param === 'm' && S.messages.some((m) => str(m.id) === id)) { S.msgShow.add(id); S.msgOpen.add(id); renderMessages(); }
     const card = document.getElementById(k.el + id);
     if (card) revealCard(card);
     else if (param === 'd') openChain(id, { focus: true, gone: k.gone });
     else toast(tr(k.gone));
   }
-  const ofDrSec = (name, key, kids) => h('section', { class: 'of-dr-sec', dataset: { sec: key } }, h('h3', { text: tr(name) }), kids);
+  const ofDrSec = (name, key, ...kids) => h('section', { class: 'of-dr-sec', dataset: { sec: key } }, h('h3', { text: tr(name) }), ...kids);
   function ofDrawerParts(s) {
     const col = colOf(s), place = ofPlace(s, Date.now()), b = ofBubble(s, place), card = ofMirror() ? null : cardOf(s), since = ofSince(s);
     const where = [str(s.repo), str(s.branch)].filter(Boolean).join(' · ');
@@ -7748,14 +7772,17 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     }
     // 4. what waits on you
     const pend = ofPendingOf(s), rows = [];
-    const go = (param, id, text) => h('a', { href: '?' + param + '=' + encodeURIComponent(id), dataset: { ofGo: param, id, focus: param + ':' + id }, text });
+    const go = (param, id, text) => h('a', { href: ofHref(param, id), dataset: { ofGo: param, id, focus: param + ':' + id }, text });
     for (const d of pend.decs) {
       const id = str(d.id);
       rows.push(h('li', null, '📜 ', go('d', id, d.kind === 'permission' ? tr('Permission: {tool}', { tool: str(d.tool_name) || tr('a tool') }) : clip(d.question, 100) || tr('A question')), chainLink(id)));
     }
     for (const c of pend.cons) rows.push(h('li', null, '◆ ', go('c', str(c.id), clip(c.proposal, 100) || tr('A consensus item'))));
     for (const m of pend.msgs) rows.push(h('li', null, '✉️ ', go('m', str(m.id), tr('A board message to {to}', { to: str(m.to) || '?' })), ts(m.created_at) ? h('span', { class: 'of-dr-when' }, timeEl(m.created_at)) : null));
-    parts.push(ofDrSec('Pending', 'pending', rows.length ? h('ul', null, rows) : h('p', { class: 'of-dr-note', text: tr('Nothing waits on you here.') })));
+    // a session that needs you always says so here, even with nothing to link
+    const note = pend.inSession || (!rows.length && col === 'needs' ? tr('Waiting for you in the session') : '');
+    parts.push(ofDrSec('Pending', 'pending', rows.length ? h('ul', null, rows) : null,
+      note ? h('p', { class: 'of-dr-note', text: note }) : rows.length ? null : h('p', { class: 'of-dr-note', text: tr('Nothing waits on you here.') })));
     // 5. the session card on the board
     parts.push(h('div', { class: 'of-dr-acts' }, h('button', { type: 'button', dataset: { ofCard: '1', focus: 'card' } }, tr('Open session card'))));
     return parts;
@@ -7769,8 +7796,14 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     const nu = h('div', null, s ? ofDrawerParts(s) : h('p', { class: 'of-dr-note', text: tr('This session is no longer on the board.') }));
     if (nu.innerHTML === body.innerHTML) return;
     const ae = document.activeElement, key = body.contains(ae) ? ae.dataset.focus : null;
+    // The chain drawer opened from a Trace link here goes back to that link when it closes: point
+    // it at the new node (or the heading when the link is gone).
+    const chainKey = CH.from && body.contains(CH.from) ? CH.from.dataset.focus || '' : null;
     body.replaceChildren(...nu.childNodes);
-    if (key) { const t = [...body.querySelectorAll('[data-focus]')].find((el) => el.dataset.focus === key); if (t) t.focus({ preventScroll: true }); }
+    const find = (k) => [...body.querySelectorAll('[data-focus]')].find((el) => el.dataset.focus === k) || null;
+    // the same link again, else the heading (the link is gone): never <body>
+    if (key) (find(key) || title).focus({ preventScroll: true });
+    if (chainKey != null) CH.from = (chainKey && find(chainKey)) || $('#of-dr-title');
   }
   function ofOpenDrawer(code, opener) {
     Object.assign(OFD, { code: str(code), zone: ofZoneOf(opener) });
@@ -7780,20 +7813,48 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     renderOfDrawer();
     $('#of-dr-title').focus({ preventScroll: true });
   }
-  // back: return the focus to the character that opened it (Escape, Close)
-  function ofCloseDrawer(back) {
-    const d = $('#of-drawer'), { code, zone } = OFD;
+  // Somewhere to put the focus when the character it should go back to is gone (or the section
+  // was folded): the room's tab stop, else its first character, else the section heading. Never
+  // <body>.
+  const ofShown = (el) => !!el && el.getClientRects().length > 0;
+  function ofRoomTarget() {
+    const stop = OF.cur && ofCharEl(OF.cur.code, OF.cur.zone);
+    const el = (ofShown(stop) && stop) || [...document.querySelectorAll(OF_ROVE)].find(ofShown);
+    if (el) return el;
+    const head = $('#h-office');
+    head.tabIndex = -1;
+    return head;
+  }
+  function ofFocusRoom() {
+    const el = ofRoomTarget();
+    if (el.matches(OF_ROVE)) ofSetCur(el);
+    el.focus({ preventScroll: true });
+  }
+  // how: 'opener' returns the focus to the character that opened it (Escape, Close); 'keep' leaves
+  // the focus alone (the caller moves it, or it is already outside the drawer); 'room' moves it to
+  // the room (the section was folded with the focus in the drawer); 'auto' (an update found the
+  // section folded) moves it to the room only when it is still inside the drawer.
+  function ofCloseDrawer(how) {
+    const d = $('#of-drawer'), { code, zone } = OFD, inside = d.contains(document.activeElement), chainBack = !!CH.from && d.contains(CH.from);
     Object.assign(OFD, { code: null, zone: '' });
     if (d.open) { if (typeof d.close === 'function') d.close(); else d.removeAttribute('open'); }
     $('#of-dr-body').replaceChildren();
-    if (!back || !code) return;
-    const el = ofCharEl(code, zone);
-    if (el) { ofSetCur(el); el.focus(); }
+    const opener = code && ofCharEl(code, zone), back = ofShown(opener) ? opener : null;
+    // a chain drawer opened from here would go back to a node that is gone: the opener instead
+    // (or the room)
+    if (chainBack) CH.from = back || ofRoomTarget();
+    if (how === 'opener') { if (back) { ofSetCur(back); back.focus(); } else ofFocusRoom(); }
+    else if (how === 'room' || (how === 'auto' && inside)) ofFocusRoom();
   }
-  $('#of-dr-close').addEventListener('click', () => ofCloseDrawer(true));
-  $('#of-drawer').addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); ofCloseDrawer(true); } });
+  $('#of-dr-close').addEventListener('click', () => ofCloseDrawer('opener'));
+  // Escape here closes the top layer only: the chain drawer when it is open over this one.
+  $('#of-drawer').addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    e.preventDefault();
+    if ($('#chain').open) closeChain({ keep: true }); else ofCloseDrawer('opener');
+  });
   $('#of-drawer').addEventListener('click', (e) => {
-    if (e.target.closest('[data-of-card]')) { const code = OFD.code; ofCloseDrawer(false); if (code) revealSession(code); return; }
+    if (e.target.closest('[data-of-card]')) { const code = OFD.code; ofCloseDrawer('keep'); if (code) revealSession(code); return; }
     const a = e.target.closest('a[data-of-go]');
     if (a && ofPlainClick(e)) { e.preventDefault(); ofGo(a.dataset.ofGo, a.dataset.id); }
   });
@@ -7929,15 +7990,17 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       return r;
     });
   }
-  function closeChain() {
+  // opts.keep: leave the focus where it is (Escape pressed outside the drawer, on the layer below)
+  function closeChain(opts) {
     const d = $('#chain');
     CH.seq++;
     if (typeof d.close === 'function') d.close(); else d.removeAttribute('open');
     const back = CH.from;
     CH.from = null;
+    if (opts && opts.keep) return;
     if (back && document.contains(back) && typeof back.focus === 'function') back.focus({ preventScroll: true });
   }
-  $('#chain-close').addEventListener('click', closeChain);
+  $('#chain-close').addEventListener('click', () => closeChain());
   $('#chain').addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); closeChain(); } });
 
   /* the Artifact board and the demo: a partial chain from what this page holds (§ "Decision chains") */
@@ -8738,7 +8801,11 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   function setSecFolded(ids, on) {
     for (const id of ids) { if (on) secFolded.add(id); else secFolded.delete(id); }
     try { localStorage.setItem(SEC_KEY, JSON.stringify({ ids: [...secFolded], open: SEC_SHUT.filter((id) => !secFolded.has(id)) })); } catch (e) { /* this page view only */ }
+    // Folding the Office with the focus in its drawer: the focus is lost (to <body>) as soon as the
+    // section hides, so look before, and put it in the room (its heading, folded) after.
+    const ofd = $('#of-drawer'), ofFocus = on && ids.includes('office') && ofd.open && ofd.contains(document.activeElement);
     syncSecFolds();
+    if (ofFocus) ofCloseDrawer('room');
     if (ids.includes('office')) officeShown();
   }
   // Opens the section that holds el (if it was folded); true when it did.
@@ -8867,7 +8934,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
         S.notify = d && typeof d === 'object' ? d : null; renderBanners(); renderNotif(); renderDeck();
       }, () => {});
       db.collection('consensus').orderBy('created_at', 'desc').limit(50).onSnapshot((snap) => {
-        S.consensus = docs(snap); S.got.consensus = true; renderConsensus(); openLinked();
+        S.consensus = docs(snap); S.got.consensus = true; renderConsensus(); renderOffice(); openLinked();
       }, () => {});
       // Committee advice on board asks (doc id = the decision id): mirrored by the operator, read-only.
       db.collection('advice').orderBy('updated_at', 'desc').limit(200).onSnapshot((snap) => {
