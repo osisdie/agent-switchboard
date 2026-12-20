@@ -2793,8 +2793,9 @@ calls an existing approver-only route after a confirm step.
 
 A small top-down office in `artifact/board.html` (`<section class="sec" id="office">`, between the
 Deck and Decisions, with a link in the section nav). It is a read-only view of data the page already
-has: `sessions[]` (with their `card`), `decisions[]`, `consensus[]` and `messages[]`. It adds no
-route, no field and no new power.
+has: `sessions[]` (with their `card`), `decisions[]`, `consensus[]`, `advice[]`, `messages[]` and
+`bg` (background work, as `/api/state` gives it to this viewer). It adds no route, no field and no
+new power.
 
 - **Folded by default.** It opens only when the viewer opens it (its fold button, the nav link or
   **Expand all**); the choice is kept in `localStorage` `switchboard.secFolded` as
@@ -2810,15 +2811,60 @@ route, no field and no new power.
   |---|---|---|
   | `needs-you` | waiting bench (its desk shows an empty chair) | 🚩 `Production gate` if a pending decision has `gate: production`; else by `waitKind`: 🔑 `Permission: <tool name>`, 📜 `Plan approval`, ❓ `Waiting for you` |
   | `s.limit` set, or `operator.limit` | break room | ⏳ `Usage limit` |
-  | `done` / `rest` for over 15 min (`card.state_since`, else `updated_at`) | break room | 💤 `Idle` |
+  | `done` / `rest` for over 15 min (`card.state_since`, else `updated_at`), not waiting on teammates | break room | 💤 `Idle` |
   | `offline` | its own desk, empty, name plate struck through | 🚪 `Out` |
-  | `working` | its own desk | by the last `recent` tool: 🧪 `Testing` (a Bash command naming test, pytest, jest, vitest, lint, tsc or build), ✏️ `Editing`, 🔎 `Reading`, 🌐 `On the web`, 🤖 `Subagent`, ⚙️ `Running a command`, else ⌨️ `Working` |
-  | `done` / `rest`, recent | its own desk | ✉️ `New message` (see below), else ☕ `Just finished` |
+  | `working` | its own desk | 💬 `→ <to>` while it talks to someone (see Talk lines); else by the last `recent` tool: 🧪 `Testing` (a Bash command naming test, pytest, jest, vitest, lint, tsc or build), ✏️ `Editing`, 🔎 `Reading`, 🌐 `On the web`, 🤖 `Subagent`, ⚙️ `Running a command`, else ⌨️ `Working` |
+  | `done` / `rest`, recent, or waiting on teammates however long | its own desk | 💬 `→ <to>` while it talks to someone; else ⏳ `Waiting on teammates` (see below); else ✉️ `New message` (see below); else ☕ `Just finished` |
 
-  Bubbles are an icon and a fixed phrase only: a tool summary is never shown (the Bash summary is
-  read only to tell a test run apart). A desk also shows ✉️ while a board message is `relayed` to it
+  Bubbles are an icon and a fixed phrase only (or SendMessage's `→ <to>`): a tool summary is never
+  shown (the Bash summary is read only to tell a test run apart). A desk also shows ✉️ while a board message is `relayed` to it
   (`to` is its code, or `relayed_to` lists it) and not `replied`, and 🚩 while it has a pending
-  production gate but is not on the bench.
+  production gate but is not on the bench, and ⏳ while it waits on its teammates.
+- **Around the desks.** Each desk carries its session's crew, capped per session (bg alone can hold
+  40 items each); past a cap a `+N` chip says how many more:
+  - **Teammates** (at most 4 figures): the union of the pane list `card.teammates[]` and bg items of
+    `kind: teammate` (`id` is `name@team`), one per `name`. `busy` comes **only** from the pane's
+    `card.teammates[].busy`: true types, false sleeps; a teammate known only from bg is `null` and
+    stands in a neutral pose (a bg teammate stays `running` while it idles, so it never says busy).
+    They are small figures beside the lead (hash of `CODE/name`), `tabindex="-1"`, never tab stops;
+    a click opens the lead's drawer and the focus goes back to the lead.
+  - **Subagents** (at most 3 dots on the desk top): `recent` entries of `Agent` (or `Task`) are bright
+    (in progress, their allowlisted description as the label); bg `kind: agent` and `workflow` that
+    are `running` are half bright, labelled `<kind>: <label>` with the Background work section's rule
+    (`bgLabel()`: `(no description)` when board-serve blanked it, the same words on racks, dots and
+    in the drawer). A click opens the lead's drawer.
+  - **⏳ waiting on teammates**: the lead is `done` / `rest` (not waiting for you) while a teammate
+    pane is busy or a bg `agent` / `workflow` is `running`. A running bg `teammate` never counts.
+    Such a lead is not idle: it stays at its desk however long ago it finished.
+  - The desk's `aria-label` adds the counts (`5 teammates · 4 subagents · 2 in the server room`,
+    `waiting on teammates`); the dots and the `+N` chips carry their own labels.
+- **Meeting table.** One table per pending `consensus[]` item and per `open` `advice[]` item, with a
+  small head per participant and per anyone else who voted or weighed in: ★ recommends, ✅ agrees,
+  ❌ objects, ⏳ no vote yet (the latest vote or stance of each, marked as the decision chain marks
+  them). Its topic is the text the Consensus or Decisions section already shows this
+  viewer (the proposal; `Committee advice: <question>`), linked to its card (`?c=<id>`, `?d=<id>`,
+  `demo=1` kept in the demo; a plain click shows the card here, a `?d=` with no card opens its chain,
+  else the deep link's notice) and to its chain (⛓ `chainLink()`, `?chain=<id>`). A chain drawer
+  opened from here goes back to the same link, rebuilt or not; when the meeting is over by then, to
+  the room's tab stop (else the 📜 link), never `<body>`.
+- **Server room.** One rack per bg `code` (fleet order, then by name) for the other kinds: `shell`,
+  `monitor`, `cron`, `wakeup`, `durable_cron`. A light per item, at most 6, then `+N`: running green
+  (blinking), scheduled yellow and square, stale grey; a possible duplicate is ringed. The rack's
+  `aria-label` lists kind, status, label (`bgLabel()`) and "possible duplicate". Labels follow the
+  Background work rule: board-serve (`view_for`) blanks every label that is not a description for
+  anyone but an approver, and the office shows only what arrives; `detail` (the command or prompt)
+  is never shown here. Not drawn in the Artifact mirror.
+- **Talk lines.** A dashed line with a paper plane from a session to the session it just messaged,
+  read from SendMessage's display summary in `card.done` (never `recent`: its entries have no `at`,
+  so they could never expire). The **talk line contract**: the newest `card.done` entry with
+  `tool: "SendMessage"` whose `summary` matches `^→ ([A-Za-z0-9_.@-]{1,64})$` and whose `at` is
+  within 2 minutes of now (either way); group 1 is the target, matched to a session by code, then
+  case-insensitively by code or alias. Any other shape is ignored (no line, no 💬). The line is drawn
+  only while both characters are drawn in the room (not offline, not the phone list); a target not
+  on the board still gets the 💬 `→ <to>` bubble, without a line. It goes away 2 minutes after `at`:
+  a timer set to the next expiry redraws the office then (the 30 s clock would too), without
+  polling the network. The collector writes that summary (`"→ " + to`; SendMessage is not in
+  `cards.SUMMARY_TOOLS`, so nothing else of it is shown); `card.done` has no structured `to` field.
 - **Controls.** Chips All / Needs me / Busy / Idle / Offline and a code search fade the others
   (nobody moves); the chip is kept in `localStorage` `switchboard.officeFilter`. Clicking a
   character (desk, bench, break room or phone row) opens the office drawer.
@@ -2832,12 +2878,16 @@ route, no field and no new power.
      `card.prompt` is never shown. The "now" line is the card's own (`doingNow()`), so it carries
      the same pending summary the card shows (a known residual: a permission prompt's summary, a
      question's text, clipped);
-  3. **Done**: the last 3 of `card.done`, newest first. A summary is shown only for the
+  3. **Teammates and background work** (only when there is any): each teammate with its state
+     (working / idle from the pane, "state unknown" for one known only from bg) and its pane title or
+     bg label; each subagent as on its dot; the server room as counts by status; ⏳ when it waits on
+     teammates. Same rules as the room;
+  4. **Done**: the last 3 of `card.done`, newest first. A summary is shown only for the
      `cards.SUMMARY_TOOLS` allowlist (the page keeps its own copy, `OF_SUMMARY_TOOLS`, checked
      equal by a test) and for SendMessage's `→ <to>`, even if another tool's summary arrives. The
      page checks `→ <to>` against a stricter pattern than the server's clean-up
      (`^→ [A-Za-z0-9_.@-]{1,64}$`); anything else is dropped, which fails safe;
-  4. **Pending**: what its card lists as pending (`sessionPending()`): its open decisions
+  5. **Pending**: what its card lists as pending (`sessionPending()`): its open decisions
      (`?d=<id>`, each with a `?chain=<id>` link, the same text as on its card), plus the decision
      of the prompt it shows when that decision is not on the board, and the card's "answer in the
      session" note when that prompt can no longer be answered here; the pending consensus items it
@@ -2849,7 +2899,7 @@ route, no field and no new power.
      The hrefs work as deep links when copied or opened in a new tab (the demo keeps `demo=1` in
      them). A session that needs you never says "Nothing waits on you here.": with nothing to link
      it says "Waiting for you in the session";
-  5. **Open session card**: `revealSession(code)`, the session's card (`#` + `panelId(code)`).
+  6. **Open session card**: `revealSession(code)`, the session's card (`#` + `panelId(code)`).
 
   It follows live updates while open (rebuilt only when what it shows changed, the focus kept on
   the same link; a chain drawer opened from a ⛓ Trace link here goes back to the rebuilt link).
@@ -2868,13 +2918,18 @@ route, no field and no new power.
   subagents, `[data-of-dot]`) are never tab stops. The phone floor list works the same way.
 - **Updates.** Keyed (`reconcile()`), so an update that changes nothing for a session keeps its
   node and its animation. A 30 s clock, only while drawn, moves long-idle sessions and updates the
-  bench's "N min" in place.
+  bench's "N min" in place. Talk lines are redrawn only when their geometry changes (and when the
+  room is resized), and drawn again from scratch when the office comes back on screen, is unfolded
+  or the tab is visible again.
 - **Phone.** Below 640 px a floor list grouped by area replaces the room; only one of the two is in
-  the page at a time (`#office *` stays under 1500 elements with the demo).
+  the page at a time (`#office *` stays under 1500 elements with the demo, and with 8 sessions whose
+  every cap is full). Each row adds its crew counts; the meeting table and the server room follow
+  as text rows (a rack's row lists up to 6 items, then "N more"; no talk lines).
 - **Motion and theme.** `prefers-reduced-motion: reduce` turns every office animation off. Light
   and dark use `--office-*` tokens only; the active chip and the bench badge keep 4.5:1.
 - **Artifact page.** The mirror has no `card` and no `recent`: the office shows state, place and
-  the 📜 link only (a working session says ⌨️ `Working`; no ✉️).
+  the 📜 link only (a working session says ⌨️ `Working`; no ✉️, no teammates, subagents, server room
+  or talk lines).
 
 ## Pomodoro
 

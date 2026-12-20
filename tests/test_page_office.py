@@ -9,9 +9,13 @@ approver, no summary of a tool outside the allowlist), Escape returning the focu
 code's character even after reconcile() or a live update replaced it, the roving-tabindex grid
 (one tab stop, arrow keys, Enter / Space), the 📜 link to Decisions, the 30 s clock, zh-TW, the
 phone floor list and the full-screen drawer at 390 px with no horizontal scroll, reduced motion,
-dark-mode contrast, the element budget and the Artifact mirror (no card, no recent tools). A real
-bin/board-serve on a temporary BOARD_HOME covers the approver / non-approver views and a live
-(SSE) update.
+dark-mode contrast, the element budget and the Artifact mirror (no card, no recent tools). The
+surroundings: teammates by the desk (pane ∪ bg, busy from the pane only, +N past 4), subagent dots
+(+N past 3), ⏳ waiting on teammates, the server room (+N past 6 lights), the meeting table (its ?c= /
+?d= / ?chain= links) and talk lines (a fresh "→ <code>" in card.done; gone after 2 minutes on the
+page clock; stale, malformed or unknown targets drawn nowhere). A real bin/board-serve on a
+temporary BOARD_HOME covers the approver / non-approver views (bg labels other than a description
+never reach a non-approver), a live (SSE) update and the element budget with every desk full.
 
 Needs python playwright and a Chromium it can launch; without them it prints "skipped" and
 exits 0, so it never blocks anyone. CI does not run it.
@@ -111,6 +115,27 @@ OFFICE_JS = """() => {
     bell: document.getElementById('of-bell').textContent, chips: q('#of-filters .of-chip').map((c) => [c.dataset.ofFilter, c.getAttribute('aria-pressed'), c.textContent]) };
 }"""
 
+# Around each desk (teammates, dots, +N, marks, its label), the racks, the meetings and the talk lines.
+CREW_JS = """() => {
+  const q = (s, r = document) => [...r.querySelectorAll(s)];
+  const plus = (el) => el ? [el.textContent, el.getAttribute('aria-label')] : null;
+  const desks = {};
+  for (const d of q('#of-desks > .of-desk')) {
+    const chr = d.querySelector('.of-chr[data-code]');
+    desks[d.dataset.code] = { label: chr ? chr.getAttribute('aria-label') : '', marks: (d.querySelector('.of-marks') || {}).textContent || '',
+      mates: q('.of-mate', d).map((m) => ({ name: m.dataset.name, busy: m.dataset.busy, label: m.getAttribute('aria-label'), tabindex: m.getAttribute('tabindex'),
+        isChr: m.matches('.of-chr'), anim: m.classList.contains('of-st-working') ? 'work' : m.classList.contains('of-st-sleep') ? 'sleep' : '' })),
+      matesMore: plus(d.querySelector('.of-mates > .of-plus')), dots: q('.of-dot', d).map((x) => ({ kind: x.dataset.ofDot, label: x.getAttribute('aria-label'), opacity: Number(getComputedStyle(x).opacity) })),
+      dotsMore: plus(d.querySelector('.of-dots > .of-plus')) };
+  }
+  return { desks,
+    racks: q('#of-racks .of-rack').map((r) => ({ code: r.dataset.code, label: r.getAttribute('aria-label'), more: (r.querySelector('.of-plus') || {}).textContent || '',
+      leds: q('.of-led', r).map((l) => l.dataset.status + (l.classList.contains('of-dup') ? ' dup' : '')) })),
+    meet: q('#of-meet .of-mtg').map((m) => ({ links: q('a', m).map((a) => a.getAttribute('href')), text: m.querySelector('.of-topic').textContent,
+      seats: q('.of-mseat', m).map((x) => x.children[1].textContent + ' ' + x.children[2].textContent) })),
+    talk: q('#of-talk g').map((g) => g.dataset.from + '>' + g.dataset.to), plane: q('#of-talk text').length };
+}"""
+
 # Visible text and UI attributes inside #office (data marked translate="no", a tool name, is left out).
 TEXTS_JS = """() => {
   const out = [], root = document.getElementById('office');
@@ -160,8 +185,12 @@ CONTRAST_JS = """() => {
   document.getElementById('of-desks').append(probe);
   const tile = (v) => { probe.style.color = 'var(' + v + ')'; return getComputedStyle(probe).color; };
   const g = gone ? Math.min(pair(getComputedStyle(gone).color, tile('--office-floor-a')), pair(getComputedStyle(gone).color, tile('--office-floor-b'))) : 0;
+  const own = (sel) => { const el = document.querySelector(sel); if (!el) return 0; const s = getComputedStyle(el); return pair(s.color, s.backgroundColor); };
+  const plus = document.querySelector('#of-desks .of-mates > .of-plus');
+  const p = plus ? Math.min(pair(getComputedStyle(plus).color, tile('--office-floor-a')), pair(getComputedStyle(plus).color, tile('--office-floor-b'))) : 0;
   probe.remove();
-  return { chip: chip ? ratio(chip) : 0, badge: badge ? ratio(badge) : 0, gone: g, bg: getComputedStyle(document.body).backgroundColor };
+  return { chip: chip ? ratio(chip) : 0, badge: badge ? ratio(badge) : 0, gone: g, rack: own('#of-racks .of-rack'), seat: own('#of-meet .of-mseat'), plus: p,
+    bg: getComputedStyle(document.body).backgroundColor };
 }"""
 
 
@@ -278,18 +307,19 @@ def main():
         check("  their desks are empty chairs", all(desk[c]["chair"] and not desk[c]["chibi"] for c in bench), [desk[c] for c in bench])
         check("offline is an empty desk (no character, struck name plate)", desk["MOBILE"]["offline"] and desk["MOBILE"]["chair"] and not desk["MOBILE"]["chibi"], desk["MOBILE"])
         check("working sessions stay at their desks", o["chars"]["DOCS"]["area"] == "desk" and o["chars"]["OPS"]["area"] == "desk", o["chars"].get("DOCS"))
-        check("a usage limit and long idle go to the break room", o["chars"]["DATA"]["area"] == "rest" and o["chars"]["QA"]["area"] == "rest",
-              (o["chars"].get("DATA"), o["chars"].get("QA")))
+        check("a usage limit goes to the break room", o["chars"]["DATA"]["area"] == "rest", o["chars"].get("DATA"))
+        check("idle 26 min but waiting on its background agent: QA stays at its desk", o["chars"]["QA"]["area"] == "desk" and not desk["QA"]["chair"],
+              (o["chars"].get("QA"), desk["QA"]))
         b = {c: v["bubble"] for c, v in o["chars"].items()}
         check("bubbles: permission with the tool name, question, plan",
               b["API"] == "🔑 Permission: Bash" and b["WEB"] == "❓ Waiting for you" and b["CP"] == "📜 Plan approval", b)
-        check("bubbles: editing, a command, usage limit, idle",
-              b["DOCS"] == "✏️ Editing" and b["OPS"] == "⚙️ Running a command" and b["DATA"] == "⏳ Usage limit" and b["QA"] == "💤 Idle", b)
+        check("bubbles: editing, talking to DOCS (a fresh → DOCS), usage limit, waiting on teammates",
+              b["DOCS"] == "✏️ Editing" and b["OPS"] == "💬 → DOCS" and b["DATA"] == "⏳ Usage limit" and b["QA"] == "⏳ Waiting on teammates", b)
         check("never a tool summary in the office", not any(x in o["text"] for x in ("npm run migrate", "kubectl", "configuration.md", "upgrade-v2")), o["text"][:300])
         check("unread board messages put ✉️ on the desk", "✉️" in desk["DOCS"]["marks"] and "✉️" not in desk["CP"]["marks"], [(d["code"], d["marks"]) for d in o["desks"]])
         check("a pending production gate puts 🚩 on its desk", "🚩" in desk["OPS"]["marks"], desk["OPS"]["marks"])
         check("animation classes by state", "of-st-working" in o["chars"]["DOCS"]["anim"] and "of-st-needs" in o["chars"]["API"]["anim"]
-              and "of-st-sleep" in o["chars"]["QA"]["anim"], [o["chars"][c]["anim"] for c in ("DOCS", "API", "QA")])
+              and "of-st-sleep" in o["chars"]["DATA"]["anim"], [o["chars"][c]["anim"] for c in ("DOCS", "API", "DATA")])
         check("labels say who, the state and the bubble", o["chars"]["API"]["label"] == "API: Needs you · Permission: Bash. Opens its details", o["chars"]["API"]["label"])
         check("the bell counts the bench", o["bell"] == "🛎3", o["bell"])
         check("📜 N pending links to Decisions with the same count", re.fullmatch(r"📜 (\d+) pending → Decisions", o["dec"]) is not None
@@ -302,6 +332,72 @@ def main():
         check("the element budget at 1280 px: under 1500", o["count"] < 1500, o["count"])
         r = pg.evaluate(OVERFLOW_JS)
         check("  no horizontal scroll at 1280 px", r["sw"] <= r["vw"] and r["osw"] <= r["ocw"] and not r["out"], r)
+
+        print("demo: the surroundings (teammates, subagents, server room, meeting table, talk lines)")
+        c = pg.evaluate(CREW_JS)
+        ops = c["desks"]["OPS"]
+        check("teammates sit by their lead's desk, past 4 a +N chip", [m["name"] for m in ops["mates"]] == ["probe", "renewer", "scanner", "notes"]
+              and ops["matesMore"] == ["+1", "1 more teammate"], ops)
+        busy = {m["name"]: (m["busy"], m["anim"]) for m in ops["mates"]}
+        check("  busy only from the pane: renewer idles in its pane although its bg item runs",
+              busy == {"probe": ("true", "work"), "renewer": ("false", "sleep"), "scanner": ("true", "work"), "notes": ("false", "sleep")}, busy)
+        check("  DOCS: its two pane teammates", [(m["name"], m["busy"]) for m in c["desks"]["DOCS"]["mates"]] == [("writer", "true"), ("checker", "false")], c["desks"]["DOCS"]["mates"])
+        check("  never tab stops; a label that opens the lead's drawer", all(m["tabindex"] == "-1" for m in ops["mates"])
+              and ops["mates"][0]["label"] == "Teammate probe of OPS: working. Opens the drawer of OPS" and not any(m["isChr"] for m in ops["mates"]), ops["mates"][:1])
+        check("subagents: dots on the desk, bright in progress, half for background, past 3 a +N",
+              [x["kind"] for x in ops["dots"]] == ["fg", "fg", "bg"] and ops["dotsMore"] == ["+1", "1 more subagent"]
+              and ops["dots"][0]["label"] == "Subagent: Find the hosts that use each certificate" and ops["dots"][2]["label"].startswith("background agent: ")
+              and ops["dots"][2]["opacity"] < 1 <= ops["dots"][0]["opacity"], ops["dots"])
+        check("  QA's background agent: one half-bright dot", [x["kind"] for x in c["desks"]["QA"]["dots"]] == ["bg"], c["desks"]["QA"])
+        check("⏳ a lead that is done waits on its background agent (desk and label)", "⏳" in c["desks"]["QA"]["marks"] and "waiting on teammates" in c["desks"]["QA"]["label"]
+              and "⏳" not in ops["marks"], (c["desks"]["QA"], ops["marks"]))
+        check("  the desk label counts what is around it", "5 teammates · 4 subagents · 2 in the server room" in ops["label"], ops["label"])
+        check("the server room: a rack per session, by fleet order, with its lights", [r["code"] for r in c["racks"]] == ["API", "CP", "OPS"]
+              and [x for r in c["racks"] for x in r["leds"]] == ["running dup", "running dup", "scheduled", "scheduled"], c["racks"])
+        check("  each rack says what runs (kind, status, label)", c["racks"][2]["label"] == "Rack OPS: session cron, scheduled: check certificate expiry and report; durable cron, scheduled: weekly cost report",
+              c["racks"][2]["label"])
+        check("  teammates and agents never go to the server room", not any("teammate" in r["label"] or "agent" in r["label"] or "workflow" in r["label"] for r in c["racks"]), c["racks"])
+        check("the meeting table: the pending consensus and the open advice", [m["links"] for m in c["meet"]] == [
+              ["?demo=1&c=c-2-demo", "?demo=1&chain=c-2-demo"], ["?demo=1&d=d-5-demo", "?demo=1&chain=d-5-demo"], ["?demo=1&d=d-6-demo", "?demo=1&chain=d-6-demo"]], c["meet"])
+        check("  a head per participant with its vote or stance (★ recommends, as in the chain)", c["meet"][0]["seats"] == ["API ✅", "WEB ✅", "QA ⏳"] and c["meet"][1]["seats"] == ["WEB ★", "API ⏳", "QA ✅"]
+              and c["meet"][2]["seats"] == ["DATA ★", "OPS ⏳", "API ❌"], c["meet"])
+        check("  the text the Consensus and Decisions sections show", "Bump the shared test fixture to v2" in c["meet"][0]["text"]
+              and "Committee advice: Release the certificate rotation to production?" in c["meet"][2]["text"], c["meet"])
+        check("a talk line from OPS to DOCS (a fresh → DOCS), with a paper plane", c["talk"] == ["OPS>DOCS"] and c["plane"] == 1, c["talk"])
+        check("  the room never scrolls sideways with it", pg.evaluate(OVERFLOW_JS)["out"] == [], pg.evaluate(OVERFLOW_JS))
+        pg.click('#of-desks .of-mate[data-name="renewer"]')
+        until(pg, DRAWER_ON, "OPS")
+        d = pg.evaluate(DRAWER_JS)
+        check("clicking a teammate opens its lead's drawer", d["open"] and d["code"] == "OPS", d["code"])
+        check("  the drawer lists teammates (state from the pane; bg only: unknown), subagents and the server room",
+              all(x in d["text"] for x in ("probe · working · Probe every ingress host", "renewer · idle · Renew the staging certificates",
+                                           "auditor · state unknown · Audit who can read the certificate secrets", "Subagent: Draft the rotation runbook",
+                                           "workflow: Certificate rollout dry run · in the background", "Server room: 2 scheduled")), d["text"])
+        check("  in order after Doing", d["secs"] == ["doing", "crew", "done", "pending"], d["secs"])
+        pg.keyboard.press("Escape")
+        until(pg, DRAWER_OFF)
+        f = pg.evaluate(FOCUS_JS)
+        check("  Escape: the focus goes to OPS's own character", f["code"] == "OPS" and f["zone"] == "of-desks", f)
+        pg.click('#of-desks .of-dot[data-of-lead="QA"]', force=True)   # it floats: never "stable"
+        until(pg, DRAWER_ON, "QA")
+        d = pg.evaluate(DRAWER_JS)
+        check("clicking a dot opens its lead's drawer; ⏳ waiting on teammates there", d["code"] == "QA" and "Waiting on teammates" in d["text"]
+              and "background agent: Re-run the flaky upload test 20 times" in d["text"], d["text"])
+        pg.keyboard.press("Escape")
+        until(pg, DRAWER_OFF)
+        pg.click('#of-meet a[href="?demo=1&c=c-2-demo"]')
+        until(pg, "() => { const c = document.getElementById('cons-c-2-demo'), b = c && c.getBoundingClientRect(); return !!b && b.bottom > 0 && b.top < innerHeight; }")
+        r = pg.evaluate("() => [location.search, (() => { const b = document.getElementById('cons-c-2-demo').getBoundingClientRect(); return b.bottom > 0 && b.top < innerHeight; })()]")
+        check("a meeting's ?c= link shows the consensus card on this page", r == ["?demo=1", True], r)
+        pg.evaluate("() => document.getElementById('office').scrollIntoView({ block: 'start' })")
+        pg.click('#of-meet a[href="?demo=1&chain=d-6-demo"]')
+        until(pg, CHAIN_ON, "d-6-demo")
+        check("  its ⛓ Trace opens the chain", pg.evaluate("() => document.getElementById('chain').open && document.getElementById('chain-id').textContent") == "d-6-demo")
+        pg.keyboard.press("Escape")
+        until(pg, CHAIN_OFF)
+        check("  Escape: back on that link", pg.evaluate("() => document.activeElement.getAttribute('href')") == "?demo=1&chain=d-6-demo")
+        pg.evaluate("() => document.getElementById('office').scrollIntoView({ block: 'start' })")
+        until(pg, "() => document.querySelectorAll('#of-talk g').length === 1")
 
         print("keyed updates")
         pg.evaluate("() => { for (const e of document.querySelectorAll('#office .of-chr')) e.__keep = 1; }")
@@ -343,7 +439,7 @@ def main():
               [x["tool"] for x in d["done"]] == ["Read", "Bash"] and "npm run build:docs" in d["done"][1]["text"], d["done"])
         check("  pending: the unanswered board messages, linked by ?m= (never their text; the demo keeps demo=1)",
               d["links"] == ["?demo=1&m=m-2-demo", "?demo=1&m=m-95-old"] and "Pause any deploys" not in d["text"], (d["links"], d["text"][-200:]))
-        check("  sections in order", d["secs"] == ["doing", "done", "pending"], d["secs"])
+        check("  sections in order", d["secs"] == ["doing", "crew", "done", "pending"], d["secs"])
         check("the element budget with the drawer open: under 1500", pg.evaluate("() => document.querySelectorAll('#office *').length") < 1500)
         r = pg.evaluate(OVERFLOW_JS)
         check("  no horizontal scroll with the drawer open", r["sw"] <= r["vw"] and not r["out"], r)
@@ -571,10 +667,12 @@ def main():
         check("dark: the active chip is at least 4.5:1", c["chip"] >= 4.5, c)
         check("dark: the → 🛎 / → 🛋 text on the floor tiles is at least 4.5:1", c["gone"] >= 4.5, c)
         check("dark: the bench badge is at least 4.5:1", c["badge"] >= 4.5, c)
+        check("dark: rack labels, meeting seats and the +N chip on the floor at least 4.5:1", c["rack"] >= 4.5 and c["seat"] >= 4.5 and c["plus"] >= 4.5, c)
         pg.emulate_media(color_scheme="light")
         c = pg.evaluate(CONTRAST_JS)
         check("light: chip and badge at least 4.5:1", c["chip"] >= 4.5 and c["badge"] >= 4.5, c)
         check("light: the → 🛎 / → 🛋 text on the floor tiles is at least 4.5:1", c["gone"] >= 4.5, c)
+        check("light: rack labels, meeting seats and the +N chip on the floor at least 4.5:1", c["rack"] >= 4.5 and c["seat"] >= 4.5 and c["plus"] >= 4.5, c)
         check("motion: the characters animate when allowed", pg.evaluate(RUNNING_JS) > 0, pg.evaluate(RUNNING_JS))
         pg.close()
 
@@ -585,13 +683,30 @@ def main():
         pg.close()
 
         print("the 30 s clock")
-        pg = new_page()
+        pg = new_page("window.__ofT0 = Date.now();")
         pg.clock.install()
         open_office(pg)
         before = pg.evaluate("() => document.querySelector('#of-bench .of-chr[data-code=\"API\"] .of-min').textContent")
         pg.evaluate("() => { for (const e of document.querySelectorAll('#of-bench .of-chr')) e.__keep = 1; }")
-        pg.clock.fast_forward(5 * 60000)
-        pg.wait_for_timeout(100)
+        talk_js = "() => [[...document.querySelectorAll('#of-talk g')].map((g) => g.dataset.from + '>' + g.dataset.to), document.querySelector('#of-desks .of-chr[data-code=\"OPS\"] .of-bubble').textContent]"
+        until(pg, "() => document.querySelectorAll('#of-talk g').length === 1")
+        # The demo's → DOCS is 75 s old when the demo starts (at or after T0, when the page began), so
+        # it expires within [T0 + 45 s, ref + 45 s]; the 30 s clock ticks at T0 + 30 s and next at or
+        # after T0 + 60 s. P1 = T0 + 42 s: still drawn. P2 = ref + 46 s: past the expiry, before the
+        # next tick, so only the expiry timer (ofTalkTimer) can have taken it away.
+        t_ref, t_0 = pg.evaluate("() => [Date.now(), window.__ofT0]")
+        t0 = pg.evaluate(talk_js)
+        pg.clock.fast_forward(t_0 + 42000 - pg.evaluate("() => Date.now()"))
+        until(pg, "() => document.querySelectorAll('#of-talk g').length === 1")
+        t1 = pg.evaluate(talk_js)
+        check("talk line: drawn while the → DOCS is under 2 minutes old (75 s, then about 117 s)", t0 == [["OPS>DOCS"], "💬 → DOCS"] and t1 == t0, (t0, t1))
+        check("  (the page started under 12 s before the reference, so the next tick is after P2)", t_ref - t_0 < 12000, t_ref - t_0)
+        pg.clock.run_for(t_ref + 46000 - pg.evaluate("() => Date.now()"))
+        until(pg, "() => document.querySelectorAll('#of-talk g').length === 0", timeout=2000)
+        t2 = pg.evaluate(talk_js)
+        check("  gone just past 2 minutes, between two 30 s ticks (the expiry timer); the bubble is the tool again", t2 == [[], "⚙️ Running a command"], t2)
+        pg.clock.fast_forward(t_ref + 5 * 60000 - pg.evaluate("() => Date.now()"))
+        until(pg, "() => document.querySelector('#of-bench .of-chr[data-code=\"API\"] .of-min').textContent === '9 min'")
         after = pg.evaluate("() => document.querySelector('#of-bench .of-chr[data-code=\"API\"] .of-min').textContent")
         check("the bench's minutes move on", before == "4 min" and after == "9 min", (before, after))
         check("  updated in place (same nodes)", pg.evaluate("() => [...document.querySelectorAll('#of-bench .of-chr')].every((e) => e.__keep === 1)"))
@@ -613,7 +728,8 @@ def main():
           room: document.querySelectorAll('#of-desks *, #of-bench *, #of-rest *').length,
           rows: [...document.querySelectorAll('#of-floor .of-chr')].map((b) => b.dataset.code + ':' + b.dataset.place), count: document.querySelectorAll('#office *').length })""")
         check("a floor list by area instead of the room (the room is not drawn)", f["room"] == 0
-              and f["floor"] == ["Waiting bench (needs you)", "Desks", "Break room (usage limit · long idle)", "Offline"], f)
+              and f["floor"] == ["Waiting bench (needs you)", "Desks", "Break room (usage limit · long idle)", "Offline",
+                                  "Meeting table (consensus · committee)", "Server room (background work)"], f)
         check("  every session in it", sorted(x.split(":")[0] for x in f["rows"]) == sorted(DEMO_CODES), f["rows"])
         check("the element budget at 390 px: under 1500", f["count"] < 1500, f["count"])
         pg.click('#of-floor .of-chr[data-code="API"]')
@@ -652,7 +768,7 @@ def main():
         check("headings in Chinese", pg.inner_text("#h-office") == "辦公室" and "等候長椅" in pg.inner_text("#of-h-bench"), pg.inner_text("#h-office"))
         b = {c: v["bubble"] for c, v in pg.evaluate(OFFICE_JS)["chars"].items()}
         check("  bubbles too", b.get("WEB") == "❓ 等你回答" and b.get("DOCS") == "✏️ 編輯中" and b.get("API") == "🔑 權限：Bash", b)
-        for code, sel in (("API", "#of-bench"), ("DOCS", "#of-desks"), ("MOBILE", "#of-desks")):
+        for code, sel in (("API", "#of-bench"), ("DOCS", "#of-desks"), ("MOBILE", "#of-desks"), ("OPS", "#of-desks")):
             pg.click('%s .of-chr[data-code="%s"]' % (sel, code))
             until(pg, DRAWER_ON, code)
             texts = pg.evaluate(TEXTS_JS)
@@ -662,7 +778,7 @@ def main():
         check("  the drawer's own words in Chinese", "打開 session 卡片" in d["text"] and "關閉" in d["text"], d["text"][-120:])
         pg.close()
 
-        print("demo variant: a test run, just finished, a production gate on the bench")
+        print("demo variant: a test run, just finished, a production gate on the bench, stale and malformed talk")
         # A copy of the page whose demo differs in three places (the demo itself stays as other
         # tests know it): OPS runs a test, CP is done a minute ago with no message, and the
         # production gate is API's.
@@ -670,7 +786,12 @@ def main():
         for a, b in (("summary: 'kubectl -n staging get certificates'", "summary: 'npm test -- certs'"),
                      ("{ code: 'CP', about: 'build and deploy pipeline', aliases: ['CP', 'pipeline'], state: 'needs-you'",
                       "{ code: 'CP', about: 'build and deploy pipeline', aliases: ['CP', 'pipeline'], state: 'done'"),
-                     ("{ id: 'd-6-demo', kind: 'question', from: 'OPS'", "{ id: 'd-6-demo', kind: 'question', from: 'API'")):
+                     ("{ id: 'd-6-demo', kind: 'question', from: 'OPS'", "{ id: 'd-6-demo', kind: 'question', from: 'API'"),
+                     ("{ code: 'QA', kind: 'agent', id: 'a9f1', label: 'Re-run the flaky upload test 20 times', detail: 'general-purpose', status: 'running'",
+                      "{ code: 'QA', kind: 'agent', id: 'a9f1', label: 'Re-run the flaky upload test 20 times', detail: 'general-purpose', status: 'stale'"),
+                     ("{ tool: 'SendMessage', summary: '→ DOCS', ms: 4, ok: true, at: now - 1.25 * min }",
+                      "{ tool: 'SendMessage', summary: '→ DOCS', ms: 4, ok: true, at: now - 3 * min }, { tool: 'SendMessage', summary: 'to DOCS', ms: 4, ok: true, at: now - 0.5 * min }, "
+                      "{ tool: 'SendMessage', summary: '→ DOCS; and more', ms: 4, ok: true, at: now - 0.5 * min }")):
             check("  the demo still has: " + a[:40], src.count(a) == 1)
             src = src.replace(a, b)
         tmp = tempfile.mkdtemp(prefix="switchboard-office-page.")
@@ -684,8 +805,11 @@ def main():
             b = {c: (v["area"], v["bubble"]) for c, v in o["chars"].items()}
             check("🧪 a Bash test run", b.get("OPS") == ("desk", "🧪 Testing"), b.get("OPS"))
             check("☕ just finished, at its desk", b.get("CP") == ("desk", "☕ Just finished"), b.get("CP"))
+            check("💤 long idle with nothing running (QA's agent went stale): the break room", b.get("QA") == ("rest", "💤 Idle"), b.get("QA"))
             check("🚩 a production gate wins on the bench", b.get("API") == ("bench", "🚩 Production gate"), b.get("API"))
             check("  the summary still never shows", "npm test" not in o["text"], o["text"][:200])
+            check("no talk line for a → DOCS over 2 minutes old, nor for summaries in another shape",
+                  pg.evaluate("() => document.querySelectorAll('#of-talk g').length") == 0 and "💬" not in o["text"], o["text"][:200])
             pg.close()
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
@@ -774,9 +898,9 @@ def main():
             with open(os.path.join(home, "cards.json"), "w", encoding="utf-8") as fh:
                 json.dump({"sessions": {"CP": {"state_since": now - 60000, "doing": "Checking the office drawer now.", "prompt": "Ship the office drawer",
                                                "teammates": [], "meter": None, "branch": None, "done": [
-                                                   {"tool": "Edit", "summary": "…/a.py", "ms": 100, "ok": True, "at": now - 60000},
-                                                   {"tool": "CronCreate", "summary": "every hour: the secret cron prompt", "ms": 5, "ok": True, "at": now - 50000},
-                                                   {"tool": "SendMessage", "summary": "\u2192 WEB", "ms": 5, "ok": True, "at": now - 40000},
+                                                   {"tool": "Edit", "summary": "…/a.py", "ms": 100, "ok": True, "at": now - 400000},
+                                                   {"tool": "CronCreate", "summary": "every hour: the secret cron prompt", "ms": 5, "ok": True, "at": now - 350000},
+                                                   {"tool": "SendMessage", "summary": "\u2192 WEB", "ms": 5, "ok": True, "at": now - 300000},
                                                    {"tool": "mcp__browser__type", "summary": "typed hunter2", "ms": 5, "ok": True, "at": now - 30000}]}}}, fh)
             env = dict(os.environ, BOARD_HOME=home, BOARD_CONFIG_DIR=cfg, CLAUDE_SESSIONS_DIR=sess,
                        CLAUDE_JSON=os.path.join(home, "no-claude.json"), ALERT_DESKTOP="0")
@@ -891,6 +1015,191 @@ def main():
             d = pg.evaluate(DRAWER_JS)
             check("a non-approver: the note, never what it says or the prompt", "Only approvers see what the session says." in d["text"]
                   and "Checking the office drawer now." not in pg.content() and "Ship the office drawer" not in pg.content(), d["text"])
+            pg.close()
+        finally:
+            if srv:
+                srv.terminate()
+                try:
+                    srv.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    srv.kill()
+                    srv.wait()
+            shutil.rmtree(tmp, ignore_errors=True)
+
+        print("board-serve: the surroundings (talk lines, busy from the pane, bg labels per viewer, +N racks)")
+        tmp = tempfile.mkdtemp(prefix="switchboard-office-crew.")
+        srv = None
+        try:
+            home, cfg, sess = (os.path.join(tmp, x) for x in ("home", "config", "sessions"))
+            for x in (home, cfg, sess):
+                os.makedirs(x)
+            port = free_port()
+
+            def fleet2(approver):
+                with open(os.path.join(cfg, "fleet.yaml"), "w", encoding="utf-8") as fh:
+                    fh.write("approvers: [%s]\nserve:\n  enabled: true\n  port: %d\n" % (approver, port))
+
+            fleet2("local")
+            now = int(time.time() * 1000)
+
+            def row(i, code, state, title="Work"):
+                return {"code": code, "aliases": [code], "name": code, "pid": 100 + i, "session_id": "s-" + code.lower(), "tmux": None, "tmux_pane": None,
+                        "status": "busy" if state == "working" else "idle", "state": state, "pending": None, "remote_url": None, "updated_at": now,
+                        "title": title, "repo": "demo-repo", "branch": "main", "last_event": "PreToolUse" if state == "working" else "Stop",
+                        "notification_type": None, "recent": [{"tool": "Edit", "summary": "…/x.py"}] if state == "working" else []}
+
+            def bgi(code, kind, iid, label, src, status="running"):
+                return {"code": code, "kind": kind, "id": iid, "label": label, "label_src": src, "detail": "secret-detail " + iid, "status": status,
+                        "started_at": now - 60000, "source": "tool"}
+
+            bg_items = ([bgi("LEAD", "shell", "b0", "Watch the deploy", "description"), bgi("LEAD", "cron", "c1", "secret-cron-prompt", "prompt", "stale")]
+                        + [bgi("LEAD", "shell", "b%d" % n, "secret-cmd-label-%d" % n, "command") for n in range(1, 6)]
+                        + [bgi("LEAD", "teammate", "dev@crew", "dev", "name"), bgi("LEAD", "teammate", "helper@crew", "Help with the docs", "description"),
+                           bgi("PEER", "agent", "a1", "secret-agent-prompt", "prompt"), bgi("PEER", "workflow", "w1", "Nightly dry run", "description"),
+                           bgi("LONG", "agent", "a9", "Long check", "description")])
+
+            def write_snap2(lead_title="Lead"):
+                rows = [row(0, "LEAD", "done", lead_title), row(1, "WAIT", "done"), row(2, "TALK1", "working"), row(3, "TALK2", "working"),
+                        row(4, "TALK3", "working"), row(5, "PEER", "working"), row(6, "TALK4", "working"), row(7, "LONG", "done"), row(8, "IDLE", "done")]
+                with open(os.path.join(home, "snapshot.json.tmp"), "w", encoding="utf-8") as fh:
+                    json.dump({"generated_at": now, "sessions": rows, "decisions": [], "tasks": [], "bg": {"items": bg_items, "groups": []}}, fh)
+                os.replace(os.path.join(home, "snapshot.json.tmp"), os.path.join(home, "snapshot.json"))
+
+            def done(*xs):
+                return [{"tool": "SendMessage", "summary": x, "ms": 3, "ok": True, "at": at} for x, at in xs]
+
+            write_snap2()
+            mtg = "d-1700000009-mtg"
+            os.makedirs(os.path.join(home, "decisions"))
+            os.makedirs(os.path.join(home, "advice"))
+            with open(os.path.join(home, "owner-away"), "w", encoding="utf-8") as fh:
+                json.dump({"since": now - 600000, "by": "LEAD", "said": "out"}, fh)
+
+            def write_mtg(status):
+                with open(os.path.join(home, "decisions", mtg + ".json"), "w", encoding="utf-8") as fh:
+                    json.dump(dict({"id": mtg, "kind": "question", "from": "LEAD", "question": "Ship the crew view?", "options": ["yes", "no"],
+                                    "status": status, "created_at": now - 60000}, **({"answer": "yes", "answered_by": "local", "answered_at": now} if status == "answered" else {})), fh)
+
+            write_mtg("pending")
+            with open(os.path.join(home, "advice", mtg + ".json"), "w", encoding="utf-8") as fh:
+                json.dump({"decision_id": mtg, "from": "WAIT", "participants": ["WAIT"], "recommendation": "Ship it.", "status": "open",
+                           "stances": [{"by": "WAIT", "stance": "recommend", "at": now - 50000}, {"by": "PEER", "stance": "object", "at": now - 40000}],
+                           "away": {"since": now - 600000}, "created_at": now - 50000, "updated_at": now - 40000}, fh)
+            with open(os.path.join(home, "cards.json"), "w", encoding="utf-8") as fh:
+                json.dump({"sessions": {
+                    "LEAD": {"state_since": now - 60000, "teammates": [{"name": "dev", "title": "Card fields", "busy": False, "idle": False, "idle_s": 30, "rss_mb": 300}], "done": []},
+                    "WAIT": {"state_since": now - 60000, "teammates": [{"name": "w1", "title": "Tests", "busy": True, "idle": False, "idle_s": 1, "rss_mb": 300}], "done": []},
+                    "TALK1": {"state_since": now - 60000, "teammates": [], "done": done(("\u2192 PEER", now - 30000))},
+                    "TALK2": {"state_since": now - 60000, "teammates": [], "done": done(("\u2192 PEER", now - 180000))},
+                    "TALK3": {"state_since": now - 60000, "teammates": [], "done": done(("\u2192 PEER; rm -rf /", now - 10000), ("to PEER", now - 10000),
+                                                                                        ("\u2192 " + "P" * 65, now - 10000))},
+                    "TALK4": {"state_since": now - 60000, "teammates": [], "done": done(("\u2192 NOBODY", now - 10000))},
+                    "LONG": {"state_since": now - 20 * 60000, "teammates": [], "done": []},
+                    "IDLE": {"state_since": now - 20 * 60000, "teammates": [], "done": []},
+                    "PEER": {"state_since": now - 60000, "teammates": [], "done": []}}}, fh)
+            env = dict(os.environ, BOARD_HOME=home, BOARD_CONFIG_DIR=cfg, CLAUDE_SESSIONS_DIR=sess,
+                       CLAUDE_JSON=os.path.join(home, "no-claude.json"), ALERT_DESKTOP="0")
+            for k in list(env):
+                if k.startswith(("SLACK_", "SMTP_", "LINE_", "AWS_")) or k in ("BOARD_PUBLIC_URL", "BOARD_NOW_MS", "BOARD_MOCK", "TMUX", "TMUX_PANE"):
+                    env.pop(k)
+            srv = subprocess.Popen([os.path.join(REPO, "bin", "board-serve"), "--quiet"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            for _ in range(50):
+                try:
+                    socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
+                    break
+                except OSError:
+                    time.sleep(0.1)
+            pg = new_page()
+            pg.clock.install()
+            open_office(pg, "http://127.0.0.1:%d/" % port)
+            until(pg, "() => document.querySelectorAll('#of-talk g').length > 0 && document.querySelectorAll('#of-racks .of-rack').length > 0")
+            c = pg.evaluate(CREW_JS)
+            check("talk lines: only the fresh, well-formed → <code> to a session on the board (TALK1 → PEER)", c["talk"] == ["TALK1>PEER"], c["talk"])
+            b = {k: v["bubble"] for k, v in pg.evaluate(OFFICE_JS)["chars"].items()}
+            check("  stale, malformed or too long: no 💬", b.get("TALK1") == "💬 → PEER" and all(b.get(k) == "✏️ Editing" for k in ("TALK2", "TALK3")), b)
+            check("  a target that is not on the board: the bubble says so, no line", b.get("TALK4") == "💬 → NOBODY" and not any(x.startswith("TALK4>") for x in c["talk"]), b)
+            lead = c["desks"]["LEAD"]
+            check("busy only from the pane: dev idles (its bg item runs), helper is only in bg (unknown, neutral)",
+                  [(m["name"], m["busy"], m["anim"]) for m in lead["mates"]] == [("dev", "false", "sleep"), ("helper", "null", "")], lead["mates"])
+            check("  a running bg teammate is not \"waiting on teammates\": LEAD just finished", b.get("LEAD") == "☕ Just finished" and "⏳" not in lead["marks"], (b.get("LEAD"), lead["marks"]))
+            o = pg.evaluate(OFFICE_JS)["chars"]
+            check("done for 20 minutes with a running bg agent: LONG stays at its desk with ⏳ (never 💤)",
+                  (o.get("LONG") or {}).get("area") == "desk" and b.get("LONG") == "⏳ Waiting on teammates" and "⏳" in c["desks"]["LONG"]["marks"], (o.get("LONG"), c["desks"].get("LONG")))
+            check("  done for 20 minutes with nothing running: IDLE is in the break room", (o.get("IDLE") or {}).get("area") == "rest" and b.get("IDLE") == "💤 Idle", o.get("IDLE"))
+            check("  a busy teammate pane is: ⏳ for WAIT", b.get("WAIT") == "⏳ Waiting on teammates" and "⏳" in c["desks"]["WAIT"]["marks"], (b.get("WAIT"), c["desks"]["WAIT"]["marks"]))
+            rack = next((r for r in c["racks"] if r["code"] == "LEAD"), None)
+            check("a rack lights 6 items, then +N; stale is grey", rack is not None and len(rack["leds"]) == 6 and rack["more"] == "+1"
+                  and rack["leds"][:3] == ["running", "stale", "running"], rack)
+            check("  an approver sees every label (as in Background work)", rack is not None and "secret-cmd-label-1" in rack["label"] and "Watch the deploy" in rack["label"], rack)
+            check("  and the background agent's label on its dot", any(x["label"] == "background agent: secret-agent-prompt" for x in c["desks"]["PEER"]["dots"]), c["desks"]["PEER"]["dots"])
+            check("  never the command or prompt (detail)", "secret-detail" not in pg.evaluate("() => document.getElementById('office').outerHTML"))
+            pg.clock.fast_forward(100000)
+            until(pg, "() => document.querySelectorAll('#of-talk g').length === 0")
+            c2 = pg.evaluate(CREW_JS)
+            check("  the TALK1 line is gone once 2 minutes old (the page clock moved on)", c2["talk"] == [], c2["talk"])
+
+            # The meeting ends while its chain is open (opened from the meeting table): Escape still
+            # puts the focus in the office, never on <body>
+            m = [x for x in c2["meet"] if "Ship the crew view?" in x["text"]]
+            check("open advice at the meeting table, someone who weighed in seated too", len(m) == 1 and m[0]["seats"] == ["WAIT ★", "PEER ❌"]
+                  and m[0]["links"] == ["?d=" + mtg, "?chain=" + mtg], m)
+            pg.click('#of-meet a[href="?chain=%s"]' % mtg)
+            until(pg, CHAIN_ON, mtg, timeout=8000)
+            write_mtg("answered")
+            until(pg, "() => !document.querySelector('#of-meet .of-mtg')", timeout=8000)
+            r = pg.evaluate("() => [document.getElementById('chain').open, document.querySelectorAll('#of-meet .of-mtg').length]")
+            check("  (answered: the meeting is gone while the chain is open)", r == [True, 0], r)
+            pg.keyboard.press("Escape")
+            until(pg, CHAIN_OFF)
+            r = pg.evaluate("""() => { const a = document.activeElement; return [a.tagName, !!a.closest('#office'), a.dataset.code || a.id || '']; }""")
+            check("  Escape: the focus lands in the office (the room's tab stop or the 📜 link), not <body>", r[0] != "BODY" and r[1] and r[2] != "", r)
+
+            fleet2("boss@example.com")
+            write_snap2("Lead v2")
+            pg.wait_for_function("() => !document.getElementById('office').outerHTML.includes('secret-cmd-label')", timeout=8000)
+            c = pg.evaluate(CREW_JS)
+            html = pg.content()
+            rack = next((r for r in c["racks"] if r["code"] == "LEAD"), None)
+            check("a non-approver: no bg label other than a description, anywhere on the page",
+                  not any(x in html for x in ("secret-cmd-label", "secret-cron-prompt", "secret-agent-prompt", "secret-detail")), [x for x in ("secret-cmd-label", "secret-cron-prompt", "secret-agent-prompt") if x in html])
+            check("  the description stays on its rack; the others say (no description), as Background work does", rack is not None
+                  and "background shell, running: Watch the deploy; session cron, stale (not confirmed for a day): (no description); background shell, running: (no description)" in rack["label"], rack)
+            check("  dots: the agent without its label, the workflow's description", sorted(x["label"] for x in c["desks"]["PEER"]["dots"]) == ["background agent: (no description)", "workflow: Nightly dry run"],
+                  c["desks"]["PEER"]["dots"])
+            check("  teammates still by name (bg ids are public), busy still from the pane", [(m["name"], m["busy"]) for m in c["desks"]["LEAD"]["mates"]] == [("dev", "false"), ("helper", "null")],
+                  c["desks"]["LEAD"]["mates"])
+            pg.click('#of-desks .of-chr[data-code="LEAD"]')
+            until(pg, DRAWER_ON, "LEAD")
+            d = pg.evaluate(DRAWER_JS)
+            check("  the drawer: teammates and the server room counts, no hidden label", "dev · idle · Card fields" in d["text"] and "helper · state unknown · Help with the docs" in d["text"]
+                  and "Server room: 6 running · 1 stale (not confirmed for a day)" in d["text"] and "secret" not in d["text"], d["text"])
+            pg.keyboard.press("Escape")
+            until(pg, DRAWER_OFF)
+
+            # The element budget at scale: 8 sessions, every desk full (5 teammates, 2 Agent calls and
+            # 3 background agents, 8 shells): the caps hold it under 1500 in the room and the floor list.
+            codes = ["API", "WEB", "OPS", "QA", "DOCS", "DATA", "MOBILE", "CP"]
+            rows = []
+            for i, code in enumerate(codes):
+                r = row(i, code, "working")
+                r["recent"] = [{"tool": "Agent", "summary": "Look into part %d" % n} for n in range(2)] + [{"tool": "Edit", "summary": "…/x.py"}]
+                rows.append(r)
+            bg_items = [bgi(code, kind, "%s%d" % (kind[0], n), "Item %d" % n, "description") for code in codes for kind, k in (("agent", 3), ("shell", 8)) for n in range(k)]
+            with open(os.path.join(home, "cards.json"), "w", encoding="utf-8") as fh:
+                json.dump({"sessions": {code: {"state_since": now - 60000, "done": [], "teammates": [
+                    {"name": "t%d" % n, "title": "Part %d" % n, "busy": n % 2 == 0, "idle": False, "idle_s": 1, "rss_mb": 200} for n in range(5)]} for code in codes}}, fh)
+            with open(os.path.join(home, "snapshot.json.tmp"), "w", encoding="utf-8") as fh:
+                json.dump({"generated_at": now, "sessions": rows, "decisions": [], "tasks": [], "bg": {"items": bg_items, "groups": []}}, fh)
+            os.replace(os.path.join(home, "snapshot.json.tmp"), os.path.join(home, "snapshot.json"))
+            until(pg, "() => document.querySelectorAll('#of-desks .of-mate').length === 32 && document.querySelectorAll('#of-racks .of-rack').length === 8", timeout=10000)
+            r = pg.evaluate("""() => ({ mates: document.querySelectorAll('#of-desks .of-mate').length, dots: document.querySelectorAll('#of-desks .of-dot').length,
+              plus: document.querySelectorAll('#office .of-plus').length, leds: document.querySelectorAll('#of-racks .of-led').length, count: document.querySelectorAll('#office *').length })""")
+            check("at scale: 4 teammates, 3 dots and 6 lights per session, the rest as +N", r["mates"] == 32 and r["dots"] == 24 and r["leds"] == 48 and r["plus"] == 24, r)
+            check("  the element budget at 1280 px with every desk full: under 1500", r["count"] < 1500, r["count"])
+            pg.set_viewport_size({"width": 390, "height": 860})
+            until(pg, "() => document.querySelectorAll('#of-floor .of-chr').length === 8")
+            r = pg.evaluate("() => [document.querySelectorAll('#office *').length, document.querySelectorAll('#of-desks *').length]")
+            check("  and at 390 px (the floor list): under 1500, the room not drawn", r[0] < 1500 and r[1] == 0, r)
             pg.close()
         finally:
             if srv:

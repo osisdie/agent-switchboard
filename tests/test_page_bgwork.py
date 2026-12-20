@@ -183,7 +183,8 @@ def main():
             check("demo: the group and its reason", v["groups"] == ["same MR orders-api!41"], v["groups"])
             check("demo: suggested keeper by repo", v["keep"] and "API (API is responsible for orders-api)" in v["keep"][0], v["keep"])
             check("demo: approver gets the button", v["buttons"] == 1, v)
-            check("demo: rows per session", "Watch the pipeline for MR !41" in v["rows"] and len(v["rows"]) == 5, v["rows"])
+            check("demo: rows per session (the Office's crew included: OPS's teammates, agent and workflow)",
+                  "Watch the pipeline for MR !41" in v["rows"] and "Certificate rollout dry run" in v["rows"] and len(v["rows"]) == 9, v["rows"])
             check("demo: details for an approver", "write the weekly cost report" in v["details"], v["details"])
             check("demo: card chip", any("in background · possible duplicate" in c for c in v["chips"]), v["chips"])
             check("demo: no overflow", not v["overflow"] and not v["rowOverflow"], v)
