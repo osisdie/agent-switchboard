@@ -95,7 +95,8 @@ ROUTES = [
      "schema": {"type": "object", "required": ["messages", "replies", "next"],
                 "properties": {"messages": _LIST, "replies": _OBJ, "next": {"type": ["string", "null"]}}}},
     {"method": "GET", "path": "/api/v1/messages/{message_id}", "scope": "read:messages", "handler": "message",
-     "tag": "messages", "summary": "One board message and its replies (scrubbed; a held message stays held).",
+     "tag": "messages", "summary": "One board message and its replies: the latest 50 replies, oldest first (scrubbed; "
+                                   "a held message stays held).",
      "schema": _OBJ},
     # ---- writes (POST, JSON body <= 16 KiB, audited with the key's owner and name)
     {"method": "POST", "path": "/api/v1/tasks", "scope": "tasks:write", "handler": "task_new", "tag": "tasks",

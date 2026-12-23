@@ -115,7 +115,8 @@ TOOLS = [
           "`next` in the result is the cursor: pass it as `before` for the following page (null at the "
           "end). Optionally only threads to one session (`to`: a code or all) or with some text (`q`)."),
     _tool("get_message", "Get a message", "/api/v1/messages/{message_id}",
-          "One board message and its replies (a held message stays held)."),
+          "One board message and its replies: the latest 50 replies, oldest first (a held message stays "
+          "held)."),
 ]
 
 
