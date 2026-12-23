@@ -763,7 +763,9 @@ secret guard, and sets the message to `replied`. When something had to be redact
 original text anywhere. A reply is at most 16000 characters: a longer one is refused (exit 2,
 `reply is <n> chars; the limit is 16000 — split it into several replies`) and nothing is stored.
 Split the text at paragraph or section breaks into parts under the limit and store each with its
-own `board message reply`, in order; never shorten or summarise it.
+own `board message reply`, in order; never shorten or summarise it. With no break to use, split at
+a line break, never inside a line: a long token cut in two could pass the secret guard as two
+halves. Start each part with `(1/N)`, `(2/N)` … so the asker knows more follows.
 
 The page shows replies right away. `board-serve` pushes every change to open pages.
 

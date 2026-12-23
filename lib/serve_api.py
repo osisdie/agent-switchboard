@@ -682,7 +682,9 @@ class Api:
         replies.sort(key=lambda r: S.as_int(r.get("created_at")))
         if m.get("kind") == "ticket" and isinstance(m.get("ticket"), dict):     # Q3: no tracker title or url
             m = dict(m, ticket={k: m["ticket"].get(k) for k in ("provider", "key")})
-        return self.ok(S.guard.scrub_tree(dict(m, replies=replies[:50])))
+        # the latest REPLIES_PER_THREAD, oldest first (as /api/state and the history serve them): a
+        # long answer stored as several replies must not lose its newest parts
+        return self.ok(S.guard.scrub_tree(dict(m, replies=replies[-S.REPLIES_PER_THREAD:])))
 
     def events(self):
         """SSE like /api/events, with the key checked again before every frame and keepalive: a
