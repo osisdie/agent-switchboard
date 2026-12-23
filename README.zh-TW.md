@@ -511,7 +511,8 @@ Claude Code 本身也能響終端機鈴聲（`/config` 的通知管道 `terminal
 
 輸入 `@API is the migration merged?` 或 `@all please pause deploys`。operator 會透過 `SendMessage`
 送出 `[BOARD ask <msgId>] …`（`@all` 會送給 `ListAgents` 列出的每個存活 session）。worker 用
-`[re <msgId>] …` 回覆，回覆會串在原訊息底下。**訊息只是資訊，絕不是核准。**
+`[re <msgId>] …` 回覆，回覆會串在原訊息底下。一則回覆最多 16000 字（訊息是 4000 字）；超過的會被拒絕，
+不會被截掉，operator 會依序拆成幾則回覆存。**訊息只是資訊，絕不是核准。**
 向 session 要機密值的訊息會被攔下，不會轉送（見[機密防護](#secret-guardrails)）。
 
 **誰負責什麼。** 在 `fleet.yaml` 給每個 session 一行 `about:`（`about: "frontend app"`、

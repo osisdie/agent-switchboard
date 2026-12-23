@@ -1167,6 +1167,89 @@ class EndToEnd(unittest.TestCase):
         self.assertNotIn(SENTINEL, slurp(os.path.join(TMP, "serve.err")))
 
 
+class ReplyLimit(unittest.TestCase):
+    """`board message reply`: at most MAX_REPLY characters after trimming; a longer reply is refused
+    whole (exit 2, the limit and the length on stderr), never cut, and nothing is stored. The guard
+    reads the whole reply, so a secret past the old 4000-character cut is redacted too."""
+
+    def setUp(self):
+        import messages as M
+        self.M = M
+        self.mid = "m-%d-rl%s" % (int(time.time() * 1000), self.id().rsplit("_", 1)[-1][:6].lower())
+        wj(os.path.join(HOME, "messages", self.mid + ".json"),
+           {"id": self.mid, "to": "INFRA", "body": "status of DEMO-123?", "by": "local",
+            "created_at": int(time.time() * 1000), "status": "relayed"})
+
+    def replies(self):
+        d = os.path.join(HOME, "messages", self.mid, "replies")
+        return [json.loads(slurp(os.path.join(d, f))) for f in sorted(os.listdir(d))] if os.path.isdir(d) else []
+
+    def test_limit_is_above_a_message(self):
+        self.assertEqual(self.M.MAX_REPLY, 16000)
+        self.assertGreater(self.M.MAX_REPLY, self.M.MAX_MESSAGE)
+
+    def test_exactly_at_the_limit_is_stored_whole(self):
+        text = ("line of a long report about DEMO-123\n" * 1000)[:self.M.MAX_REPLY - 1] + "Z"
+        self.assertEqual(len(text), self.M.MAX_REPLY)
+        row, redacted = self.M.reply(HOME, self.mid, "INFRA", "  \n" + text + "\n  ")   # trimmed, then counted
+        self.assertFalse(redacted)
+        self.assertEqual(row["body"], text)
+        self.assertEqual([r["body"] for r in self.replies()], [text])
+        self.assertTrue(self.replies()[0]["body"].endswith("Z"))
+
+    def test_one_over_is_refused_and_nothing_stored(self):
+        text = "x" * (self.M.MAX_REPLY + 1)
+        with self.assertRaises(self.M.MessageError) as cm:
+            self.M.reply(HOME, self.mid, "INFRA", text)
+        self.assertEqual(cm.exception.code, "bad_body")
+        self.assertIn("reply is %d chars; the limit is %d" % (self.M.MAX_REPLY + 1, self.M.MAX_REPLY), cm.exception.detail)
+        self.assertIn("split it into several replies", cm.exception.detail)
+        self.assertEqual(self.replies(), [])
+        self.assertEqual(json.loads(slurp(os.path.join(HOME, "messages", self.mid + ".json")))["status"], "relayed")
+
+    def test_multibyte_counts_characters(self):
+        ok = "中" * self.M.MAX_REPLY                 # 48000 bytes in UTF-8, 16000 characters
+        row, _ = self.M.reply(HOME, self.mid, "INFRA", ok)
+        self.assertEqual(len(row["body"]), self.M.MAX_REPLY)
+        self.assertEqual(self.replies()[0]["body"], ok)
+        with self.assertRaises(self.M.MessageError):
+            self.M.reply(HOME, self.mid, "INFRA", ok + "文")
+        self.assertEqual(len(self.replies()), 1)
+
+    def test_redacted_judged_on_the_whole_text(self):
+        # the secret sits past the old 4000-character cut: before, it was dropped with the tail
+        # (and the reply not marked); now the whole reply is stored, the secret redacted and marked
+        head, tail = "the plan for DEMO-123. " * 220, " and the rest of it. " * 150
+        self.assertGreater(len(head), self.M.MAX_MESSAGE)
+        text = head + "the value is " + SENTINEL + tail
+        row, redacted = self.M.reply(HOME, self.mid, "INFRA", text)
+        self.assertTrue(redacted)
+        self.assertTrue(row.get("redacted"))
+        stored = self.replies()[0]["body"]
+        self.assertNotIn(SENTINEL, stored)
+        self.assertTrue(stored.startswith(head) and stored.endswith(tail.strip()), len(stored))
+        # a long clean reply is not marked redacted (no comparison against a cut copy)
+        row, redacted = self.M.reply(HOME, self.mid, "INFRA", "a clean and long report. " * 360)
+        self.assertFalse(redacted)
+        self.assertNotIn("redacted", row)
+
+    def test_cli_exit_code_and_stderr(self):
+        f = os.path.join(TMP, "long-reply.txt")
+        with open(f, "w", encoding="utf-8") as fh:
+            fh.write("回覆" * 8600)                  # 17200 characters
+        r = board("message", "reply", self.mid, "--from", "INFRA", "--file", f)
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertEqual(r.stdout, "")
+        self.assertIn("reply is 17200 chars; the limit is 16000 — split it into several replies", r.stderr)
+        self.assertEqual(self.replies(), [])
+        with open(f, "w", encoding="utf-8") as fh:
+            fh.write("回覆" * 8000)                  # 16000 characters
+        r = board("message", "reply", self.mid, "--from", "INFRA", "--file", f)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertRegex(r.stdout.strip(), r"^r-[0-9]+-[0-9a-f]{6}$")
+        self.assertEqual(self.replies()[0]["body"], "回覆" * 8000)
+
+
 if __name__ == "__main__":
     try:
         unittest.main(verbosity=2 if "-v" in sys.argv else 1, argv=[sys.argv[0]])

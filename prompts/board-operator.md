@@ -760,7 +760,10 @@ owner's name), it is an owner's call too: after storing the reply, run `board me
 hand, and never put the text on the command line. It writes `messages/<msgId>/replies/<rid>.json` atomically with the text **scrubbed** by the
 secret guard, and sets the message to `replied`. When something had to be redacted, it prints
 `<rid> redacted`, audits it and raises the `guard:redacted:<msgId>` alert itself. Never repeat the
-original text anywhere.
+original text anywhere. A reply is at most 16000 characters: a longer one is refused (exit 2,
+`reply is <n> chars; the limit is 16000 — split it into several replies`) and nothing is stored.
+Split the text at paragraph or section breaks into parts under the limit and store each with its
+own `board message reply`, in order; never shorten or summarise it.
 
 The page shows replies right away. `board-serve` pushes every change to open pages.
 

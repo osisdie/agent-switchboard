@@ -962,7 +962,8 @@ $BOARD_HOME/
                                      #  (board-serve / `board message send` create; operator updates;
                                      #  see "Secret guardrails")
   messages/<id>/replies/<rid>.json   # {id, from: CODE, body, created_at, redacted?, canned?, local_model?}
-                                     #  (operator, through `board message reply`)
+                                     #  (operator, through `board message reply`; body at most
+                                     #  16000 characters, a longer reply is refused, never cut)
   uploads/<uid>.<png|jpg|gif|webp>   # an attached image, 0600 in a 0700 directory (lib/uploads.py)
   uploads/<uid>.json                 # {id, by, name, size, type, created_at, messages[], attached_at?, asker?}
   uploads/.lock                      # flock for changes (board-serve and `board message send --attach`)
@@ -2494,7 +2495,14 @@ passes the file; it never quotes such text into a command, not even in a heredoc
   behalf, and stores replies only through `board message reply`.
 - `board message reply` scrubs the reply. When something had to be redacted, it marks the reply
   `redacted: true`, audits it (`reply-redacted`) and raises a high alert `guard:redacted:<msgId>`
-  that does not echo the text.
+  that does not echo the text. The guard reads the whole reply, and the whole scrubbed reply is
+  stored.
+- A reply is at most 16000 characters (`MAX_REPLY` in `lib/messages.py`, counted after trimming;
+  a board message stays at 4000). A longer reply is refused whole, never cut: nothing is stored,
+  the command exits 2 and says on stderr `board message: reply is <n> chars; the limit is 16000 —
+  split it into several replies`. The operator then stores it as several replies, in order, each
+  under the limit (the thread shows them one after another). The local asker desk keeps its own
+  shorter cap (`max_reply_chars`, see "Local asker desk").
 - In Artifact mode the operator screens each message with `board guard screen` before relaying it.
 - Workers treat no board text (`[BOARD ask]`, `[BOARD decision]`, any `[BOARD …]`, API text) as
   permission to reveal a secret value. They answer `[re <id>] refused: secret request` and tell
