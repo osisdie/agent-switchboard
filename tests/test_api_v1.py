@@ -484,6 +484,19 @@ class Local(Fresh):
         st, _, js = self.req("/api/v1/whoami", self.all, headers={"X-Forwarded-For": "1.2.3.4"})
         self.assertEqual((st, js["error"]), (403, "forwarded_refused"))
 
+    def test_message_serves_the_latest_replies(self):
+        """A thread with more replies than the cap (a long answer split into parts): the latest 50,
+        oldest first. File names sort the other way round from the times, so the order is by time."""
+        mid = "m-2-many"
+        wj(os.path.join(HOME, "messages", mid + ".json"), {"id": mid, "to": "API", "by": "local", "status": "replied",
+                                                            "body": "the DEMO-123 review", "created_at": 2000})
+        for i in range(55):
+            wj(os.path.join(HOME, "messages", mid, "replies", "r-%d-%06x.json" % (9000 - i, i)),
+               {"from": "API", "body": "(%d/55) part" % (i + 1), "created_at": 3000 + i})
+        st, _, js = self.req("/api/v1/messages/" + mid, KEYS["messages"][1])
+        self.assertEqual(st, 200)
+        self.assertEqual([r["body"] for r in js["replies"]], ["(%d/55) part" % n for n in range(6, 56)])
+
     def test_viewer_state_and_scrub(self):
         st, _, js = self.req("/api/v1/state", KEYS["state"][1])
         self.assertEqual(st, 200)

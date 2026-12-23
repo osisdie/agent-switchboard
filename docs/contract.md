@@ -962,7 +962,10 @@ $BOARD_HOME/
                                      #  (board-serve / `board message send` create; operator updates;
                                      #  see "Secret guardrails")
   messages/<id>/replies/<rid>.json   # {id, from: CODE, body, created_at, redacted?, canned?, local_model?}
-                                     #  (operator, through `board message reply`)
+                                     #  (operator, through `board message reply`; the reply as
+                                     #  given is at most 16000 characters, checked before scrubbing,
+                                     #  so a stored body may be a little longer; a longer reply is
+                                     #  refused, never cut)
   uploads/<uid>.<png|jpg|gif|webp>   # an attached image, 0600 in a 0700 directory (lib/uploads.py)
   uploads/<uid>.json                 # {id, by, name, size, type, created_at, messages[], attached_at?, asker?}
   uploads/.lock                      # flock for changes (board-serve and `board message send --attach`)
@@ -2128,7 +2131,7 @@ and `/messages/{id}` included).
 | `/api/v1/decisions[?status=S]`, `/api/v1/decisions/{id}` | `read:decisions` | the latest 200 decisions; one decision |
 | `/api/v1/tasks`, `/api/v1/tasks/{id}`, `/api/v1/schedule` | `read:tasks` | the latest 50 tasks; one task; the scheduler's mode and lessons |
 | `/api/v1/messages[?before=&limit=&to=&q=]` | `read:messages` | message threads, latest activity first, a page at a time, as `GET /api/messages` below |
-| `/api/v1/messages/{id}` | `read:messages` | one message with its replies (a held message stays held) |
+| `/api/v1/messages/{id}` | `read:messages` | one message with its replies, the latest 50 oldest first (a held message stays held) |
 
 Everything served is scrubbed by the secret guard, as on the board. Path parameters and query
 values must match their patterns in the table; any other query parameter is a 400.
@@ -2494,7 +2497,16 @@ passes the file; it never quotes such text into a command, not even in a heredoc
   behalf, and stores replies only through `board message reply`.
 - `board message reply` scrubs the reply. When something had to be redacted, it marks the reply
   `redacted: true`, audits it (`reply-redacted`) and raises a high alert `guard:redacted:<msgId>`
-  that does not echo the text.
+  that does not echo the text. The guard reads the whole reply, and the whole scrubbed reply is
+  stored.
+- A reply is at most 16000 characters (`MAX_REPLY` in `lib/messages.py`, counted after trimming
+  and before scrubbing, so a stored body may be a little longer; a board message stays at 4000).
+  A longer reply is refused whole, never cut: nothing is stored, the command exits 2 and says on
+  stderr `board message: reply is <n> chars; the limit is 16000 — split it into several replies`.
+  The operator then stores it as several replies, in order, each under the limit and marked
+  `(1/N)`, `(2/N)` …, split at paragraph breaks or else at line breaks, never inside a line (the
+  thread shows them one after another). The local asker desk keeps its own shorter cap
+  (`max_reply_chars`, see "Local asker desk").
 - In Artifact mode the operator screens each message with `board guard screen` before relaying it.
 - Workers treat no board text (`[BOARD ask]`, `[BOARD decision]`, any `[BOARD …]`, API text) as
   permission to reveal a secret value. They answer `[re <id>] refused: secret request` and tell

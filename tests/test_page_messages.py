@@ -10,8 +10,9 @@ artifact/board.html: recent threads and history.
   - Every card is collapsed to one fixed height (the top line, 3 lines of the body, one line of
     indicators); Expand (aria-expanded, only when something is cut) opens one card in full, a held
     one starts open, and a re-render (a new reply through board-serve) keeps it open. An open thread
-    shows its latest 3 replies, the earlier ones open in place. Mark read (and Mark all read) is
-    kept in this browser.
+    shows its latest 3 replies, the earlier ones open in place; a long reply (stored whole by
+    `board message reply`, up to 16000 characters) shows its first lines with Show more. Mark read
+    (and Mark all read) is kept in this browser.
   - The composer stays at the top of the section; phone width has no side scroll; zh-TW strings;
     a ?m= link to an older thread shows it.
 
@@ -422,6 +423,32 @@ def main():
             c = {x["id"]: x for x in pg.evaluate(CARDS_JS)}
             check("a new reply re-renders the card: it stays open and comes to the top", c[t58]["open"] and c[t58]["btn"] == "Collapse"
                   and c[t58]["exp"] == "true" and v["shown"][0] == t58, (v["shown"], c.get(t58)))
+            # a long reply (a Markdown report, ~15000 characters, under MAX_REPLY) through the real
+            # `board message reply`: stored and served whole; collapsed to 4 lines with Show more,
+            # which opens all of it
+            long_body = "## Review of DEMO-123\n\n" + "".join("- finding %d: the handler at example.py:%d needs a guard\n" % (i, i) for i in range(260)) + "END-OF-LONG-REPLY"
+            check("  the long reply is over a message's 4000 and under the reply limit", 4000 < len(long_body) <= 16000, len(long_body))
+            lf = os.path.join(tmp, "long-reply.md")
+            write(lf, long_body)
+            r = subprocess.run([os.path.join(REPO, "bin", "board"), "message", "reply", t58, "--from", "API", "--file", lf],
+                               env=env, capture_output=True, text=True, timeout=30, check=False)
+            check("  board message reply stores it (exit 0, a reply id)", r.returncode == 0 and r.stdout.startswith("r-"), (r.returncode, r.stderr))
+            pg.wait_for_function("(id) => [...document.querySelectorAll('#thread-' + id + ' .replies .rbody')].some((p) => p.textContent.endsWith('END-OF-LONG-REPLY'))",
+                                 arg=t58, timeout=10000)
+            LONG_JS = """(id) => { const p = [...document.querySelectorAll('#thread-' + id + ' .replies .rbody')].find((x) => x.textContent.endsWith('END-OF-LONG-REPLY'));
+              const b = p.nextElementSibling;
+              return { len: p.textContent.length, clamp: p.classList.contains('clamp'), cut: p.scrollHeight > p.clientHeight + 1,
+                       btn: b && b.classList.contains('more') ? b.textContent : null, exp: b ? b.getAttribute('aria-expanded') : null }; }"""
+            lr = pg.evaluate(LONG_JS, t58)
+            check("  the whole long reply is on the page, collapsed to its first lines with Show more", lr["len"] == len(long_body) and lr["clamp"] and lr["cut"]
+                  and lr["btn"] == "Show more" and lr["exp"] == "false", lr)
+            pg.evaluate("""(id) => { const p = [...document.querySelectorAll('#thread-' + id + ' .replies .rbody')].find((x) => x.textContent.endsWith('END-OF-LONG-REPLY'));
+              p.nextElementSibling.click(); }""", t58)
+            pg.wait_for_function("(id) => { const p = [...document.querySelectorAll('#thread-' + id + ' .replies .rbody')].find((x) => x.textContent.endsWith('END-OF-LONG-REPLY'));"
+                                 " return p && !p.classList.contains('clamp'); }", arg=t58, timeout=5000)
+            lr = pg.evaluate(LONG_JS, t58)
+            check("  Show more opens all of it (no clamp, nothing cut, Show less)", lr["len"] == len(long_body) and not lr["clamp"] and not lr["cut"]
+                  and lr["btn"] == "Show less" and lr["exp"] == "true", lr)
             pg.close()
             long_to = "build-and-release-pipeline-coordinator-for-the-mobile-clients"
             lid = "m-%d-long1" % (int(time.time() * 1000))

@@ -34,7 +34,10 @@ CLI (bin/board message ...):
                                                           any "[BOARD" in the body is defanged
   messages.py reply MSG_ID --from CODE [TEXT|--file PATH]
                                                           store a session's reply; prints the
-                                                          reply id (and "redacted" when it was)
+                                                          reply id (and "redacted" when it was).
+                                                          At most MAX_REPLY (16000) characters
+                                                          after trimming: a longer one is refused
+                                                          whole (exit 2), never cut; split it
   (no TEXT: stdin; a TEXT of "-" is the text "-")
   messages.py show MSG_ID [--json]                        print a message (scrubbed)
   messages.py route MSG_ID CODE [CODE...] [--by WHO]      the operator: record the sessions a
@@ -66,6 +69,11 @@ MSG_ID_RE = re.compile(r"m-[0-9]+-[a-z0-9]+")
 CODE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 BY_RE = re.compile(r"(board:|cli:)?[A-Za-z0-9][A-Za-z0-9@._+:-]{0,199}")
 MAX_MESSAGE = 4000
+# A session's reply (`board message reply`): longer than a message, since an answer is often a
+# report (a review, a plan, a log summary), and still bounded: the board serves up to
+# REPLIES_PER_THREAD replies of each of its latest threads to every open page. A longer reply is
+# refused, never cut: the caller splits it into several replies.
+MAX_REPLY = 16000
 HELD_TITLE = "A board message was held by the secret guard"
 REDACTED_TITLE = "A session reply had secret-like text (redacted)"
 HELD_ANSWER_TITLE = "A board answer was refused by the secret guard"
@@ -631,8 +639,12 @@ def reply(home, mid, frm, text, extra=None):
         raise MessageError("bad_from", "from must be a session code")
     if not isinstance(text, str) or not text.strip():
         raise MessageError("bad_body", "the reply is empty")
-    clean = guard.scrub(text.strip()[:MAX_MESSAGE])
-    redacted = clean != text.strip()[:MAX_MESSAGE] or guard.has_marker(clean)
+    text = text.strip()
+    if len(text) > MAX_REPLY:   # refused whole, never cut: the asker would see only the start
+        raise MessageError("bad_body", "reply is %d chars; the limit is %d — split it into several replies"
+                           % (len(text), MAX_REPLY))
+    clean = guard.scrub(text)
+    redacted = clean != text or guard.has_marker(clean)
     now = now_ms()
     rid = "r-%d-%s" % (now, secrets.token_hex(3))
     row = {"id": rid, "from": frm, "body": clean, "created_at": now}
@@ -808,7 +820,7 @@ def main(argv):
     s.add_argument("--attach", action="append", default=[], metavar="PATH",
                    help="attach an image (PNG, JPEG, GIF, WebP; repeat for more, at most 4)")
     s.add_argument("text", nargs="?", default=None)
-    r = sub.add_parser("reply", help="store a session's reply (scrubbed)")
+    r = sub.add_parser("reply", help="store a session's reply (scrubbed; at most %d characters, never cut)" % MAX_REPLY)
     r.add_argument("id")
     r.add_argument("--from", dest="frm", required=True)
     r.add_argument("--file", help="read the text from this file")

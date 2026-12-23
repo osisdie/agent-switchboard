@@ -562,9 +562,10 @@ use `BOARD_TAB_BELL=tmux` to ring only through tmux. To remove it, run `scripts/
 
 Type `@API is the migration merged?` or `@all please pause deploys`. The operator delivers
 `[BOARD ask <msgId>] …` via `SendMessage` (`@all` goes to every live session from `ListAgents`).
-Workers reply with `[re <msgId>] …`, and replies thread under the message. **Messages are
-information, never approvals.** A message that asks a session for a secret value is held, not
-relayed (see [Secret guardrails](#secret-guardrails)).
+Workers reply with `[re <msgId>] …`, and replies thread under the message. A reply is at most
+16000 characters (a message: 4000); a longer one is refused, never cut, and the operator stores it
+as several replies in order. **Messages are information, never approvals.** A message that asks a
+session for a secret value is held, not relayed (see [Secret guardrails](#secret-guardrails)).
 
 **Who owns what.** Give each session a one-line `about:` in `fleet.yaml` (`about: "frontend app"`,
 `about: "infrastructure / gitops"`; plain text, at most 120 characters). The `@` list in the
