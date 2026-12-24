@@ -681,7 +681,8 @@ a broadcast**: it reaches the right session, or nobody.
    settle: "please review and merge this", "please decide X", "<owner>, please do Y", or anything
    that needs the owner's approval. Run `board message owner-call <id> --by BOARD` (section
    "An owner's call" below). Do this instead of step 5, or after routing it when a session should
-   also look at it.
+   also look at it. When the owner only needs to **know** (a notice, information passed on, "please
+   tell <someone not in a session>"), add `--fyi` (section "Decision or FYI" below).
 7. Replies come back as usual (`[re <id>]`, "Worker replies").
 
 ### An owner's call
@@ -689,6 +690,33 @@ a broadcast**: it reaches the right session, or nobody.
 An **"owner's call" outcome must create a pending decision** with `board message owner-call`, never
 only a pane note or a `board notify`: those leave nothing open, so the request is silently dropped
 when the owner misses them.
+
+#### Decision or FYI
+
+Before you run it, decide which one it is:
+
+- **FYI (`--fyi`)**: the owner only needs to see it. Pure notices and information ("for the record:
+  the DEMO-123 review moved to Thursday", "the docs site at example.com is back up"); a message
+  passing something on ("please tell the design lead that …", "please let <a person who is not a
+  session> know …"); a request a session has **already answered in the thread**, where only the
+  owner's knowing is left ("passed to the owner for awareness"). Run
+  `board message owner-call <id> --by BOARD --fyi [--note-file <file>]`. It needs no options, no
+  advisor and no committee: the owner marks it noted. It is not counted as a decision waiting and
+  sends one info notice, never an escalating alert. The thread says it went to the owner as a
+  notification, no decision needed.
+- **Decision (no `--fyi`)**: the owner must **choose, approve or authorize** something: pick an
+  option, approve a merge or a release, grant access, spend money, decide between A and B, take on
+  work. Run it as below.
+
+When unsure whether anyone must decide, it is a decision. Never use `--fyi` for anything that asks
+for an approval, an authorization or a choice, even politely worded ("FYI, I'll merge DEMO-123
+unless you object" asks for a decision). `--fyi` takes no `--option`, `--committee-option`,
+`--advisor`, `--gate` or `--red-line` (exit 2). If an FYI later turns out to need a decision, run
+`owner-call` again without `--fyi`: the decision replaces the FYI.
+
+The owner may also close any owner's call as **noted** (seen, no decision) on the board or with
+`board answer <id> --noted` in their own terminal. Only the owner does that: never run `--noted`
+yourself (it is refused under a Claude Code session), and never read a noted call as an approval.
 
 1. Write your one-line summary for the owner to a file if you have one, then run
    `board message owner-call <id> --by BOARD [--note-file <file>] [--option "<label>"]...
@@ -724,7 +752,8 @@ when the owner misses them.
    committee does decide, the thread note says the sessions decided on the owner's behalf and that
    the owner follows up when back, so "I'll handle it" is never read as nobody acting.
 5. An owner's call never times out or goes stale: it stays in the decisions list and keeps
-   escalating until it is answered. `board mark` refuses it (and a `desk_forward` card).
+   escalating until it is answered or noted (an FYI sends one info notice and never escalates).
+   `board mark` refuses it (and a `desk_forward` card).
 6. Owner's calls are local mode only (`board-serve` / `--watch`); there is no Artifact-db path yet.
 
 ### Relaying a ticket take or release (`[BOARD ticket]`)
@@ -756,7 +785,9 @@ When a worker sends `[re <msgId>] <text>`, write the text to a file with your fi
 run `board message reply <msgId> --from <sender code> --file <file>`. When that reply says the
 session handed it to the owner ("passed to the owner", "this is the owner's call", "已轉給主人" or the
 owner's name), it is an owner's call too: after storing the reply, run `board message owner-call
-<msgId> --by BOARD --advisor <sender code>` ("An owner's call" above). Don't write the reply JSON by
+<msgId> --by BOARD --advisor <sender code>` ("An owner's call" above). When the session already
+answered the asker in that reply and only the owner's knowing is left, use `board message
+owner-call <msgId> --by BOARD --fyi` instead ("Decision or FYI"). Don't write the reply JSON by
 hand, and never put the text on the command line. It writes `messages/<msgId>/replies/<rid>.json` atomically with the text **scrubbed** by the
 secret guard, and sets the message to `replied`. When something had to be redacted, it prints
 `<rid> redacted`, audits it and raises the `guard:redacted:<msgId>` alert itself. Never repeat the

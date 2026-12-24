@@ -777,7 +777,9 @@ def alert(prev, snap, verbose):
             print("alert: %s %s" % (r.get("key"), r.get("status")))
     lim = snap.get("limit")
     if lim and (prev.get("limit") or {}).get("hit_at") != lim.get("hit_at"):
-        n = sum(1 for d in snap["decisions"] if d.get("status") == "pending")
+        # an FYI for the owner (lib/owner_call.py --fyi) is no decision waiting
+        n = sum(1 for d in snap["decisions"] if d.get("status") == "pending"
+                and not (d.get("kind") == "owner_call" and d.get("fyi") is True))
         r = notify.on_limit_hit(lim, n)
         if verbose:
             print("alert: %s %s" % (r.get("key"), r.get("status")))

@@ -499,6 +499,20 @@ dialog.notif { width: min(720px, calc(100vw - 24px)); }
 .advice .adv-tag.decides { border-color: var(--cord); color: var(--cord); }
 .dcard.maybe:hover, .dcard.maybe:focus-within { opacity: 1; }
 .dcard .resolve-row { display: flex; justify-content: flex-end; }
+.dcard .noted-row { display: flex; justify-content: flex-end; }
+.note-sel { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; font-size: 13px; color: var(--muted); cursor: pointer; }
+.note-sel input { width: 18px; height: 18px; margin: 0; accent-color: var(--cord); cursor: pointer; }
+.noted-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 14px; padding: 10px 12px; border: 1px dashed var(--rule); border-radius: var(--r); font-size: 14px; }
+.noted-bar .nb-q { font-weight: 600; flex-basis: 100%; }
+.noted-bar .nb-res { flex-basis: 100%; margin: 0; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+.noted-bar .nb-res.bad { color: var(--deny); }
+.fyi { margin-top: 18px; }
+.fyi-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; margin-bottom: 10px; }
+.fyi-head h3 { font-size: 16px; font-weight: 650; }
+.fyi-head .hint { flex: 1 1 260px; font-size: 13px; color: var(--muted); }
+.dcard.fyicard { border-style: dashed; border-color: var(--rule); }
+.dcard.fyicard .kind { color: var(--muted); background: var(--off-soft); }
+.status.noted { background: var(--off-soft); color: var(--muted); }
 .btn.linkish { min-height: 32px; padding: 4px 10px; font-size: 13px; border-style: dashed; color: var(--muted); }
 .status.undelivered { background: var(--deny-soft); color: var(--deny); }
 .history .undeliv { color: var(--deny); font-weight: 600; }
@@ -1912,7 +1926,16 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       <p class="cmt-lede" data-i18n>Every session asked agreed, so the committee's recommendation became the decision and was relayed. These stay decided; review them, and follow up with the session if you would decide differently.</p>
       <ul id="cmt-list"></ul>
     </section>
+    <div class="noted-bar" id="noted-bar" role="group" aria-label="Mark owner's calls noted" data-i18n-attr="aria-label" hidden></div>
     <div class="dgrid" id="dec-list"></div>
+    <section class="fyi" id="fyi" aria-labelledby="h-fyi" hidden>
+      <div class="fyi-head">
+        <h3 id="h-fyi" data-i18n>For your information</h3>
+        <span class="hint" data-i18n>Asker messages passed on to you. No decision is needed: mark them noted once you have seen them.</span>
+        <button class="btn" type="button" id="fyi-all" hidden data-i18n>Mark all noted…</button>
+      </div>
+      <div class="dgrid" id="fyi-list"></div>
+    </section>
     <details class="history" id="dec-history" hidden>
       <summary id="dec-history-sum" data-i18n>Recent decisions</summary>
       <div class="dlog-tools"><button class="btn linkish" type="button" id="dlog-toggle" aria-expanded="false" aria-controls="dlog-bar" data-i18n>Search and filter the decision log</button></div>
@@ -2307,6 +2330,11 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     deckConfirm: null,           // the Deck's pending confirm step: { what, at }
     busy: new Set(),
     drafts: {},
+    noteSel: new Set(),          // owner's calls (FYI ones too) the owner ticked to mark noted at once
+    noteAsk: false,              // the batch "mark noted" confirm step is open
+    noteBusy: false,             // a batch is being sent
+    noteResult: '',              // the last batch's outcome line
+    noteBad: false,              // the last batch left some ticked (they failed for another reason than gone)
   };
   let db = null, userNs = null, room = null;
   let adapter = null;            // data access: claudeAdapter(db) | localAdapter(); null in demo
@@ -2726,8 +2754,14 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     const s = findSession(d.from) || S.sessions.find((x) => { const c = lc(x.code), i = c.indexOf('/'); return i > 0 && c.slice(i + 1) === n; });
     return s ? s.state === 'offline' : true;
   }
-  const pendingDecisions = () => S.decisions.filter(isOpen)
+  // An owner's call only for the owner to see (lib/owner_call.py --fyi): no decision, never counted as
+  // waiting; listed under "For your information" and marked noted.
+  const isFyi = (d) => d.kind === 'owner_call' && d.fyi === true;
+  const pendingDecisions = () => S.decisions.filter((d) => isOpen(d) && !isFyi(d))
     .sort((a, b) => (maybeAnswered(a) - maybeAnswered(b)) || ts(a.created_at) - ts(b.created_at));
+  const fyiDecisions = () => S.decisions.filter((d) => isOpen(d) && isFyi(d)).sort((a, b) => ts(a.created_at) - ts(b.created_at));
+  // "Noted, no decision": the board's owner on the self-hosted board only (board-serve checks again).
+  const canNote = () => isLocal() && S.isOwner === true && typeof adapter.noteDecision === 'function';
   function attention() {
     const pend = pendingDecisions();
     const fromCodes = new Set(pend.map((d) => lc(d.from)));
@@ -3258,8 +3292,12 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     const others = parts.filter((p) => p !== from);
     const frozen = str(a.status) === 'frozen';
     const red = a.red_line === true || isProdGate(d);
+    // A committee decision needs two or more sessions asked (lib/committee.py, too_few): an owner's
+    // call that only its advisor advises can never be decided for the owner.
+    const asked = new Set((Array.isArray(a.participants) ? a.participants.map(str) : []).filter(Boolean)).size;
+    const lone = d.kind === 'owner_call' && asked < 2;
     // open advice on an ask the committee may decide (owner away, the owner's setting): the tag says so
-    const decides = !frozen && !!S.away && committeeDecides(d) && !(red && S.awayDec && S.awayDec.red_lines === 'owner');
+    const decides = !frozen && !lone && !!S.away && committeeDecides(d) && !(red && S.awayDec && S.awayDec.red_lines === 'owner');
     const text = clampText('adv:' + d.id, str(a.recommendation), 'adv-text');
     return h('section', { id: 'adv-' + d.id, class: 'advice' + (frozen ? ' frozen' : ''), role: 'note', 'aria-label': tr('Committee advice (not a decision)') },
       h('div', { class: 'adv-head' },
@@ -3281,11 +3319,40 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
           x && x.note ? h('span', { class: 'adv-note', text: str(x.note) }) : null);
       })) : null,
       h('p', { class: 'adv-foot', text: tr(frozen ? 'Kept as it was when it froze. Advice is not an answer.'
+        : lone ? 'Only one session gives advice, so the committee cannot decide this for you: it waits for your decision.'
         : decides ? 'While you are away, it becomes the decision once every session asked agrees and nobody objects; silence is no opinion. Until then the buttons below are yours.'
           : 'Sessions weighed in while the owner was away; silence is no opinion. Advice is not an answer: the buttons below are yours.') }));
   }
 
+  // The owner's select box on an owner's call (FYI or not): ticked ones are marked noted together.
+  function noteSelBox(d) {
+    if (!canNote()) return null;
+    const box = h('input', { type: 'checkbox', class: 'note-pick', 'aria-label': tr('Select {id} to mark noted', { id: str(d.id) }) });
+    box.checked = S.noteSel.has(d.id);
+    box.disabled = S.noteBusy || S.busy.has(d.id);
+    box.addEventListener('change', () => { if (box.checked) S.noteSel.add(d.id); else S.noteSel.delete(d.id); S.noteAsk = false; S.noteResult = ''; S.noteBad = false; renderNotedBar(); });
+    return h('label', { class: 'note-sel' }, box, h('span', { text: tr('Select') }));
+  }
+  // An FYI for the owner: what the asker said and one "Noted" button; never an answer.
+  function buildFyi(d) {
+    const busy = S.busy.has(d.id);
+    const card = h('article', { id: 'dec-' + d.id, class: 'dcard fyicard', 'aria-label': tr('For your information from {who}', { who: str(d.from) }) });
+    card.append(h('div', { class: 'dmeta' },
+      h('span', { class: 'kind', text: tr('FYI') }),
+      h('span', { class: 'code-chip', text: str(d.from) || '?' }),
+      timeEl(d.created_at),
+      noteSelBox(d)));
+    card.append(h('h3', { text: str(d.question) || tr('For your information') }));
+    if (d.context) card.append(...[].concat(clampText('ctx:' + d.id, str(d.context), 'ctx')));
+    if (busy) card.append(h('p', { class: 'saving', text: tr('Saving…') }));
+    else if (canNote()) card.append(h('div', { class: 'noted-row' }, h('button', { class: 'btn primary', type: 'button', onclick: () => noteOne(d), text: tr('Noted') })));
+    else if (isLocal()) card.append(h('p', { class: 'note owneronly', text: tr('Only the board\'s owner marks it noted.') }));
+    card.append(h('div', { class: 'dfoot' }, h('span', { text: tr('No decision is needed. Marking it noted tells the asker you have seen it.') })));
+    return card;
+  }
+
   function buildDecision(d) {
+    if (isFyi(d)) return buildFyi(d);
     if (d.source === 'pane') return buildPaneQuestion(d);
     const isPerm = d.kind === 'permission';
     const isGate = isGateDecision(d);
@@ -3301,7 +3368,8 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       h('span', { class: 'code-chip', text: str(d.from) || '?' }),
       d.status === 'unauthorized' ? h('span', { class: 'status unauthorized', text: tr('unauthorized') }) : null,
       escChip(d),
-      timeEl(d.created_at)));
+      timeEl(d.created_at),
+      d.kind === 'owner_call' ? noteSelBox(d) : null));
     if (isGate) {
       const task = S.tasks.find((t) => t.id === d.task_id);
       card.append(h('div', { class: 'gatestrip' }, icon('lock', 13),
@@ -3345,7 +3413,16 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
 
     let tip = null;
     // "Mark answered in session": approvers on the self-hosted board, a board ask only, with a confirm step.
-    const canResolve = plainAsk && !busy && canAnswer() && isLocal() && appr !== false && typeof adapter.resolveDecision === 'function';
+    // Never an owner's call: board code settles it (`board resolve` refuses it); the owner marks it noted.
+    const canResolve = plainAsk && d.kind !== 'owner_call' && !busy && canAnswer() && isLocal() && appr !== false && typeof adapter.resolveDecision === 'function';
+    // "Noted, no decision" on an owner's call: the owner only, with a confirm step.
+    const canNoted = d.kind === 'owner_call' && !busy && canNote();
+    if (canNoted && conf === NOTED) {
+      card.append(h('div', { class: 'confirm-row' },
+        h('span', { class: 'q', text: tr('Mark this as noted? Nothing is decided: the thread says you have seen it, not a decision or an approval.') }),
+        h('button', { class: 'btn solid allow', type: 'button', dataset: { focus: 'confirm' }, onclick: () => noteOne(d), text: tr('Yes, noted') }),
+        h('button', { class: 'btn', type: 'button', onclick: () => { S.confirm = null; renderDecisions(); }, text: tr('Cancel') })));
+    }
     if (canResolve && conf === RESOLVE) {
       card.append(h('div', { class: 'confirm-row' },
         h('span', { class: 'q', text: tr('Close this question as answered in the session? Nothing is sent to {who}.', { who: str(d.from) || tr('the session') }) }),
@@ -3369,7 +3446,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       if (offline) { tip = tip || tr('Answers will queue until the operator returns'); card.append(h('p', { class: 'note queue', text: tr('Operator offline — answers are saved and queued until the operator returns.') })); }
       const opts = isPerm ? (truncated ? ['deny'] : ['allow', 'deny']) : Array.isArray(d.options) && d.options.length ? d.options.map(str).filter(Boolean) : isGate ? ['approve', 'request changes'] : [];
       const needsConfirm = isPerm || isProdGate(d);
-      if (conf && conf !== RESOLVE) {
+      if (conf && conf !== RESOLVE && conf !== NOTED) {
         const cls = optionClass(conf);
         const q = isPerm ? (conf === 'allow' ? tr('Allow {tool} to run?', { tool: str(d.tool_name) || tr('this') }) : tr('Deny this request?'))
           : tr('Answer "{answer}" at the production gate?', { answer: conf });
@@ -3378,7 +3455,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
           h('button', { class: 'btn solid ' + (cls === 'option' ? 'allow' : cls), type: 'button', dataset: { focus: 'confirm' },
             onclick: () => answerDecision(d, conf), text: tr('Yes, {answer}', { answer: isPerm ? tr(conf === 'allow' ? 'allow' : 'deny') : conf }) }),
           h('button', { class: 'btn', type: 'button', onclick: () => { S.confirm = null; renderDecisions(); }, text: tr('Cancel') })));
-      } else if (conf === RESOLVE) {
+      } else if (conf === RESOLVE || conf === NOTED) {
         // the confirm row above
       } else if (opts.length) {
         card.append(h('div', { class: 'opts', role: 'group', 'aria-label': tr('Options') },
@@ -3403,6 +3480,9 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     if (canResolve && conf !== RESOLVE) {
       card.append(h('div', { class: 'resolve-row' }, h('button', { class: 'btn linkish', type: 'button', onclick: () => askConfirm(d.id, RESOLVE), text: tr('Mark answered in session') })));
     }
+    if (canNoted && conf !== NOTED) {
+      card.append(h('div', { class: 'noted-row' }, h('button', { class: 'btn linkish', type: 'button', onclick: () => askConfirm(d.id, NOTED), text: tr('Noted, no decision') })));
+    }
     const link = sessionLink(d.from, tr(truncated ? 'Open in session' : 'Answer in session'));
     card.append(h('div', { class: 'dfoot' },
       h('span', { text: isPerm ? tr(isLocal() ? 'Allow or Deny is pressed in the session right away.' : 'Allow or Deny is pressed in the session by the operator.') : isGate ? tr('Approvals are logged in Approvals below.') : tr('Your answer is relayed to {who}.', { who: str(d.from) || tr('the session') }) }),
@@ -3419,6 +3499,73 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       trKnown(lvl, LEVELS), h('span', { class: 'via', text: via.length ? tr(' · escalated → {via}', { via: via.join(', ') }) : tr(' · escalated') }));
   }
   const RESOLVE = '\u0000resolve';  // the confirm step of "Mark answered in session" (never an option)
+  const NOTED = '\u0000noted';      // the confirm step of "Noted, no decision" on an owner's call
+  function noteOne(d) {
+    if (S.busy.has(d.id) || !canNote()) return;
+    S.busy.add(d.id); S.confirm = null; renderDecisions();
+    adapter.noteDecision(d.id).then(() => { S.noteSel.delete(d.id); toast(tr('Marked noted: the thread says you have seen it.')); },
+      (e) => noteError(e)).finally(() => { S.busy.delete(d.id); renderDecisions(); });
+  }
+  function noteError(e) {
+    const code = e && e.code;
+    if (code === 'not_owner') { toast(tr('Only the board\'s owner marks an owner\'s call noted.'), true); return; }
+    if (code === 'agent_session') { toast(tr('Refused: this request came from a Claude Code session; only the owner marks it noted.'), true); return; }
+    if (code === 'committee_decided') { toast(tr('The committee decided this while you were away.'), true); return; }
+    handleWriteError(e, code === 'gone' || code === 'not_found');
+  }
+  // The batch: the ticked owner's calls, one request each, in order; the ones that fail stay ticked.
+  async function noteBatch() {
+    if (S.noteBusy || !canNote()) return;
+    const open = new Set(S.decisions.filter((d) => isOpen(d) && d.kind === 'owner_call').map((d) => d.id));
+    // never one whose own Noted button is already sending it
+    const ids = [...S.noteSel].filter((id) => open.has(id) && !S.busy.has(id));
+    if (!ids.length) { S.noteAsk = false; renderNotedBar(); return; }
+    // each id is busy while the batch runs: its own Noted button can't send it a second time
+    for (const id of ids) S.busy.add(id);
+    S.noteBusy = true; S.noteAsk = false; S.noteResult = ''; S.noteBad = false; renderDecisions();
+    const bad = [], gone = [];
+    for (const id of ids) {
+      try { await adapter.noteDecision(id); S.noteSel.delete(id); } catch (e) {
+        const code = str(e && e.code) || 'error';
+        // already closed or removed: nothing left to mark, so it leaves the selection
+        if (code === 'gone' || code === 'not_found') { gone.push(id); S.noteSel.delete(id); } else bad.push({ id, code });
+      } finally { S.busy.delete(id); }
+    }
+    S.noteBusy = false;
+    const ok = ids.length - bad.length - gone.length;
+    const parts = [tr('{ok} marked noted.', { ok })];
+    if (gone.length) parts.push(tr('Already closed or gone: {list}.', { list: gone.join(', ') }));
+    if (bad.length) parts.push(tr('{n} could not be marked: {list}. They stay selected.', { n: bad.length, list: bad.map((b) => b.id + ' (' + b.code + ')').join(', ') }));
+    S.noteResult = parts.join(' ');
+    S.noteBad = bad.length > 0;
+    toast(S.noteResult, bad.length > 0);
+    renderDecisions();
+  }
+  // The bar above the cards: select all, how many are ticked, and the in-page confirm step.
+  function renderNotedBar() {
+    const bar = $('#noted-bar');
+    const open = S.decisions.filter((d) => isOpen(d) && d.kind === 'owner_call');
+    for (const id of [...S.noteSel]) if (!open.some((d) => d.id === id)) S.noteSel.delete(id);
+    for (const b of document.querySelectorAll('.note-pick')) { const id = (b.closest('.dcard') || {}).id; b.checked = !!id && S.noteSel.has(id.slice(4)); b.disabled = S.noteBusy; }
+    bar.hidden = !canNote() || (!open.length && !S.noteResult);
+    const fyiAll = $('#fyi-all');
+    fyiAll.hidden = !canNote() || fyiDecisions().length < 1 || S.noteBusy;
+    if (bar.hidden) return;
+    bar.textContent = '';
+    const n = S.noteSel.size;
+    if (S.noteBusy) bar.append(h('span', { class: 'saving', text: tr('Marking noted…') }));
+    else if (S.noteAsk && n) {
+      bar.append(h('span', { class: 'nb-q', text: tr('Mark {n} owner\'s calls as noted? Nothing is decided: each thread says you have seen it, not a decision or an approval.', { n }) }),
+        h('button', { class: 'btn solid allow', type: 'button', id: 'noted-yes', dataset: { focus: 'confirm' }, onclick: () => noteBatch(), text: tr('Yes, mark {n} noted', { n }) }),
+        h('button', { class: 'btn', type: 'button', id: 'noted-cancel', onclick: () => { S.noteAsk = false; renderNotedBar(); }, text: tr('Cancel') }));
+    } else if (open.length) {
+      bar.append(h('span', { class: 'nb-n', text: n ? tr('{n} selected', { n }) : tr('Owner\'s calls: tick the ones you have seen to mark them noted together.') }),
+        h('button', { class: 'btn linkish', type: 'button', id: 'noted-all', onclick: () => { for (const d of open) S.noteSel.add(d.id); S.noteResult = ''; renderNotedBar(); }, text: tr('Select all ({n})', { n: open.length }) }),
+        n ? h('button', { class: 'btn', type: 'button', id: 'noted-ask', onclick: () => { S.noteAsk = true; S.noteResult = ''; renderNotedBar(); }, text: tr('Mark noted…') }) : null,
+        n ? h('button', { class: 'btn linkish', type: 'button', id: 'noted-clear', onclick: () => { S.noteSel.clear(); S.noteAsk = false; renderNotedBar(); }, text: tr('Clear') }) : null);
+    }
+    if (S.noteResult) bar.append(h('p', { class: 'nb-res' + (S.noteBad ? ' bad' : ''), id: 'noted-res', role: 'status', text: S.noteResult }));
+  }
   const EMPTY_MS = '\u0000empty';    // the confirm step of sending a multi-select question with no box checked
   function resolveDecision(d) {
     if (S.busy.has(d.id)) return;
@@ -3497,6 +3644,16 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
         h('span', { class: 'who' }, traceBtn(str(d.id), 'Trace decision {id}')));
     });
   }
+  // "Mark all noted…" in For your information: tick every FYI and open the bar's confirm step.
+  $('#fyi-all').addEventListener('click', () => {
+    if (!canNote() || S.noteBusy) return;
+    S.noteSel.clear();          // only the FYIs: never the decisions ticked before
+    for (const d of fyiDecisions()) S.noteSel.add(d.id);
+    S.noteAsk = true; S.noteResult = '';
+    renderNotedBar();
+    const bar = $('#noted-bar');
+    if (!bar.hidden) { bar.scrollIntoView({ block: 'nearest' }); const y = $('#noted-yes'); if (y) y.focus({ preventScroll: true }); }
+  });
   $('#cmt-reviewed').addEventListener('click', () => {
     cmtSeen = Math.max(Date.now(), ...S.decisions.filter(cmtOf).map(cmtAt));
     try { localStorage.setItem(CMT_SEEN_KEY, String(cmtSeen)); } catch (e) { /* storage blocked: this page view only */ }
@@ -3730,9 +3887,14 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     // the advice wording depends on the owner being away and their away_decisions setting
     const ctx = [canAnswer() ? 'w' : 'r', operatorOffline() ? 'off' : 'on', String(approverState()),
       S.away ? 'away' : 'here', S.awayDec ? str(S.awayDec.mode) + '/' + str(S.awayDec.red_lines) : '-'].join('|');
+    const nctx = canNote() ? 'n' + (S.noteBusy ? 'b' : '') : '';
     reconcile($('#dec-list'), pend, (d) => d.id,
-      (d) => JSON.stringify(d) + '|' + JSON.stringify(adviceFor(d.id)) + '|' + JSON.stringify(S.myAnswers.get(d.id) || null) + '|' + ctx + '|' + (S.busy.has(d.id) ? 'b' : '') + '|' + (S.confirm && S.confirm.id === d.id ? S.confirm.choice : '') + '|' + str(findSession(d.from) && findSession(d.from).remote_url) + '|' + (askerOffline(d) ? 'off' : '') + '|' + str((S.tasks.find((t) => t.id === d.task_id) || {}).title),
+      (d) => JSON.stringify(d) + '|' + JSON.stringify(adviceFor(d.id)) + '|' + JSON.stringify(S.myAnswers.get(d.id) || null) + '|' + ctx + '|' + nctx + '|' + (S.busy.has(d.id) ? 'b' : '') + '|' + (S.confirm && S.confirm.id === d.id ? S.confirm.choice : '') + '|' + str(findSession(d.from) && findSession(d.from).remote_url) + '|' + (askerOffline(d) ? 'off' : '') + '|' + str((S.tasks.find((t) => t.id === d.task_id) || {}).title),
       buildDecision);
+    const fyi = fyiDecisions();
+    $('#fyi').hidden = fyi.length === 0;
+    reconcile($('#fyi-list'), fyi, (d) => d.id, (d) => JSON.stringify(d) + '|' + nctx + '|' + (S.busy.has(d.id) ? 'b' : ''), buildFyi);
+    renderNotedBar();
 
     const past = S.decisions.filter((d) => !isOpen(d))
       .sort((a, b) => (ts(b.answered_at) || ts(b.created_at)) - (ts(a.answered_at) || ts(a.created_at))).slice(0, 12);
@@ -3747,6 +3909,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       const adv = d.kind === 'permission' ? null : adviceFor(d.id);
       return h('li', { class: nd ? 'undelivered' : null },
         nd ? h('span', { class: 'status undelivered', text: (d.status_reason === 'partial' || d.status_reason === 'partial_box') ? tr('partial') : tr('not delivered') })
+          : d.owner_call_result === 'noted' ? h('span', { class: 'status noted', text: tr('noted') })
           : h('span', { class: 'status ' + str(d.status), text: d.status === 'answered_in_pane' ? tr('answered in session') : viaSession(d) ? tr('delivered') : str(d.status) || 'unknown' }),
         h('span', { class: 'what' },
           h('span', { class: 'code-chip', text: str(d.from) || '?' }), ' ',
@@ -4742,6 +4905,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   function ownerCallNote(m) {
     const oc = m.owner_call && typeof m.owner_call === 'object' ? m.owner_call : null;
     if (!oc || str(m.status) !== 'awaiting_owner') return null;
+    if (oc.fyi === true) return h('p', { class: 'held desk fwd', role: 'note', text: tr('With the owner as a notification (FYI): no decision is needed.') });
     return h('p', { class: 'held desk fwd', role: 'note', text: tr('Waiting for the owner\'s decision {decision}.', { decision: str(oc.decision) })
       + (oc.away ? ' ' + tr('The owner is away; it is queued until they decide.') : '') });
   }
@@ -4758,6 +4922,9 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       case 'owner_call_away': return tr(str(a.next) === 'committee'
         ? 'The owner is away. Your request is queued as pending owner decision {decision}; the sessions may decide it by unanimous agreement under the away rules; red lines and production wait for the owner.'
         : 'The owner is away. Your request is queued as pending owner decision {decision}; the owner decides when they are back.', v);
+      case 'owner_fyi': return tr(str(a.away) === '1' ? 'Forwarded to the owner as a notification (FYI, no decision needed). The owner is away and sees it when back.'
+        : 'Forwarded to the owner as a notification (FYI, no decision needed).');
+      case 'owner_noted': return tr('The owner has seen this (noted, no decision). It is not a decision or an approval; nothing was decided for you.');
       case 'owner_answer': return tr(str(a.by) === 'committee'
         ? 'While the owner was away, the sessions decided on the owner\'s behalf by unanimous agreement ({decision}): {answer}. The owner follows up when back.'
         : 'The owner decided ({decision}): {answer}', v);
@@ -8716,7 +8883,8 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       });
       if (c) add({ id: 'cm:' + id, type: 'committee', at: ts(c.decided_at) || ts(d.answered_at), formal: true, answer: str(d.answer), participants: objs([]).concat((c.participants || []).map(str)), rationale: str(c.rationale) || null, red_line: c.red_line === true, production: c.production === true });
       else if (d.answer != null && d.answer !== '') add({ id: 'a:' + id, type: 'answer', at: ts(d.answered_at), by: str(d.answered_by), answer: str(d.answer), via: d.status === 'answered_in_pane' || d.resolved_via === 'pane' ? 'pane' : 'board', formal: true });
-      if (ts(d.relayed_at)) add({ id: 'r:' + id, type: 'relay', at: ts(d.relayed_at), to: str(d.from) });
+      // an owner's call goes back to its thread, never to a session (lib/chain.py): no relay
+      if (ts(d.relayed_at) && d.kind !== 'owner_call') add({ id: 'r:' + id, type: 'relay', at: ts(d.relayed_at), to: str(d.from) });
       for (const t of S.tasks.filter((t) => str(t.id) === str(d.task_id) || objs(t.gates).some((g) => str(g.decision_id) === id))) {
         add({ id: 'task:' + str(t.id), type: 'task', title: str(t.title), status: str(t.status) || null, at: 0 });
         objs(t.gates).forEach((g, i) => { if (str(g.decision_id) === id) add({ id: 'gate:' + str(t.id) + ':' + i, type: 'gate', stage: str(g.stage), gate: str(g.gate), status: str(g.status) || null, task_title: str(t.title), at: 0 }); });
@@ -10058,6 +10226,8 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       declineMessage(id, reason) { return post('/api/messages/' + encodeURIComponent(id) + '/decline', { confirm: 'decline', reason }); },
       // Approvers only; board-serve runs `board resolve ID --in-pane --by <identity>`.
       resolveDecision(id) { return post('/api/decisions/' + encodeURIComponent(id) + '/resolve', { confirm: 'resolve' }); },
+      // Owners only: an owner's call (or an FYI) seen, no decision (lib/owner_call.py note).
+      noteDecision(id) { return post('/api/decisions/' + encodeURIComponent(id) + '/answer', { noted: true }); },
       // Approvers only; board-serve runs `board away on|off --by board:<identity>`.
       setAway(state, said) { return post('/api/away', { state, said }); },
       // Owners only: do not disturb (lib/availability.py); askers get a canned reply while it is on.
@@ -12112,6 +12282,42 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       "their reasons: {text}": "各 session 的理由：{text}",
       "became the decision: every session asked agreed": "已成為決定：每個被詢問的 session 都同意",
       "decides if every session asked agrees": "每個被詢問的 session 都同意就成為決定",
+      "For your information": "給你的通知",
+      "Asker messages passed on to you. No decision is needed: mark them noted once you have seen them.": "轉給你的 asker 訊息，不需要做決定；看過之後標為知悉即可。",
+      "Mark all noted…": "全部標為知悉…",
+      "Mark owner's calls noted": "把主人決定事項標為知悉",
+      "Select {id} to mark noted": "選取 {id} 以標為知悉",
+      "Select": "選取",
+      "For your information from {who}": "來自 {who} 的通知",
+      "FYI": "通知",
+      "Saving…": "儲存中…",
+      "Noted": "知悉",
+      "Only the board's owner marks it noted.": "只有看板的主人可以標為知悉。",
+      "No decision is needed. Marking it noted tells the asker you have seen it.": "不需要做決定。標為知悉後，asker 會知道你已經看過。",
+      "Mark this as noted? Nothing is decided: the thread says you have seen it, not a decision or an approval.": "要標為知悉嗎？這不是決定：對話串只會說你已經看過，不是決定，也不是核可。",
+      "Yes, noted": "是，標為知悉",
+      "Noted, no decision": "知悉，不用回",
+      "Marked noted: the thread says you have seen it.": "已標為知悉：對話串會顯示你已經看過。",
+      "Only the board's owner marks an owner's call noted.": "只有看板的主人可以把主人決定事項標為知悉。",
+      "Refused: this request came from a Claude Code session; only the owner marks it noted.": "已拒絕：這個請求來自 Claude Code session；只有主人可以標為知悉。",
+      "The committee decided this while you were away.": "你不在時，委員會已經決定了這件事。",
+      "Already closed or gone: {list}.": "已經關閉或不存在：{list}。",
+      "{n} could not be marked: {list}. They stay selected.": "{n} 筆無法標記：{list}。這些仍保持選取。",
+      "{ok} marked noted.": "已將 {ok} 筆標為知悉。",
+      "Marking noted…": "標記知悉中…",
+      "Mark {n} owner's calls as noted? Nothing is decided: each thread says you have seen it, not a decision or an approval.": "要把 {n} 筆主人決定事項標為知悉嗎？這不是決定：每個對話串只會說你已經看過，不是決定，也不是核可。",
+      "Yes, mark {n} noted": "是，將 {n} 筆標為知悉",
+      "{n} selected": "已選取 {n} 筆",
+      "Owner's calls: tick the ones you have seen to mark them noted together.": "主人決定事項：勾選你已經看過的，一次標為知悉。",
+      "Select all ({n})": "全選（{n}）",
+      "Mark noted…": "標為知悉…",
+      "Clear": "清除",
+      "noted": "知悉",
+      "Only one session gives advice, so the committee cannot decide this for you: it waits for your decision.": "只有一個 session 提建議，委員會無法代決，等你決定。",
+      "With the owner as a notification (FYI): no decision is needed.": "已作為通知轉給主人（FYI），不需要決定。",
+      "Forwarded to the owner as a notification (FYI, no decision needed). The owner is away and sees it when back.": "已轉給主人（通知，不需要決定）。主人目前不在，回來後會看到。",
+      "Forwarded to the owner as a notification (FYI, no decision needed).": "已轉給主人（通知，不需要決定）。",
+      "The owner has seen this (noted, no decision). It is not a decision or an approval; nothing was decided for you.": "主人已經看過（知悉，沒有做決定）。這不是決定，也不是核可；沒有替你做任何決定。",
       "red line": "紅線",
       "While you are away, it becomes the decision once every session asked agrees and nobody objects; silence is no opinion. Until then the buttons below are yours.": "你不在時，只要每個被詢問的 session 都同意、沒有人反對，這個建議就會成為決定；沉默不算意見。在那之前，下面的按鈕仍由你決定。",
       "Decided by committee": "由委員會決定",

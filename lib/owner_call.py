@@ -39,10 +39,33 @@ with the answer, the message becomes "replied", the decision "relayed". A commit
 says the sessions decided on the owner's behalf and that the owner follows up when back. The
 operator never relays, answers or marks an owner_call decision.
 
+FYI (--fyi): a message the owner only needs to see (a notice, information passed on, "please tell
+X", or a request a session already answered in the thread) is no decision. The call is created with
+`fyi: true`, no options and no committee options, no advisor; it is never committee advice
+(lib/advice.py eligible) and never answered with a text (`board answer` and board-serve refuse it):
+the owner marks it noted. Its alert is one info notice (lib/notify.py decision_alert: never
+escalating); the page lists it under "For your information", outside the "Needs you" count. Its
+thread note says it went to the owner as a notification, no decision needed.
+
+Noted (note, below): the OWNER marks an open owner_call (FYI or not) "noted": seen, no decision.
+Never a decision and never an approval: the decision is closed ("relayed", owner_call_result
+"noted", noted_by ("board:<id>" or "cli:<id>", the configured spelling), noted_at; answer,
+answered_by and answered_at null: a non-approver's earlier answer on an "unauthorized" call, with
+its status_reason, moves to unauthorized_answer), the thread gets a BOARD note saying
+so (notice "owner_noted"), the message becomes "replied" (owner_call.state "noted"), audited
+("owner-call-noted"). Owners only (fleet.yaml owners, else approvers; an owner who is an
+approver, as for the board's other owner-only controls): the committee and sessions
+never note (`board answer ... --noted` is refused under a Claude Code session, exit 4; board-serve
+refuses a loopback client that runs under one), and lib/committee.py never decides it.
+
 CLI (bin/board message owner-call ...):
   messages.py owner-call MSG_ID --by WHO [--option X]... [--note-file F] [--advisor CODE]
-                         [--gate production] [--red-line]
+                         [--gate production] [--red-line] [--fyi]
                                   prints the decision id (an open one for the message is reused)
+  owner_call.py noted ID [ID...] --by WHO     (bin/board answer ID [ID...] --noted --by WHO)
+                                  the owner marks open owner's calls noted; one line per id
+                                  ("<id> noted" or "<id> <error>: <why>"); exit 0 all noted, 1 some
+                                  failed, 2 usage, 4 not an owner or under a Claude Code session
 """
 import json
 import os
@@ -66,6 +89,7 @@ OPEN = ("pending", "unauthorized")
 # an option (or answer) that declines the request: the owner's alone, never the committee's
 DECLINE_RE = advice.DECLINE_RE
 DEC_RE = re.compile(r"d-[0-9]+-[0-9a-f]+")
+ID_RE = re.compile(r"d-[0-9]+-[a-z0-9]+")     # any decision id (board-serve's DEC_ID_RE): what note() takes
 CODE_RE = messages.CODE_RE
 # a message in one of these states has its own way and is never an owner's call
 REFUSED = {"held": "the message is held by the secret guard: an owner releases or declines it on the board",
@@ -81,6 +105,12 @@ NOTE_ANSWER = "The owner decided (%s): %s"
 NOTE_COMMITTEE = ("While the owner was away, the sessions decided on the owner's behalf by unanimous agreement "
                   "(%s): %s. The owner follows up when back.")
 NOTE_SETTLING = "the message's last owner's call was just answered: try again after the sweep (about 15 s)"
+NOTE_FYI = "Forwarded to the owner as a notification (FYI, no decision needed)."
+NOTE_FYI_AWAY = NOTE_FYI + " The owner is away and sees it when back."
+NOTE_NOTED = ("The owner has seen this (noted, no decision). It is not a decision or an approval; "
+              "nothing was decided for you.")
+FYI_QUESTION = "For the owner (FYI): %s's message (message %s)"
+MAX_BATCH = 50
 
 
 def _ms(v):
@@ -182,7 +212,7 @@ def _settleable(d, cfg):
 
 
 def create(home, mid, by, options=None, note=None, advisor=None, production=False, red_line=False, cfg=None,
-           committee_options=None):
+           committee_options=None, fyi=False):
     """The message's pending owner_call decision (see the module doc). Returns (decision id, created?):
     an open one for the message is reused (created False), nothing else written. Under consensus.lock
     (the lock `board answer` and apply hold), so a settle never interleaves with it; the alert goes
@@ -191,11 +221,12 @@ def create(home, mid, by, options=None, note=None, advisor=None, production=Fals
     try:
         with committee.locked(home, wait_s=10.0):
             did, created, dec = _create(home, mid, by, options, note, advisor, production, red_line, cfg,
-                                        committee_options)
+                                        committee_options, fyi)
     except TimeoutError:
         raise messages.MessageError("busy", "another away/consensus change holds the lock; try again") from None
     if created:
-        try:    # the usual decision alert now (the collector keeps it, escalating, until it is answered)
+        try:    # the usual decision alert now (the collector keeps it, escalating, until it is answered;
+            # an FYI: one info notice, never escalating)
             import notify  # noqa: WPS433
             notify.on_decision(dec)
         except Exception as exc:  # noqa: BLE001 - the decision is open either way
@@ -203,7 +234,10 @@ def create(home, mid, by, options=None, note=None, advisor=None, production=Fals
     return did, created
 
 
-def _create(home, mid, by, options, note, advisor, production, red_line, cfg, committee_options):
+def _create(home, mid, by, options, note, advisor, production, red_line, cfg, committee_options, fyi=False):
+    if fyi and (options or committee_options or advisor is not None or production or red_line):
+        raise messages.MessageError("bad_fyi", "--fyi takes no --option, --committee-option, --advisor, --gate "
+                                    "or --red-line: an FYI is no decision")
     rec = messages.read(home, mid)
     if rec is None:
         raise messages.MessageError("not_found", "no such message")
@@ -213,11 +247,14 @@ def _create(home, mid, by, options, note, advisor, production, red_line, cfg, co
     if rec.get("kind") == "ticket":
         raise messages.MessageError("ticket", "a ticket relay is never an owner's call")
     did = open_decision(home, rec)
+    upgrade = None
     if did:
-        return did, False, None
+        if fyi or not _read(_dec_path(home, did)).get("fyi"):
+            return did, False, None     # reused (an open decision is never turned into an FYI)
+        upgrade = did                   # an open FYI that now needs a decision: the decision replaces it
     cfg = cfg if cfg is not None else fleet.load_fleet()
-    replaced = None
-    if st == messages.AWAITING_OWNER:
+    replaced = upgrade
+    if st == messages.AWAITING_OWNER and not upgrade:
         oc = rec.get("owner_call") if isinstance(rec.get("owner_call"), dict) else {}
         last = oc.get("decision")
         d = _read(_dec_path(home, last)) if isinstance(last, str) and DEC_RE.fullmatch(last) else {}
@@ -227,12 +264,14 @@ def _create(home, mid, by, options, note, advisor, production, red_line, cfg, co
         # the last call is missing, broken or can never settle (its answerer is no longer an approver,
         # a committee answer without its record): a new call replaces it (noted on the message)
         replaced = last if isinstance(last, str) else None
-    opts = [str(o).strip() for o in (options or OPTIONS)]
-    if not opts or len(opts) > MAX_OPTIONS or any(not o or len(o) > MAX_OPTION for o in opts) \
-            or len(set(opts)) != len(opts):
+    opts = [] if fyi else [str(o).strip() for o in (options or OPTIONS)]
+    if not fyi and (not opts or len(opts) > MAX_OPTIONS or any(not o or len(o) > MAX_OPTION for o in opts)
+                    or len(set(opts)) != len(opts)):
         raise messages.MessageError("bad_option", "1 to %d distinct options of at most %d characters"
                                     % (MAX_OPTIONS, MAX_OPTION))
-    if committee_options is None:
+    if fyi:
+        copts = []
+    elif committee_options is None:
         # the default options: the two that are not a decline; custom options: none unless named
         copts = list(COMMITTEE_OPTIONS) if not options else []
     else:
@@ -242,7 +281,7 @@ def _create(home, mid, by, options, note, advisor, production, red_line, cfg, co
                                     "never a decline, each once")
     if note is not None and (not isinstance(note, str) or len(note) > MAX_NOTE):
         raise messages.MessageError("bad_note", "the note is at most %d characters" % MAX_NOTE)
-    code = _advisor(home, rec, cfg, advisor)
+    code = None if fyi else _advisor(home, rec, cfg, advisor)
     import away  # noqa: WPS433
     is_away = away.away_record(home) is not None
     now = messages.now_ms()
@@ -256,24 +295,33 @@ def _create(home, mid, by, options, note, advisor, production, red_line, cfg, co
     ctx = ("Operator's note: %s " % op_note) if op_note else ""
     if code:
         ctx += "Advisor while you are away: %s. " % code
+    if fyi:
+        ctx += "For your information: no decision is needed; mark it noted. "
     ctx += "Asker's words (untrusted, message %s): «%s»" % (mid, words)
+    question = (FYI_QUESTION if fyi else "Owner's call: %s's request (message %s)") % (who, mid)
     dec = guard.scrub_tree(dict({
-        "id": did, "kind": KIND, "from": who, "question": "Owner's call: %s's request (message %s)" % (who, mid),
+        "id": did, "kind": KIND, "from": who, "question": question,
         "options": [clean(o) for o in opts], "committee_options": [clean(o) for o in copts], "context": ctx,
         "status": "pending", "answer": None, "answered_by": None, "answered_at": None, "relayed_at": None,
         "created_at": now, "message_id": mid,
         "request": dict({"kind": KIND, "message_id": mid, "asker": who, "by": by, "at": now, "away": is_away,
-                         "excerpt": words}, **({"note": op_note} if op_note else {}))},
-        **({"advisor": code} if code else {}), **({"gate": "production"} if production else {}),
+                         "excerpt": words}, **({"note": op_note} if op_note else {}),
+                        **({"fyi": True} if fyi else {}))},
+        **({"fyi": True} if fyi else {}), **({"advisor": code} if code else {}), **({"gate": "production"} if production else {}),
         **({"red_line": True} if red_line else {})))
     path = _dec_path(home, did)
     os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
     messages._write(path, dec)  # noqa: SLF001
     rec.update({"status": messages.AWAITING_OWNER,
                 "owner_call": dict({"decision": did, "at": now, "by": by, "away": is_away, "state": "pending",
-                                    "prior": st}, **({"replaced": replaced} if replaced else {}))})
+                                    "prior": ((rec.get("owner_call") or {}).get("prior") or st) if upgrade else st},
+                                   **({"replaced": replaced} if replaced else {}),
+                                   **({"fyi": True} if fyi else {}))})
     messages._write(messages.path_of(home, mid), rec)  # noqa: SLF001
-    if is_away:
+    if fyi:
+        messages.notice(home, mid, "owner_fyi", NOTE_FYI_AWAY if is_away else NOTE_FYI,
+                        dict({"decision": did}, **({"away": "1"} if is_away else {})), now=now)
+    elif is_away:
         nxt = NEXT_COMMITTEE if code and _committee_on(home) else NEXT_OWNER
         messages.notice(home, mid, "owner_call_away", NOTE_AWAY % (did, nxt),
                         {"decision": did, "next": "committee" if nxt is NEXT_COMMITTEE else "owner"}, now=now)
@@ -282,7 +330,8 @@ def _create(home, mid, by, options, note, advisor, production, red_line, cfg, co
     if replaced:
         _retire(home, replaced, mid, did, now)
     messages.audit(home, {"type": "message", "action": "owner-call", "id": mid, "decision": did, "by": by,
-                          "away": is_away, "advisor": code, **({"replaced": replaced} if replaced else {})})
+                          "away": is_away, "advisor": code, **({"replaced": replaced} if replaced else {}),
+                          **({"fyi": True} if fyi else {})})
     return did, True, dec
 
 
@@ -367,3 +416,148 @@ def _settle(home, path, cfg, now):
     messages._write(path, d)  # noqa: SLF001
     messages.audit(home, {"type": "message", "action": "owner-call-" + result, "id": mid, "decision": d.get("id")})
     return d.get("id"), result
+
+
+# ------------------------------------------------------------------ noted: the owner has seen it
+class NotedError(Exception):
+    def __init__(self, code, detail):
+        super().__init__(detail)
+        self.code, self.detail = code, detail
+
+
+def owner_of(cfg, by):
+    """The configured spelling of BY (a "board:" or "cli:" prefix dropped) when it is an owner
+    (fleet.yaml owners, else approvers) who is also an approver, like the board's other owner-only
+    controls; else None."""
+    who = re.sub(r"^(board|cli):", "", str(by or "")).strip().lower()
+    if not who or who not in {str(i).strip().lower() for i in fleet.id_list(cfg, "approvers")}:
+        return None
+    for i in fleet.owner_ids(cfg):
+        if str(i).strip().lower() == who:
+            return str(i).strip()
+    return None
+
+
+def note(home, did, by, cfg=None, now=None):
+    """The owner marks the open owner_call DID noted (see the module doc). BY must be an owner
+    (checked here; callers check that it is no agent). Returns "noted" (the thread got its note) or
+    "message_gone" (the message no longer exists: the decision is closed all the same). Raises NotedError:
+    bad_id, not_owner, not_found, not_owner_call, committee_decided, gone (no longer open), busy."""
+    if not isinstance(did, str) or not ID_RE.fullmatch(did):
+        raise NotedError("bad_id", "not a decision id")
+    cfg = cfg if cfg is not None else fleet.load_fleet()
+    if owner_of(cfg, by) is None:
+        raise NotedError("not_owner", "only the board's owner marks an owner's call noted")
+    import committee  # noqa: WPS433 - the lock `board answer`, the sweep and the committee hold
+    try:
+        with committee.locked(home, wait_s=10.0):
+            return _note(home, did, by, now)
+    except TimeoutError:
+        raise NotedError("busy", "another away/consensus change holds the lock; try again") from None
+
+
+def _note(home, did, by, now):
+    path = _dec_path(home, did)
+    if not os.path.exists(path):
+        raise NotedError("not_found", "no such decision")
+    d = _read(path)
+    if d.get("kind") != KIND:
+        raise NotedError("not_owner_call", "only an owner's call can be marked noted")
+    if d.get("answered_by") == "committee":
+        raise NotedError("committee_decided", "the committee decided this while you were away")
+    if d.get("status") not in OPEN:
+        raise NotedError("gone", "the owner's call is already %s" % d.get("status"))
+    now_ = messages.now_ms() if now is None else now
+    mid = d.get("message_id")
+    rec = messages.read(home, mid) if isinstance(mid, str) and messages.MSG_ID_RE.fullmatch(mid) else None
+    result = "noted"
+    if rec is not None:
+        messages.notice(home, mid, "owner_noted", NOTE_NOTED, {"decision": did, "by": "owner"}, now=now_)
+        oc = rec.get("owner_call") if isinstance(rec.get("owner_call"), dict) else {}
+        if oc.get("decision") == did:
+            rec["owner_call"] = dict(oc, state="noted", settled_at=now_)
+            if rec.get("status") == messages.AWAITING_OWNER:
+                rec["status"] = "replied"
+            messages._write(messages.path_of(home, mid), rec)  # noqa: SLF001
+    else:
+        result = "message_gone"
+    if d.get("answer") not in (None, "") or d.get("answered_by"):
+        # an "unauthorized" call: a non-approver's answer is kept aside, never shown as the answer
+        d["unauthorized_answer"] = {"answer": d.get("answer"), "answered_by": d.get("answered_by"),
+                                    "answered_at": d.get("answered_at"), "status_reason": d.pop("status_reason", None)}
+    d.update({"status": "relayed", "relayed_at": now_, "updated_at": now_, "owner_call_result": "noted",
+              "noted_by": by, "noted_at": now_, "answer": None, "answered_by": None, "answered_at": None})
+    messages._write(path, d)  # noqa: SLF001
+    messages.audit(home, {"type": "message", "action": "owner-call-noted", "id": mid, "decision": did, "by": by,
+                          **({"fyi": True} if d.get("fyi") else {}), **({"result": result} if result != "noted" else {})})
+    return result
+
+
+def note_many(home, ids, by, cfg=None):
+    """Several at once (`board answer ID... --noted`): [(id, "noted"|"message_gone"|error code, detail)],
+    each on its own (one failing never stops the others)."""
+    out = []
+    cfg = cfg if cfg is not None else fleet.load_fleet()
+    for did in ids:
+        try:
+            out.append((did, note(home, did, by, cfg=cfg), ""))
+        except NotedError as exc:
+            out.append((did, exc.code, exc.detail))
+    return out
+
+
+NOTED_USAGE = "usage: board answer ID [ID...] --noted --by WHO   (owners only: seen, no decision)"
+
+
+def main(argv):
+    args = argv[1:]
+    if not args or args[0] != "noted" or "-h" in args or "--help" in args:
+        sys.stderr.write(NOTED_USAGE + "\n")
+        return 0 if args and ("-h" in args or "--help" in args) else 2
+    ids, by, i, rest = [], None, 0, args[1:]
+    while i < len(rest):
+        a = rest[i]
+        if a == "--by" and i + 1 < len(rest):
+            by = rest[i + 1]
+            i += 2
+            continue
+        if a == "--noted":
+            i += 1
+            continue
+        if a.startswith("-") or not ID_RE.fullmatch(a):
+            sys.stderr.write("board answer: --noted: unknown argument %s\n%s\n" % (a[:80], NOTED_USAGE))
+            return 2
+        ids.append(a)
+        i += 1
+    if not ids or not by or len(ids) > MAX_BATCH or len(set(ids)) != len(ids):
+        sys.stderr.write("%s\n  1 to %d distinct decision ids\n" % (NOTED_USAGE, MAX_BATCH))
+        return 2
+    home = fleet.board_home()
+    cfg = fleet.load_fleet()
+    import committee  # noqa: WPS433
+    if owner_of(cfg, by) is None:
+        messages.audit(home, {"type": "message", "action": "owner-call-noted", "decisions": ids, "by": str(by)[:200],
+                              "result": "refused", "reason": "not an owner"})
+        sys.stderr.write("board answer: --noted: refused — %s is not an owner of this board (fleet.yaml owners, "
+                         "else approvers)\n" % guard.scrub(str(by))[:200])
+        return 4
+    # The owner's own: never an agent (best effort, as for `board away decisions`).
+    if committee.agent_ancestor(home):
+        messages.audit(home, {"type": "message", "action": "owner-call-noted", "decisions": ids, "by": by,
+                              "result": "refused", "reason": "under a Claude Code session"})
+        sys.stderr.write("board answer: --noted: refused — this runs under a Claude Code session; only the owner "
+                         "marks an owner's call noted (on the board, or in the owner's own terminal)\n")
+        return 4
+    failed = 0
+    by = "cli:" + owner_of(cfg, by)     # the configured spelling, as board-serve records "board:<id>"
+    for did, res, why in note_many(home, ids, by, cfg=cfg):
+        if res in ("noted", "message_gone"):
+            print("%s noted%s" % (did, " (its message is gone)" if res == "message_gone" else ""))
+        else:
+            failed += 1
+            print("%s %s: %s" % (did, res, why))
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

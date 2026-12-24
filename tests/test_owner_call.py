@@ -89,6 +89,28 @@ def alerts():
         return json.load(fh)
 
 
+def noted_cli(did, who, agent=False, extra=()):
+    """`board answer DID [EXTRA...] --noted --by WHO` in the committee's test mode (the board home is
+    under /tmp): an ancestor is a Claude Code session only when it has a registry entry here, so
+    agent=True writes one for this test process."""
+    sess = os.path.join(TMP, "sessions")
+    os.makedirs(sess, exist_ok=True)
+    reg = os.path.join(sess, "%d.json" % os.getpid())
+    if agent:
+        with open("/proc/self/stat", encoding="utf-8") as fh:
+            st = fh.read()
+        with open(reg, "w", encoding="utf-8") as fh:
+            json.dump({"pid": os.getpid(), "sessionId": "s-x", "name": "API",
+                       "procStart": st[st.rindex(")") + 2:].split()[19]}, fh)
+    env = dict(os.environ, BOARD_COMMITTEE_TEST="1", CLAUDE_SESSIONS_DIR=sess)
+    try:
+        return subprocess.run([os.path.join(REPO, "bin", "board"), "answer", did, *extra, "--noted", "--by", who],
+                              capture_output=True, text=True, timeout=60, check=False, env=env)
+    finally:
+        if agent:
+            os.remove(reg)
+
+
 def asker_msg(text="please review and merge the release fix today", to="triage"):
     return messages.create(HOME, to, text, ANN, asker=ANN)
 
@@ -548,6 +570,303 @@ class OwnerCall(unittest.TestCase):
             self.assertIn("invalid choice", r.stderr)
         self.assertEqual(rd("messages", held["id"] + ".json")["status"], "held")
         self.assertFalse([x for x in replies(held["id"]) if x.get("notice") in ("released", "held_declined")])
+
+    def test_09_noted_by_the_owner_only(self):
+        """The owner marks an owner's call noted: closed with no decision, a thread note that says it is
+        none, the message replied, audited. Anyone else, "committee", a session, or anything run under
+        a Claude Code session is refused (exit 4) and nothing changes."""
+        m = asker_msg("for the record: the vendor call moved to Thursday", to="API")
+        did = owner_call.create(HOME, m["id"], "BOARD")[0]
+        for who in (ANN, RM, "committee", "API", "BOARD"):
+            r = noted_cli(did, who)
+            self.assertEqual(r.returncode, 4, (who, r.stdout, r.stderr))
+        self.assertTrue([e for e in events() if e.get("action") == "owner-call-noted" and e.get("result") == "refused"])
+        r = noted_cli(did, "local", agent=True)            # the owner's id, but under a Claude Code session
+        self.assertEqual(r.returncode, 4, r.stderr)
+        self.assertIn("Claude Code session", r.stderr)
+        self.assertEqual(rd("decisions", did + ".json")["status"], "pending")
+        self.assertEqual(rd("messages", m["id"] + ".json")["status"], "awaiting_owner")
+        r = noted_cli(did, "local")
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "%s noted" % did), r.stderr)
+        d = rd("decisions", did + ".json")
+        self.assertEqual((d["status"], d["owner_call_result"], d["noted_by"]), ("relayed", "noted", "cli:local"))
+        self.assertIsNone(d["answer"])
+        self.assertIsNone(d["answered_by"])
+        self.assertIsInstance(d["noted_at"], int)
+        rec = rd("messages", m["id"] + ".json")
+        self.assertEqual((rec["status"], rec["owner_call"]["state"]), ("replied", "noted"))
+        n = [x for x in replies(m["id"]) if x.get("notice") == "owner_noted"]
+        self.assertEqual(len(n), 1)
+        self.assertEqual((n[0]["from"], n[0]["args"]), ("BOARD", {"decision": did, "by": "owner"}))
+        self.assertIn("noted, no decision", n[0]["body"])
+        self.assertIn("not a decision or an approval", n[0]["body"])
+        self.assertFalse([x for x in replies(m["id"]) if x.get("notice") == "owner_answer"])
+        ev = [e for e in events() if e.get("action") == "owner-call-noted" and e.get("decision") == did
+              and not e.get("result")]
+        self.assertEqual(len(ev), 1)
+        self.assertEqual((ev[0]["by"], ev[0]["id"]), ("cli:local", m["id"]))
+        self.assertIsInstance(ev[0]["ts"], int)
+        # closed: never settled, answered or noted again, never pending
+        self.assertEqual(owner_call.apply(HOME), [])
+        self.assertNotIn(did, [x["id"] for x in json.loads(board("decisions", "--status", "pending", "--json").stdout)])
+        r = noted_cli(did, "local")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("%s gone" % did, r.stdout)
+        self.assertNotEqual(board("answer", did, "I'll handle it", "--by", "local").returncode, 0)
+        # the decision alert closes with it (the collector's sync: no longer pending)
+        data = {"decision:%s" % did: {"key": "decision:%s" % did, "level": "warn", "first_at": 1}}
+        notify._sync_snapshot(data, {"sessions": [], "decisions": [d]}, messages.now_ms())  # noqa: SLF001
+        self.assertTrue(data["decision:%s" % did]["resolved"])
+
+    def test_10_noted_library_refusals(self):
+        m = asker_msg("please look at the quarterly numbers")
+        did = owner_call.create(HOME, m["id"], "BOARD")[0]
+        for who in ("committee", "API", ANN, "board:" + ANN, ""):
+            with self.assertRaises(owner_call.NotedError) as cm:
+                owner_call.note(HOME, did, who)
+            self.assertEqual(cm.exception.code, "not_owner", who)
+        plain = board("ask", "--from", "API", "a plain board ask").stdout.strip()
+        with self.assertRaises(owner_call.NotedError) as cm:
+            owner_call.note(HOME, plain, "local")
+        self.assertEqual(cm.exception.code, "not_owner_call")
+        with self.assertRaises(owner_call.NotedError) as cm:
+            owner_call.note(HOME, "d-1-00000000", "local")
+        self.assertEqual(cm.exception.code, "not_found")
+        path = os.path.join(HOME, "decisions", did + ".json")
+        d = rd("decisions", did + ".json")
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(dict(d, status="answered", answer="I'll handle it", answered_by="committee",
+                           committee={"participants": ["API", "WEB"]}), fh)
+        with self.assertRaises(owner_call.NotedError) as cm:
+            owner_call.note(HOME, did, "local")
+        self.assertEqual(cm.exception.code, "committee_decided")
+        # an "unauthorized" call (a non-approver answered) is still open: the owner may note it
+        m2 = asker_msg("fyi: the office is closed on Friday")
+        d2 = owner_call.create(HOME, m2["id"], "BOARD")[0]
+        self.assertEqual(board("answer", d2, "I'll handle it", "--by", ANN).returncode, 4)
+        self.assertEqual(rd("decisions", d2 + ".json")["status"], "unauthorized")
+        before = rd("decisions", d2 + ".json")
+        self.assertEqual((before["answer"], before["answered_by"]), ("I'll handle it", ANN))
+        self.assertEqual(owner_call.note(HOME, d2, "board:" + BOSS), "noted")
+        after = rd("decisions", d2 + ".json")
+        self.assertEqual(after["noted_by"], "board:" + BOSS)
+        # the non-approver's answer is kept aside, never shown as the answer
+        self.assertEqual((after["answer"], after["answered_by"], after["answered_at"]), (None, None, None))
+        self.assertEqual(after["unauthorized_answer"], {"answer": "I'll handle it", "answered_by": ANN,
+                                                        "answered_at": before["answered_at"],
+                                                        "status_reason": before.get("status_reason")})
+        self.assertNotIn("status_reason", after)
+        import chain
+        row = chain.decision_row(after)
+        self.assertNotIn("unauthorized_answer", row)
+        self.assertIsNone(row.get("answer"))
+        self.assertEqual(row["owner_call_result"], "noted")
+        out = chain.build(HOME, d2, True, True)
+        self.assertFalse([n for n in out["nodes"] if n["type"] in ("answer", "relay")], out["nodes"])
+        self.assertEqual((out["root"]["answer"], out["root"]["answered_by"], out["root"]["answered_via"]), (None, None, None))
+        self.assertNotIn("status_reason", [n for n in out["nodes"] if n["type"] == "question"][0])
+        # a call whose message is gone: closed all the same
+        m3 = asker_msg("please note the new phone number")
+        d3 = owner_call.create(HOME, m3["id"], "BOARD")[0]
+        os.remove(os.path.join(HOME, "messages", m3["id"] + ".json"))
+        self.assertEqual(owner_call.note(HOME, d3, "local"), "message_gone")
+        self.assertEqual(rd("decisions", d3 + ".json")["owner_call_result"], "noted")
+
+    def test_11_batch_partial_failure(self):
+        """Several at once: each on its own; one that can't be noted never stops the others."""
+        ids = [owner_call.create(HOME, asker_msg("note %d for the owner" % i)["id"], "BOARD")[0] for i in range(3)]
+        owner_call.note(HOME, ids[1], "local")                  # already noted
+        out = owner_call.note_many(HOME, [ids[0], ids[1], "d-1-0000beef", ids[2]], "local")
+        self.assertEqual([(i, r) for i, r, _ in out],
+                         [(ids[0], "noted"), (ids[1], "gone"), ("d-1-0000beef", "not_found"), (ids[2], "noted")])
+        ids = [owner_call.create(HOME, asker_msg("cli note %d" % i)["id"], "BOARD")[0] for i in range(2)]
+        r = noted_cli(ids[0], "local", extra=[ids[1], "d-1-0000beef"])
+        self.assertEqual(r.returncode, 1, r.stderr)
+        lines = r.stdout.strip().splitlines()
+        self.assertEqual(lines[:2], ["%s noted" % ids[0], "%s noted" % ids[1]])
+        self.assertTrue(lines[2].startswith("d-1-0000beef not_found"), lines)
+        for i in ids:
+            self.assertEqual(rd("decisions", i + ".json")["owner_call_result"], "noted")
+        self.assertEqual(noted_cli("not-an-id", "local").returncode, 2)
+
+    def test_12_fyi(self):
+        """--fyi: only for the owner to see. No options, no committee, no advisor; one info notice that
+        never escalates; the thread says no decision is needed; no text answer, only noted."""
+        m = asker_msg("please tell the design lead that the review moved to 3pm", to="API")
+        r = board("message", "owner-call", m["id"], "--by", "BOARD", "--fyi")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        did = r.stdout.strip()
+        d = rd("decisions", did + ".json")
+        self.assertEqual((d["kind"], d["status"], d["fyi"], d["options"], d["committee_options"]),
+                         ("owner_call", "pending", True, [], []))
+        self.assertNotIn("advisor", d)
+        self.assertTrue(d["request"]["fyi"])
+        self.assertTrue(d["question"].startswith("For the owner (FYI)"))
+        rec = rd("messages", m["id"] + ".json")
+        self.assertEqual((rec["status"], rec["owner_call"]["fyi"]), ("awaiting_owner", True))
+        n = [x for x in replies(m["id"]) if (x.get("notice") or "").startswith("owner_")]
+        self.assertEqual([x["notice"] for x in n], ["owner_fyi"])
+        self.assertIn("no decision needed", n[0]["body"])
+        for w in ("queued", "committee", "pending owner decision", "Waiting for the owner's decision"):
+            self.assertNotIn(w, n[0]["body"])
+        a = alerts().get("decision:%s" % did)
+        self.assertEqual((a["level"], a.get("escalate"), a.get("repeat")), ("info", False, False))
+        self.assertNotIn(ANN, a["title"])
+        self.assertNotIn("design lead", a["title"] + a.get("body", ""))
+        self.assertFalse(notify.decision_alert(d)["escalate"])
+        # the collector's sync opens it too (a fresh episode): never repeating, never escalating
+        data = {}
+        self.assertEqual(notify._sync_snapshot(data, {"sessions": [], "decisions": [d]}, messages.now_ms()),  # noqa: SLF001
+                         ["decision:%s" % did])
+        e = data["decision:%s" % did]
+        self.assertEqual((e["level"], e["escalate"], e["repeat"]), ("info", False, False))
+        self.assertFalse(advice.eligible(d))
+        self.assertEqual(committee.evaluate(HOME, did, {"participants": ["API", "WEB"]}, d, {"since": 1},
+                                            {"mode": "committee", "red_lines": "committee"})[:2],
+                         (False, "not_a_board_ask"))
+        self.assertIn("as an FYI", board("message", "show", m["id"]).stdout)
+        r = board("answer", did, "I'll handle it", "--by", "local")
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertIn("--noted", r.stderr)
+        self.assertEqual(rd("decisions", did + ".json")["status"], "pending")
+        r = board("advise", did, "--from", "WEB", "fine by me")
+        self.assertNotEqual(r.returncode, 0)
+        for extra in (["--option", "Ship it"], ["--advisor", "API"], ["--gate", "production"], ["--red-line"],
+                      ["--committee-option", "I'll handle it"]):
+            m2 = asker_msg("fyi")
+            r = board("message", "owner-call", m2["id"], "--by", "BOARD", "--fyi", *extra)
+            self.assertEqual(r.returncode, 2, (extra, r.stderr))
+            self.assertEqual(rd("messages", m2["id"] + ".json")["status"], "new")
+        # noted like any owner's call
+        r = noted_cli(did, "local")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(rd("messages", m["id"] + ".json")["owner_call"]["state"], "noted")
+        self.assertTrue([e for e in events() if e.get("action") == "owner-call-noted" and e.get("decision") == did
+                         and e.get("fyi") is True])
+
+    def test_12b_fyi_away_and_upgrade(self):
+        away(True)
+        try:
+            m = asker_msg("the API docs site is back up", to="API")
+            did = owner_call.create(HOME, m["id"], "BOARD", fyi=True)[0]
+            n = [x for x in replies(m["id"]) if (x.get("notice") or "").startswith("owner_")]
+            self.assertEqual([x["notice"] for x in n], ["owner_fyi"])
+            self.assertIn("The owner is away and sees it when back", n[0]["body"])
+            self.assertEqual(n[0]["args"], {"decision": did, "away": "1"})
+            due = advice.items_for(HOME, messages.now_ms() + advice.GRACE_MS + 1, {"since": 1})
+            self.assertNotIn(did, [dd["id"] for _c, _k, dd, _r, _kind in due])
+        finally:
+            away(False)
+        # an open decision is reused for an FYI; an open FYI that now needs a decision is replaced
+        again = board("message", "owner-call", m["id"], "--by", "BOARD", "--fyi")
+        self.assertEqual(again.stdout.strip(), "%s exists" % did)
+        d2, created = owner_call.create(HOME, m["id"], "BOARD")
+        self.assertTrue(created)
+        old = rd("decisions", did + ".json")
+        self.assertEqual((old["status"], old["owner_call_result"], old["replaced_by"]), ("relayed", "replaced", d2))
+        rec = rd("messages", m["id"] + ".json")
+        self.assertEqual((rec["owner_call"]["decision"], rec["owner_call"]["replaced"], rec["owner_call"]["prior"]),
+                         (d2, did, "new"))
+        self.assertNotIn("fyi", rec["owner_call"])
+        self.assertEqual(board("message", "owner-call", m["id"], "--by", "BOARD", "--fyi").stdout.strip(),
+                         "%s exists" % d2)
+
+    def test_13_committee_never_decides_with_one_advisor(self):
+        """Pins the rule: a committee decision needs at least two participants. An owner's call that
+        only its advisor advises (the advisor proposing alone) is too_few, whatever the settings."""
+        m = asker_msg("please choose the rollout day", to="API")
+        did, _ = owner_call.create(HOME, m["id"], "BOARD")
+        d = rd("decisions", did + ".json")
+        since = messages.now_ms()
+        b = {"verified": True, "mode": "committee", "red_lines": "committee"}
+        rec = {"decision_id": did, "kind": "advice", "from": "API", "participants": ["API"], "status": "open",
+               "away": {"since": since}, "option": "I'll handle it",
+               "recommendation": "I'll handle it: the change is small and the advisor reviewed it",
+               "stances": [{"by": "API", "stance": "recommend", "at": since, "binding": b}]}
+        ok, why, _ = committee.evaluate(HOME, did, rec, d, {"since": since}, {"mode": "committee", "red_lines": "committee"})
+        self.assertEqual((ok, why), (False, "too_few"))
+
+    def test_14_an_owner_who_is_not_an_approver_is_refused(self):
+        """Like the board's other owner-only controls: an owner must also be an approver."""
+        m = asker_msg("for the record: the demo moved to Monday")
+        did = owner_call.create(HOME, m["id"], "BOARD")[0]
+        with open(os.path.join(CFG, "fleet.yaml"), encoding="utf-8") as fh:
+            orig = fh.read()
+        try:
+            with open(os.path.join(CFG, "fleet.yaml"), "w", encoding="utf-8") as fh:
+                fh.write(orig.replace("owners: [%s, local]" % BOSS, "owners: [%s, local, solo@example.invalid]" % BOSS))
+            import fleet
+            self.assertIn("solo@example.invalid", fleet.owner_ids(fleet.load_fleet()))
+            with self.assertRaises(owner_call.NotedError) as cm:
+                owner_call.note(HOME, did, "board:solo@example.invalid")
+            self.assertEqual(cm.exception.code, "not_owner")
+            self.assertEqual(noted_cli(did, "solo@example.invalid").returncode, 4)
+            self.assertEqual(rd("decisions", did + ".json")["status"], "pending")
+        finally:
+            with open(os.path.join(CFG, "fleet.yaml"), "w", encoding="utf-8") as fh:
+                fh.write(orig)
+
+    def test_15_serve_refuses_a_loopback_client_under_an_agent_session(self):
+        """POST .../answer {"noted": true} on the loopback listener from a client that runs under a
+        Claude Code session (a registry entry for this test process, the committee's test mode, as
+        tests/test_committee.sh does for /api/away-decisions): 403 agent_session, untouched."""
+        import http.client
+        import socket
+        import time
+        m = asker_msg("fyi: the staging database restarts tonight")
+        did = owner_call.create(HOME, m["id"], "BOARD", fyi=True)[0]
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+        s.close()
+        cfg = os.path.join(TMP, "cfg-serve")
+        os.makedirs(cfg, exist_ok=True)
+        with open(os.path.join(CFG, "fleet.yaml"), encoding="utf-8") as fh:
+            fleet_yaml = fh.read()
+        with open(os.path.join(cfg, "fleet.yaml"), "w", encoding="utf-8") as fh:
+            fh.write(fleet_yaml + "serve:\n  enabled: true\n  port: %d\n" % port)
+        sess = os.path.join(TMP, "sessions")
+        os.makedirs(sess, exist_ok=True)
+        env = dict(os.environ, BOARD_CONFIG_DIR=cfg, BOARD_COMMITTEE_TEST="1", CLAUDE_SESSIONS_DIR=sess)
+        srv = subprocess.Popen([os.path.join(REPO, "bin", "board-serve"), "--quiet"], env=env,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        reg = os.path.join(sess, "%d.json" % os.getpid())
+
+        def post():
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+            c.request("POST", "/api/decisions/%s/answer" % did, body=json.dumps({"noted": True}),
+                      headers={"Content-Type": "application/json", "X-Board": "1",
+                               "Origin": "http://127.0.0.1:%d" % port})
+            r = c.getresponse()
+            body = json.loads(r.read() or b"null")
+            c.close()
+            return r.status, body
+        try:
+            for _ in range(100):
+                try:
+                    socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
+                    break
+                except OSError:
+                    time.sleep(0.1)
+            with open("/proc/self/stat", encoding="utf-8") as fh:
+                st = fh.read()
+            with open(reg, "w", encoding="utf-8") as fh:
+                json.dump({"pid": os.getpid(), "sessionId": "s-x", "name": "API",
+                           "procStart": st[st.rindex(")") + 2:].split()[19]}, fh)
+            code, body = post()
+            self.assertEqual((code, body["error"]), (403, "agent_session"), body)
+            self.assertEqual(rd("decisions", did + ".json")["status"], "pending")
+            self.assertTrue([e for e in events() if e.get("action") == "noted" and e.get("result") == "refused"
+                             and "Claude Code session" in str(e.get("reason"))])
+            os.remove(reg)
+            code, body = post()
+            self.assertEqual((code, body), (200, {"id": did, "status": "noted"}))
+            self.assertEqual(rd("decisions", did + ".json")["noted_by"], "board:local")
+        finally:
+            if os.path.exists(reg):
+                os.remove(reg)
+            srv.terminate()
+            srv.wait(10)
 
     def test_08_page_keys(self):
         """board-serve serves the fields the page needs (owner_call, notices)."""
