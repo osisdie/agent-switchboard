@@ -448,7 +448,9 @@ class _Chain:
                       "answer": row.get("answer"), "via": via, "status": row.get("status"), "formal": True,
                       "decision_id": did, "resolve_note": row.get("resolve_note")})
             self.edge("a:" + did, qid, "answers", formal=True)
-        if _ms(d.get("relayed_at")) and isinstance(asker, str) and CODE_RE.fullmatch(asker):
+        # an owner's call goes back to its thread (lib/owner_call.py), never to a session: no relay node
+        if _ms(d.get("relayed_at")) and isinstance(asker, str) and CODE_RE.fullmatch(asker) \
+                and d.get("kind") != "owner_call":
             self.add({"id": "r:" + did, "type": "relay", "at": _ms(d.get("relayed_at")), "to": asker,
                       "relay": d.get("relay") if d.get("relay") in ("press", "operator") else None, "decision_id": did})
             self.edge("r:" + did, "s:" + asker, "relays")

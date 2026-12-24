@@ -561,6 +561,24 @@ class Caps(unittest.TestCase):
         latest = {n["by"] for n in out["nodes"] if n["type"] == "stance" and n["latest"]}
         self.assertEqual(latest, set(sessions))
 
+    def test_owner_call_draws_no_relay(self):
+        """An owner's call goes back to its thread, never to a session: no relay node or relays edge,
+        answered (by the committee here), noted or replaced."""
+        self.decision(["API", "WEB"], 1)
+        for extra in ({}, {"owner_call_result": "noted", "answer": None, "answered_by": None, "committee": None},
+                      {"owner_call_result": "replaced"}):
+            path = self.p("decisions", "d-1-cap.json")
+            with open(path, encoding="utf-8") as fh:
+                d = json.load(fh)
+            d.update(extra)
+            d = {k: v for k, v in d.items() if v is not None}
+            w(path, d)
+            out = self.build()
+            self.assertFalse([n for n in out["nodes"] if n["type"] == "relay"], extra)
+            self.assertFalse([e for e in out["edges"] if e["type"] == "relays"], extra)
+            if extra.get("owner_call_result") == "noted":     # noted: no answer either
+                self.assertNotIn("a:d-1-cap", {n["id"] for n in out["nodes"]})
+
     def test_per_source_caps(self):
         self.decision(["API", "WEB"], 25, replies=60, notes=210)
         out = self.build()

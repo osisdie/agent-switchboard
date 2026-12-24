@@ -774,7 +774,7 @@ def decision_alert(d):
         # only for the owner to see (lib/owner_call.py --fyi): one info notice, never escalating;
         # fixed text, never the asker's label, email or words
         return {"level": "info", "key": "decision:%s" % d.get("id"), "kind": "decision", "escalate": False,
-                "title": "An asker's message for you (FYI, no decision needed)",
+                "repeat": False, "title": "An asker's message for you (FYI, no decision needed)",
                 "body": "see it on the board and mark it noted", "url": None}
     if d.get("kind") == "owner_call":
         # an asker's message is the owner's call (lib/owner_call.py): escalating until answered (it

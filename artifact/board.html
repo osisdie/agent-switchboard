@@ -2334,6 +2334,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     noteAsk: false,              // the batch "mark noted" confirm step is open
     noteBusy: false,             // a batch is being sent
     noteResult: '',              // the last batch's outcome line
+    noteBad: false,              // the last batch left some ticked (they failed for another reason than gone)
   };
   let db = null, userNs = null, room = null;
   let adapter = null;            // data access: claudeAdapter(db) | localAdapter(); null in demo
@@ -3328,8 +3329,8 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     if (!canNote()) return null;
     const box = h('input', { type: 'checkbox', class: 'note-pick', 'aria-label': tr('Select {id} to mark noted', { id: str(d.id) }) });
     box.checked = S.noteSel.has(d.id);
-    box.disabled = S.noteBusy;
-    box.addEventListener('change', () => { if (box.checked) S.noteSel.add(d.id); else S.noteSel.delete(d.id); S.noteAsk = false; S.noteResult = ''; renderNotedBar(); });
+    box.disabled = S.noteBusy || S.busy.has(d.id);
+    box.addEventListener('change', () => { if (box.checked) S.noteSel.add(d.id); else S.noteSel.delete(d.id); S.noteAsk = false; S.noteResult = ''; S.noteBad = false; renderNotedBar(); });
     return h('label', { class: 'note-sel' }, box, h('span', { text: tr('Select') }));
   }
   // An FYI for the owner: what the asker said and one "Noted" button; never an answer.
@@ -3518,15 +3519,24 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     const open = new Set(S.decisions.filter((d) => isOpen(d) && d.kind === 'owner_call').map((d) => d.id));
     const ids = [...S.noteSel].filter((id) => open.has(id));
     if (!ids.length) { S.noteAsk = false; renderNotedBar(); return; }
-    S.noteBusy = true; S.noteAsk = false; S.noteResult = ''; renderDecisions();
-    const bad = [];
+    // each id is busy while the batch runs: its own Noted button can't send it a second time
+    for (const id of ids) S.busy.add(id);
+    S.noteBusy = true; S.noteAsk = false; S.noteResult = ''; S.noteBad = false; renderDecisions();
+    const bad = [], gone = [];
     for (const id of ids) {
-      try { await adapter.noteDecision(id); S.noteSel.delete(id); } catch (e) { bad.push({ id, code: str(e && e.code) || 'error' }); }
+      try { await adapter.noteDecision(id); S.noteSel.delete(id); } catch (e) {
+        const code = str(e && e.code) || 'error';
+        // already closed or removed: nothing left to mark, so it leaves the selection
+        if (code === 'gone' || code === 'not_found') { gone.push(id); S.noteSel.delete(id); } else bad.push({ id, code });
+      } finally { S.busy.delete(id); }
     }
     S.noteBusy = false;
-    const ok = ids.length - bad.length;
-    S.noteResult = bad.length ? tr('{ok} marked noted; {n} could not be: {list}. They stay selected.', { ok, n: bad.length, list: bad.map((b) => b.id + ' (' + b.code + ')').join(', ') })
-      : tr('{ok} marked noted.', { ok });
+    const ok = ids.length - bad.length - gone.length;
+    const parts = [tr('{ok} marked noted.', { ok })];
+    if (gone.length) parts.push(tr('Already closed or gone: {list}.', { list: gone.join(', ') }));
+    if (bad.length) parts.push(tr('{n} could not be marked: {list}. They stay selected.', { n: bad.length, list: bad.map((b) => b.id + ' (' + b.code + ')').join(', ') }));
+    S.noteResult = parts.join(' ');
+    S.noteBad = bad.length > 0;
     toast(S.noteResult, bad.length > 0);
     renderDecisions();
   }
@@ -3553,7 +3563,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
         n ? h('button', { class: 'btn', type: 'button', id: 'noted-ask', onclick: () => { S.noteAsk = true; S.noteResult = ''; renderNotedBar(); }, text: tr('Mark noted…') }) : null,
         n ? h('button', { class: 'btn linkish', type: 'button', id: 'noted-clear', onclick: () => { S.noteSel.clear(); S.noteAsk = false; renderNotedBar(); }, text: tr('Clear') }) : null);
     }
-    if (S.noteResult) bar.append(h('p', { class: 'nb-res' + (S.noteSel.size ? ' bad' : ''), id: 'noted-res', role: 'status', text: S.noteResult }));
+    if (S.noteResult) bar.append(h('p', { class: 'nb-res' + (S.noteBad ? ' bad' : ''), id: 'noted-res', role: 'status', text: S.noteResult }));
   }
   const EMPTY_MS = '\u0000empty';    // the confirm step of sending a multi-select question with no box checked
   function resolveDecision(d) {
@@ -3636,6 +3646,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   // "Mark all noted…" in For your information: tick every FYI and open the bar's confirm step.
   $('#fyi-all').addEventListener('click', () => {
     if (!canNote() || S.noteBusy) return;
+    S.noteSel.clear();          // only the FYIs: never the decisions ticked before
     for (const d of fyiDecisions()) S.noteSel.add(d.id);
     S.noteAsk = true; S.noteResult = '';
     renderNotedBar();
@@ -12288,7 +12299,8 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       "Only the board's owner marks an owner's call noted.": "只有看板的主人可以把主人決定事項標為知悉。",
       "Refused: this request came from a Claude Code session; only the owner marks it noted.": "已拒絕：這個請求來自 Claude Code session；只有主人可以標為知悉。",
       "The committee decided this while you were away.": "你不在時，委員會已經決定了這件事。",
-      "{ok} marked noted; {n} could not be: {list}. They stay selected.": "已將 {ok} 筆標為知悉；{n} 筆無法標記：{list}。這些仍保持選取。",
+      "Already closed or gone: {list}.": "已經關閉或不存在：{list}。",
+      "{n} could not be marked: {list}. They stay selected.": "{n} 筆無法標記：{list}。這些仍保持選取。",
       "{ok} marked noted.": "已將 {ok} 筆標為知悉。",
       "Marking noted…": "標記知悉中…",
       "Mark {n} owner's calls as noted? Nothing is decided: each thread says you have seen it, not a decision or an approval.": "要把 {n} 筆主人決定事項標為知悉嗎？這不是決定：每個對話串只會說你已經看過，不是決定，也不是核可。",

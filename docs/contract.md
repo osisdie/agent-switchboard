@@ -1984,7 +1984,11 @@ board answer <id> [<id>...] --noted --by WHO       # or POST /api/decisions/<id>
 
 It is **not a decision and not an approval**: nothing is relayed to a session and no answer is
 recorded. `owner_call.note` (under `consensus.lock`) sets the decision `status: "relayed"`,
-`owner_call_result: "noted"`, `noted_by`, `noted_at` (`answer` and `answered_by` stay `null`);
+`owner_call_result: "noted"`, `noted_by` (`board:<id>` from the board, `cli:<id>` from the CLI,
+the owner's configured spelling), `noted_at`; `answer`, `answered_by` and `answered_at` are `null`
+(on an `unauthorized` call a non-approver's earlier answer moves to `unauthorized_answer: {answer,
+answered_by, answered_at, status_reason}`, which the board never serves, so the history and the chain never show
+it as an answer);
 writes a BOARD thread note (`notice: "owner_noted"`, "The owner has seen this (noted, no decision).
 It is not a decision or an approval; nothing was decided for you.", `args: {decision, by: "owner"}`);
 moves the message from `awaiting_owner` to `replied` with `owner_call.state: "noted"` (only for the
@@ -2001,7 +2005,8 @@ each (`<id> noted` or `<id> <code>: <why>`), exit 1 when any could not be (`gone
 bar to tick several and mark them together (a confirm step in the page; the ones that fail stay
 ticked and are named). The decision log shows `noted`. board-serve's decision rows (lib/chain.py
 `decision_row`) carry an owner's call's `fyi: true` and its `owner_call_result` (one of answered,
-committee, gone, replaced, noted), never `noted_by`.
+committee, gone, replaced, noted), never `noted_by`. A decision chain draws no relay node or
+`relays` edge for an owner's call: it goes back to its thread, never to a session.
 
 **FYI (`--fyi`): only for the owner to see.** For a notice, information passed on, "please tell X"
 about someone outside the sessions, or a request a session already answered in the thread, where

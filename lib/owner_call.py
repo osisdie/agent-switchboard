@@ -49,7 +49,9 @@ thread note says it went to the owner as a notification, no decision needed.
 
 Noted (note, below): the OWNER marks an open owner_call (FYI or not) "noted": seen, no decision.
 Never a decision and never an approval: the decision is closed ("relayed", owner_call_result
-"noted", noted_by, noted_at; answer and answered_by stay null), the thread gets a BOARD note saying
+"noted", noted_by ("board:<id>" or "cli:<id>", the configured spelling), noted_at; answer,
+answered_by and answered_at null: a non-approver's earlier answer on an "unauthorized" call, with
+its status_reason, moves to unauthorized_answer), the thread gets a BOARD note saying
 so (notice "owner_noted"), the message becomes "replied" (owner_call.state "noted"), audited
 ("owner-call-noted"). Owners only (fleet.yaml owners, else approvers; an owner who is an
 approver, as for the board's other owner-only controls): the committee and sessions
@@ -479,8 +481,12 @@ def _note(home, did, by, now):
             messages._write(messages.path_of(home, mid), rec)  # noqa: SLF001
     else:
         result = "message_gone"
+    if d.get("answer") not in (None, "") or d.get("answered_by"):
+        # an "unauthorized" call: a non-approver's answer is kept aside, never shown as the answer
+        d["unauthorized_answer"] = {"answer": d.get("answer"), "answered_by": d.get("answered_by"),
+                                    "answered_at": d.get("answered_at"), "status_reason": d.pop("status_reason", None)}
     d.update({"status": "relayed", "relayed_at": now_, "updated_at": now_, "owner_call_result": "noted",
-              "noted_by": by, "noted_at": now_})
+              "noted_by": by, "noted_at": now_, "answer": None, "answered_by": None, "answered_at": None})
     messages._write(path, d)  # noqa: SLF001
     messages.audit(home, {"type": "message", "action": "owner-call-noted", "id": mid, "decision": did, "by": by,
                           **({"fyi": True} if d.get("fyi") else {}), **({"result": result} if result != "noted" else {})})
@@ -543,6 +549,7 @@ def main(argv):
                          "marks an owner's call noted (on the board, or in the owner's own terminal)\n")
         return 4
     failed = 0
+    by = "cli:" + owner_of(cfg, by)     # the configured spelling, as board-serve records "board:<id>"
     for did, res, why in note_many(home, ids, by, cfg=cfg):
         if res in ("noted", "message_gone"):
             print("%s noted%s" % (did, " (its message is gone)" if res == "message_gone" else ""))

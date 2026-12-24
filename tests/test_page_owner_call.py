@@ -122,6 +122,7 @@ def main():
         d2 = call("please approve the new vendor contract")
         f1 = call("please tell the design lead the review moved to 3pm", fyi=True)
         f2 = call("the docs site at example.com is back up", fyi=True)
+        f4 = call("DEMO-123 shipped to staging", fyi=True)
         q1 = board("ask", "--from", "API", "Keep the old endpoint as a redirect?", "--option", "Keep", "--option", "Remove")
 
         srv = subprocess.Popen([os.path.join(REPO, "bin", "board-serve"), "--quiet"], env=env,
@@ -160,7 +161,7 @@ def main():
             v = pg.evaluate(VIEW_JS)
             check("FYIs are not counted in Needs you", v["needs"] == "3", v)
             check("the decisions list has the calls and the ask, never an FYI", sorted(v["pending"]) == sorted([d1, d2, q1]), v)
-            check("For your information lists both FYIs", v["fyiShown"] and v["fyi"] == [f1, f2], v)
+            check("For your information lists the FYIs", v["fyiShown"] and v["fyi"] == [f1, f2, f4], v)
             check("the FYI card has one Noted button and no answer controls",
                   pg.evaluate("(id) => { const c = document.getElementById('dec-' + id); return [c.querySelectorAll('.noted-row .btn').length, c.querySelectorAll('.opts, .free, .resolve-row').length]; }", f1) == [1, 0])
             res = pg.evaluate("(ids) => ids.map((id) => !!document.querySelector('#dec-' + id + ' .resolve-row'))", [d1, d2, q1])
@@ -187,41 +188,62 @@ def main():
             pg.wait_for_function("(id) => !document.getElementById('dec-' + id)", arg=f1, timeout=8000)
             check("the FYI is closed as noted", dec(f1).get("owner_call_result") == "noted")
 
-            print("batch, one failing:")
-            pg.route("**/api/decisions/%s/answer" % f2,
-                     lambda r: r.fulfill(status=409, content_type="application/json",
-                                         body=json.dumps({"error": "gone", "detail": "already closed"})))
+            print("batch: one gone, one failing:")
+            sent = {}
+
+            def fake(status, error):
+                def handler(r):
+                    sent[r.request.url] = sent.get(r.request.url, 0) + 1
+                    r.fulfill(status=status, content_type="application/json", body=json.dumps({"error": error, "detail": error}))
+                return handler
+            pg.route("**/api/decisions/%s/answer" % f2, fake(409, "gone"))
+            pg.route("**/api/decisions/%s/answer" % f4, fake(503, "busy"))
             pg.click("#noted-all")
-            pg.wait_for_function("() => document.querySelectorAll('.note-pick:checked').length === 2", timeout=4000)
+            pg.wait_for_function("() => document.querySelectorAll('.note-pick:checked').length === 3", timeout=4000)
             pg.click("#noted-ask")
             pg.wait_for_selector("#noted-yes", timeout=4000)
-            check("the bar asks first, in the page", "Mark 2 owner's calls as noted?" in pg.text_content("#noted-bar"))
-            pg.click("#noted-yes")
+            check("the bar asks first, in the page", "Mark 3 owner's calls as noted?" in pg.text_content("#noted-bar"))
+            during = pg.evaluate("(id) => { document.getElementById('noted-yes').click(); const c = document.getElementById('dec-' + id); return [!!c.querySelector('.noted-row .btn'), c.querySelector('.note-pick').disabled]; }", f4)
+            check("while the batch runs, a card in it has no Noted button and its box is locked", during == [False, True], during)
             pg.wait_for_function("() => { const r = document.getElementById('noted-res'); return r && r.textContent.includes('could not be'); }", timeout=8000)
             res = pg.text_content("#noted-res")
-            check("the result names the one that failed", "1 marked noted; 1 could not be: %s (gone)" % f2 in res, res)
+            check("the result: noted, already gone, and the one that failed",
+                  res == "1 marked noted. Already closed or gone: %s. 1 could not be marked: %s (busy). They stay selected." % (f2, f4), res)
+            check("  shown as a failure", pg.evaluate("document.getElementById('noted-res').classList.contains('bad')"))
             pg.wait_for_function("(id) => !document.getElementById('dec-' + id)", arg=d1, timeout=8000)
-            check("the other one was noted", dec(d1).get("owner_call_result") == "noted")
-            check("the failed one stays open and selected", dec(f2)["status"] == "pending"
-                  and pg.evaluate("(id) => document.querySelector('#dec-' + id + ' .note-pick').checked", f2))
+            check("the decision was noted", dec(d1).get("owner_call_result") == "noted")
+            picks = pg.evaluate("(ids) => ids.map((id) => document.querySelector('#dec-' + id + ' .note-pick').checked)", [f2, f4])
+            check("the gone one leaves the selection; the failed one stays selected", picks == [False, True], picks)
+            check("each was sent once", sorted(sent.values()) == [1, 1], sent)
             pg.unroute("**/api/decisions/%s/answer" % f2)
+            pg.unroute("**/api/decisions/%s/answer" % f4)
+            pg.click("#noted-all")
             pg.click("#noted-ask")
             pg.click("#noted-yes")
-            pg.wait_for_function("() => { const r = document.getElementById('noted-res'); return r && r.textContent === '1 marked noted.'; }", timeout=8000)
+            pg.wait_for_function("() => { const r = document.getElementById('noted-res'); return r && r.textContent === '2 marked noted.'; }", timeout=8000)
+            check("  a clean result is not shown as a failure", not pg.evaluate("document.getElementById('noted-res').classList.contains('bad')"))
             pg.wait_for_function("() => document.getElementById('fyi').hidden", timeout=8000)
-            check("retried: noted, the FYI section is gone", dec(f2).get("owner_call_result") == "noted")
+            check("retried: noted, the FYI section is gone", dec(f2).get("owner_call_result") == "noted"
+                  and dec(f4).get("owner_call_result") == "noted")
             check("confirm() was never called", pg.evaluate("window.__confirms") == 0)
             pg.context.close()
 
             print("zh-TW, phone width:")
             f3 = call("the office closes early on Friday", fyi=True)
+            d5 = call("please pick the launch date")
             pg = new_page(390, f3, "try{localStorage.setItem('switchboard.lang','zh-TW')}catch(e){}")
+            pg.check("#dec-%s .note-pick" % d5)
             v = pg.evaluate(VIEW_JS)
             check("zh-TW: the FYI section", v["fyiHead"] == "給你的通知" and v["fyi"] == [f3], v)
             check("zh-TW: the Noted button", pg.text_content("#dec-%s .noted-row .btn" % f3) == "知悉")
             pg.click("#fyi-all")
             pg.wait_for_selector("#noted-yes", timeout=4000)
-            check("zh-TW: Mark all noted asks in the page", "要把 1 筆主人決定事項標為知悉嗎" in pg.text_content("#noted-bar"))
+            check("zh-TW: Mark all noted asks in the page, for the FYI only", "要把 1 筆主人決定事項標為知悉嗎" in pg.text_content("#noted-bar"))
+            check("  the decision ticked before is no longer selected",
+                  not pg.evaluate("(id) => document.querySelector('#dec-' + id + ' .note-pick').checked", d5))
+            pg.click("#noted-yes")
+            pg.wait_for_function("(id) => !document.getElementById('dec-' + id)", arg=f3, timeout=8000)
+            check("  only the FYI was noted", dec(f3).get("owner_call_result") == "noted" and dec(d5)["status"] == "pending")
             check("no horizontal scroll at 390px", v["scrollW"] <= v["vw"], v)
             pg.context.close()
             browser.close()

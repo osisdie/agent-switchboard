@@ -636,7 +636,8 @@ cmd_ls() {
         (if .pending then ((.pending.tool_name // "?") + ": " + ((.pending.summary // "") | gsub("[\t\n]"; " ") | .[0:40])) else "-" end),
         (if .remote_url then "yes" else "-" end), (.cwd // "-") ] | map(safe) | @tsv' "$f"
   } | column -t -s $'\t'
-  local n; n="$(jq '[.decisions[] | select(.status == "pending")] | length' "$f")"
+  # an FYI for the owner (owner-call --fyi) is no decision waiting
+  local n; n="$(jq '[.decisions[] | select(.status == "pending" and ((.kind == "owner_call" and .fyi == true) | not))] | length' "$f")"
   [ "$n" -gt 0 ] && echo && echo "$n pending decision(s) — see: board decisions --status pending"
   if [ "$(jq '.limit != null' "$f")" = true ]; then
     echo; echo "USAGE LIMIT ACTIVE — $(python3 "$REPO/lib/limit.py" show | head -1)"
