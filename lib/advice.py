@@ -143,8 +143,9 @@ def locked(home, wait_s=5.0):
 def eligible(d):
     """A board ask the committee may advise on: a question (gates included), not a pane question;
     or an owner's call on a board message (lib/owner_call.py), whose advisor session stands in for
-    the asking session."""
-    return isinstance(d, dict) and d.get("kind") in ("question", "owner_call") and d.get("source") != "pane"
+    the asking session. Never an FYI owner's call (`fyi: true`): no decision, only noted."""
+    return isinstance(d, dict) and d.get("kind") in ("question", "owner_call") and d.get("source") != "pane" \
+        and not (d.get("kind") == "owner_call" and d.get("fyi") is True)
 
 
 def asking_session(d):

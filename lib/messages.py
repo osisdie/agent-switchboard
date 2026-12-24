@@ -44,10 +44,12 @@ CLI (bin/board message ...):
                                                           triage message was relayed to (routed_to,
                                                           relayed_to, status relayed), audited
   messages.py owner-call MSG_ID --by WHO [--option X]... [--committee-option X]... [--note-file F]
-                         [--advisor CODE] [--gate production] [--red-line]
+                         [--advisor CODE] [--gate production] [--red-line] [--fyi]
                                                           the operator: the message is the owner's
                                                           call: a pending owner decision linked to
-                                                          it (lib/owner_call.py); prints its id
+                                                          it (lib/owner_call.py); prints its id.
+                                                          --fyi: only for the owner to see (no
+                                                          options, no committee): marked noted
   A held message is released or declined only on the board (board-serve's verified listeners,
   POST /api/messages/<id>/release|decline): there is no CLI for either, so a session can never
   lift a hold with a --by it typed itself.
@@ -103,7 +105,8 @@ NOTICE_HELD = ("This message was held by the secret guard and waits for a board 
                "(release or decline).")
 NOTICE_RELEASED = "A board owner released this message after the secret guard held it; it goes to the session now."
 NOTICE_HELD_DECLINED = "A board owner did not relay this message: %s"
-NOTICES = ("held", "released", "held_declined", "owner_call", "owner_call_away", "owner_answer")
+NOTICES = ("held", "released", "held_declined", "owner_call", "owner_call_away", "owner_answer", "owner_fyi",
+           "owner_noted")
 
 
 class MessageError(Exception):
@@ -846,6 +849,9 @@ def main(argv):
     oc.add_argument("--gate", choices=["production"], help="a production gate: release managers decide")
     oc.add_argument("--red-line", dest="red_line", action="store_true", help="a red line: the committee "
                     "decides it only when the owner let it decide red lines")
+    oc.add_argument("--fyi", action="store_true", help="only for the owner to see (a notice, information passed "
+                    "on, a request a session already answered): no decision, no options, no committee; the "
+                    "owner marks it noted; not counted as a decision waiting, one info notice, never escalating")
     args = ap.parse_args(argv[1:])
     home = fleet.ensure_home()
     try:
@@ -911,7 +917,7 @@ def main(argv):
                                                  note=_text(None, args.note_file) if args.note_file else None,
                                                  advisor=args.advisor, production=args.gate == "production",
                                                  red_line=args.red_line,
-                                                 committee_options=args.committee_option)
+                                                 committee_options=args.committee_option, fyi=args.fyi)
             except owner_call.messages.MessageError as exc:   # that module's import of this file
                 raise MessageError(exc.code, exc.detail) from None
             print(did if created else "%s exists" % did)
@@ -929,6 +935,9 @@ def main(argv):
         elif rec.get("status") == "desk":
             print("%s with the local asker desk (%s): board code delivers it and the desk answers; never relay it"
                   % (rec["id"], (rec.get("desk") or {}).get("state")))
+        elif rec.get("status") == AWAITING_OWNER and (rec.get("owner_call") or {}).get("fyi"):
+            print("%s with the owner as an FYI (%s): no decision; the owner marks it noted; never relay it again"
+                  % (rec["id"], (rec.get("owner_call") or {}).get("decision")))
         elif rec.get("status") == AWAITING_OWNER:
             print("%s awaiting the owner's decision %s: board code answers its thread; never relay it again"
                   % (rec["id"], (rec.get("owner_call") or {}).get("decision")))

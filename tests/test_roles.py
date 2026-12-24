@@ -4,8 +4,8 @@ owner, approver (not owner), release manager, asker and viewer, plus the fallbac
 `owners` is empty (approvers count as owners). Owner-only: notification settings, presence, alert
 acks, owner-away, Remote Control, session actions, resuming sessions at a usage limit or on the
 account-switch dialog, lessons,
-releasing a held message, and answering permission prompts and pane questions (keys pressed on
-the owner's machine). Still
+releasing a held message, answering permission prompts and pane questions (keys pressed on
+the owner's machine), and marking an owner's call noted. Still
 approvers: answering ask decisions, resolve, ticket reads. Askers: messages only.
 
 Identities come from verified Cloudflare Access JWTs (a throwaway RSA key) on the tunnel listener.
@@ -110,6 +110,11 @@ def fixtures():
              tool_use_id="tu_x", tool_name="Bash", summary="ls", summary_sha256="s", options=None)
     decision("d-1-pane", kind="question", source="pane", pressable=True, session_id="00000000-dead-beef-0000-000000000001",
              tool_use_id="tu_y", question="Which one?", options=["A", "B"], relay="press")
+    # an owner's call (lib/owner_call.py) whose message is gone: noting it still closes it
+    decision("d-1-oc", kind="owner_call", **{"from": ANN}, question="Owner's call", options=["I'll handle it"],
+             message_id="m-1-gone")
+    decision("d-1-fyi", kind="owner_call", fyi=True, **{"from": ANN}, question="For the owner (FYI)", options=[],
+             message_id="m-1-gone2")
 
 
 def held(n):
@@ -218,6 +223,7 @@ OWNER_ONLY = [
     ("decline", None, {"confirm": "decline", "reason": "not this one"}),
     ("permission answer", "/api/decisions/d-1-perm/answer", {"answer": "deny"}),
     ("pane question answer", "/api/decisions/d-1-pane/answer", {"answer": "A"}),
+    ("owner's call noted", "/api/decisions/d-1-oc/answer", {"noted": True}),
 ]
 
 
@@ -240,6 +246,25 @@ class Matrix(Base):
         # refused answers never touched the decisions
         for did in ("d-1-perm", "d-1-pane"):
             self.assertNotEqual(read("decisions", did + ".json")["answered_by"], BOSS)
+        d = read("decisions", "d-1-oc.json")
+        self.assertEqual((d["status"], d["owner_call_result"], d["noted_by"]), ("relayed", "noted", "board:" + OWN))
+        self.assertIsNone(d["answered_by"])
+
+    def test_owner_call_noted_and_fyi(self):
+        """{"noted": true} takes nothing else; an FYI is never answered with a text (409), only noted."""
+        self.assertEqual(req("POST", "/api/decisions/d-1-fyi/answer", OWN, {"noted": True, "answer": "x"})[0], 400)
+        self.assertEqual(req("POST", "/api/decisions/d-1-fyi/answer", OWN, {"noted": "yes"})[0], 400)
+        for who in (OWN, BOSS):
+            st, js = req("POST", "/api/decisions/d-1-fyi/answer", who, {"answer": "I'll handle it"})
+            self.assertEqual((st, js["error"]), (409, "fyi_noted_only"), who)
+        self.assertEqual(read("decisions", "d-1-fyi.json")["status"], "pending")
+        self.assertEqual(req("POST", "/api/decisions/d-1-fyi/answer", BOSS, {"noted": True})[1]["error"], "not_owner")
+        st, js = req("POST", "/api/decisions/d-1-fyi/answer", OWN, {"noted": True})
+        self.assertEqual((st, js), (200, {"id": "d-1-fyi", "status": "noted"}))
+        st, js = req("POST", "/api/decisions/d-1-fyi/answer", OWN, {"noted": True})
+        self.assertEqual((st, js["error"]), (409, "gone"))
+        st, js = req("POST", "/api/decisions/d-1-perm/answer", OWN, {"noted": True})
+        self.assertEqual((st, js["error"]), (400, "not_owner_call"))
 
     def test_presence_counts_only_the_owner(self):
         before = read("presence.json")

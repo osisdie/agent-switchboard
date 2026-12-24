@@ -17,6 +17,9 @@
 #                                              mark a decision answered (mirrors the board db);
 #                                              WHO must be in approvers (release_managers for
 #                                              gate:production), else it is marked unauthorized
+#   board answer ID [ID...] --noted --by WHO   an owner's call (or an FYI) seen, no decision: closed
+#                                              as noted, a thread note says so; WHO must be an
+#                                              owner; refused under a Claude Code session (exit 4)
 #   board mark ID relayed|stale|timeout|unauthorized [--reason CODE]
 #                                              set a decision's status
 #   board resolve ID --in-pane --from CODE|--by WHO [--note-file F]
@@ -144,6 +147,11 @@
 #   board message route MSG_ID CODE... [--by WHO]
 #                                              the operator: record the sessions a triage
 #                                              message went to (shown in the thread)
+#   board message owner-call MSG_ID --by WHO [--option X]... [--note-file F] [--advisor CODE]
+#                            [--gate production] [--red-line] | --fyi [--note-file F]
+#                                              the operator: the message needs the owner: a
+#                                              pending owner decision (lib/owner_call.py); --fyi:
+#                                              only for the owner to see, no decision (noted)
 #   board apikey create --name N --owner WHO --by WHO [--scopes a,b] [--expires 90d|DATE]
 #                       [--rate N] [--test] [--json]
 #   board apikey request --name N --by WHO [--scopes a,b] [--expires 90d|DATE] [--json]
@@ -363,6 +371,10 @@ sub_usage() {  # sub_usage COMMAND [SUBCOMMAND]
         echo "       board answer ID --form-file PATH --by WHO        (a form with free text: JSON"
         echo "         [{\"question_index\": 0, \"option\": 2}, {\"question_index\": 1, \"text\": \"...\"}];"
         echo "         text becomes one line of <= $FREE_TEXT_MAX printable characters, else exit 2)"
+        echo "       board answer ID [ID...] --noted --by WHO       (owners only: an owner's call or an FYI"
+        echo "         seen, no decision; closed as noted with a thread note; exit 4 for anyone else or"
+        echo "         under a Claude Code session, 1 when some ids could not be noted)"
+        echo "  an FYI owner's call (owner-call --fyi) takes no answer, only --noted (exit 2)."
         echo "  a free-text answer that asks for a secret value is refused (exit 6, nothing written)."
         echo "  exit 8: the gate's task was busy (nothing recorded) or was not updated (answer kept);"
         echo "  run the same answer again, and relay it only once it exits 0."
@@ -865,6 +877,12 @@ allowed_by() {
 
 cmd_answer() {
   need_jq
+  # board answer ID [ID...] --noted --by WHO: the owner has seen an owner's call (lib/owner_call.py
+  # noted): no decision, no answer; owners only, never under a Claude Code session.
+  local a_
+  for a_ in "$@"; do
+    [ "$a_" = --noted ] && { python3 "$REPO/lib/owner_call.py" noted "$@"; exit $?; }
+  done
   local id="${1:-}" answer="${2:-}" by="" option="" options="" form_file=""
   # board answer ID --options 1,2 --by WHO: a form of several questions, one option per question.
   # board answer ID --form-file PATH --by WHO: the same with free text for some questions (JSON).
@@ -991,6 +1009,11 @@ cmd_answer() {
           + (if $t[$i] != null then $t[$i]
              elif ($o[$i] | type) == "array" then (if $o[$i] == [] then "(none)" else [ .options[$o[$i][] - 1].label | tostring ] | join(", ") end)
              else (.options[$o[$i] - 1].label | tostring) end) ] | join(" · ")' "$f")"
+  fi
+  # An FYI owner's call (lib/owner_call.py --fyi) is no decision: it is only marked noted.
+  if [ "$(jq -r '(.kind == "owner_call") and (.fyi == true)' "$f")" = true ]; then
+    echo "board answer: $id is an FYI for the owner, not a decision: mark it noted (board answer $id --noted --by WHO); nothing recorded" >&2
+    exit 2
   fi
   local raw_answer="$answer"
   answer="$(guard_scrub "$answer")"   # a free-text answer is shown on the board and relayed
@@ -3122,9 +3145,9 @@ adv_gate() {
   local id="$1" df f now
   df="$(dec_path "$id")"; f="$(adv_path "$id")"
   [ -f "$df" ] || { unlock_board; die "no such decision: $id"; }
-  if [ "$(jq -r '(.kind == "question" or .kind == "owner_call") and ((.source // "") != "pane")' "$df")" != true ]; then
+  if [ "$(jq -r '(.kind == "question" or (.kind == "owner_call" and .fyi != true)) and ((.source // "") != "pane")' "$df")" != true ]; then
     unlock_board
-    die "advise: $id is not a board ask (permission prompts and pane questions take no advice)"
+    die "advise: $id is not a board ask (permission prompts, pane questions and FYIs for the owner take no advice)"
   fi
   case "$(jq -r '.status // ""' "$df")" in
     pending|unauthorized) ;;

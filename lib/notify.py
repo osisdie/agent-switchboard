@@ -770,6 +770,12 @@ def needs_you_alert(session, decisions=None):
 
 def decision_alert(d):
     who = d.get("from") or "?"
+    if d.get("kind") == "owner_call" and d.get("fyi") is True:
+        # only for the owner to see (lib/owner_call.py --fyi): one info notice, never escalating;
+        # fixed text, never the asker's label, email or words
+        return {"level": "info", "key": "decision:%s" % d.get("id"), "kind": "decision", "escalate": False,
+                "title": "An asker's message for you (FYI, no decision needed)",
+                "body": "see it on the board and mark it noted", "url": None}
     if d.get("kind") == "owner_call":
         # an asker's message is the owner's call (lib/owner_call.py): escalating until answered (it
         # never times out). Fixed text only: never the asker's label, email or words, even for a
@@ -914,8 +920,8 @@ def _sync_snapshot(data, snap, now):
         if (d.get("kind") == "permission" or d.get("source") == "pane") and not fleet.is_production(d):
             continue  # covered by the session's needs-you alert
         alerts.append(decision_alert(d))
-    if lim:
-        n = sum(1 for d in pending.values())
+    if lim:     # an FYI for the owner is no decision waiting
+        n = sum(1 for d in pending.values() if not (d.get("kind") == "owner_call" and d.get("fyi") is True))
         alerts.append(limit_alert(lim, n))
     if acct:
         alerts.append(acct)

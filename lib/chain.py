@@ -81,6 +81,9 @@ REASON_CODES = ("screen", "partial", "partial_box", "moved_on", "timeout", "not_
 UNDELIVERED = ("stale", "timeout", "unauthorized")
 # How a pane prompt was settled from the session's report (lib/reconcile.py RESULTS).
 RECONCILE_RESULTS = ("match", "differs", "unknown", "no_answer")
+# How an owner's call was closed (lib/owner_call.py): answered, by the committee, its message gone,
+# replaced by a newer call, or noted by the owner (seen, no decision).
+OWNER_CALL_RESULTS = ("answered", "committee", "gone", "replaced", "noted")
 
 
 def decision_row(d, mark_reason=None, by_sid=None):
@@ -102,6 +105,11 @@ def decision_row(d, mark_reason=None, by_sid=None):
         row.pop("reconciled_from", None)
     if row.get("reconcile_result") not in RECONCILE_RESULTS:
         row.pop("reconcile_result", None)
+    # an owner's call (lib/owner_call.py): an FYI for the owner (a flag), and how it was closed (a code)
+    if d.get("kind") == "owner_call" and d.get("fyi") is True:
+        row["fyi"] = True
+    if d.get("kind") == "owner_call" and d.get("owner_call_result") in OWNER_CALL_RESULTS:
+        row["owner_call_result"] = d["owner_call_result"]
     # decided by committee consensus while the owner was away (lib/committee.py): compact, and only
     # on a decision the committee really answered
     row.pop("committee", None)

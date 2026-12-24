@@ -25,7 +25,9 @@ listeners (docs/contract.md, "Local adapter API"):
                                        apikey ... --by board:<identity>` (lib/serve_dev.py)
   GET  /icon.svg, /favicon.png, /favicon.ico, /apple-touch-icon.png, /icons/icon-{192,512}.png,
        /manifest.webmanifest           icons and the web app manifest (fixed list, same checks)
-  POST /api/decisions/<id>/answer      {"answer": "..."}   (via `board answer` / `board press`)
+  POST /api/decisions/<id>/answer      {"answer": "..."}   (via `board answer` / `board press`);
+                                       {"noted": true}: owners only, an owner's call (or an FYI) seen,
+                                       no decision (lib/owner_call.py note)
   POST /api/decisions/<id>/resolve     {"confirm": "resolve", "note": "..."}  (approvers only: a
                                        board ask answered in the session; `board resolve --in-pane`)
   POST /api/messages                   {"to": "CODE"|"triage"|"all", "body": "...", "attachments"?:
@@ -1966,6 +1968,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def answer(self, did, body, ident, via):
         if not DEC_ID_RE.fullmatch(did):
             raise Refused(400, "bad_id", "invalid decision id")
+        if "noted" in body:     # the owner has seen an owner's call: no answer (lib/owner_call.py note)
+            return self.noted(did, body, ident, via)
         cfg = fleet.load_fleet()
         # Fails closed: with nobody listed in approvers, nobody answers from the board.
         if not fleet.id_list(cfg, "approvers"):
@@ -2063,6 +2067,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     and not is_owner(cfg, ident):
                 self.audit(ident, via, "answer", id=did, result="refused", reason="not an owner")
                 raise Refused(403, "not_owner", "only the board's owner answers prompts in a session")
+            if kind == "owner_call" and dec.get("fyi") is True:     # `board answer` refuses it too (exit 2)
+                self.audit(ident, via, "answer", id=did, result="refused", reason="an FYI is only noted")
+                raise Refused(409, "fyi_noted_only", "this is for your information, not a decision: mark it noted")
             if committee.is_committee(dec):     # final, relayed or not; `board answer` refuses it too (exit 9)
                 self.audit(ident, via, "answer", id=did, result="gone", reason="decided by the committee")
                 raise Refused(409, "committee_decided", "the committee decided this while you were away")
@@ -2247,6 +2254,39 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 raise Refused(403, "press_refused", "the key press was refused; answer it in the session")
             self.audit(ident, via, "press", id=did, code=code, key=answer, result="error", rc=rc)
             raise Refused(502, "press_failed", "the key press failed; answer it in the session")
+
+    def noted(self, did, body, ident, via):
+        """POST /api/decisions/<id>/answer {"noted": true}: the owner has seen this owner's call (FYI
+        or not): closed as noted, no decision (lib/owner_call.py note). Owners only, refused (403
+        not_owner, audited) for anyone else; on the loopback listener also refused when the client
+        runs under a Claude Code session (best effort, as for /api/away-decisions)."""
+        if body.get("noted") is not True or set(body) != {"noted"}:
+            raise Refused(400, "bad_noted", "send exactly {\"noted\": true}")
+        cfg = fleet.load_fleet()
+        by = owner_call.owner_of(cfg, ident)
+        if by is None or not is_owner(cfg, ident):
+            self.audit(ident, via, "noted", id=did, result="refused", reason="not an owner")
+            raise Refused(403, "not_owner", "only the board's owner marks an owner's call noted")
+        if via == "loopback" and self.client_address[0] in LOOPBACK_PEERS:
+            agent = committee.agent_peer(self.server.home, int(self.client_address[1]),
+                                         int(self.server.server_address[1]))
+            if agent:
+                self.audit(ident, via, "noted", id=did, result="refused",
+                           reason="the client runs under a Claude Code session")
+                raise Refused(403, "agent_session", "a Claude Code session may not mark an owner's call noted; the owner does")
+            if agent is None:
+                self.audit(ident, via, "noted", id=did, result="peer_unresolved")
+        with self.server.write_lock:
+            try:
+                res = owner_call.note(self.server.home, did, "board:%s" % by, cfg=cfg)
+            except owner_call.NotedError as exc:
+                self.audit(ident, via, "noted", id=did, result="refused", reason=exc.code)
+                status = {"bad_id": 400, "not_owner": 403, "not_found": 404, "not_owner_call": 400,
+                          "committee_decided": 409, "gone": 409, "busy": 503}.get(exc.code, 500)
+                raise Refused(status, exc.code, exc.detail)
+        self.audit(ident, via, "noted", id=did, result=res)
+        self.hub_kick()
+        return self.send_json(200, {"id": did, "status": "noted"})
 
     def hub_kick(self):
         try:
