@@ -3517,7 +3517,8 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   async function noteBatch() {
     if (S.noteBusy || !canNote()) return;
     const open = new Set(S.decisions.filter((d) => isOpen(d) && d.kind === 'owner_call').map((d) => d.id));
-    const ids = [...S.noteSel].filter((id) => open.has(id));
+    // never one whose own Noted button is already sending it
+    const ids = [...S.noteSel].filter((id) => open.has(id) && !S.busy.has(id));
     if (!ids.length) { S.noteAsk = false; renderNotedBar(); return; }
     // each id is busy while the batch runs: its own Noted button can't send it a second time
     for (const id of ids) S.busy.add(id);
@@ -8882,7 +8883,8 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       });
       if (c) add({ id: 'cm:' + id, type: 'committee', at: ts(c.decided_at) || ts(d.answered_at), formal: true, answer: str(d.answer), participants: objs([]).concat((c.participants || []).map(str)), rationale: str(c.rationale) || null, red_line: c.red_line === true, production: c.production === true });
       else if (d.answer != null && d.answer !== '') add({ id: 'a:' + id, type: 'answer', at: ts(d.answered_at), by: str(d.answered_by), answer: str(d.answer), via: d.status === 'answered_in_pane' || d.resolved_via === 'pane' ? 'pane' : 'board', formal: true });
-      if (ts(d.relayed_at)) add({ id: 'r:' + id, type: 'relay', at: ts(d.relayed_at), to: str(d.from) });
+      // an owner's call goes back to its thread, never to a session (lib/chain.py): no relay
+      if (ts(d.relayed_at) && d.kind !== 'owner_call') add({ id: 'r:' + id, type: 'relay', at: ts(d.relayed_at), to: str(d.from) });
       for (const t of S.tasks.filter((t) => str(t.id) === str(d.task_id) || objs(t.gates).some((g) => str(g.decision_id) === id))) {
         add({ id: 'task:' + str(t.id), type: 'task', title: str(t.title), status: str(t.status) || null, at: 0 });
         objs(t.gates).forEach((g, i) => { if (str(g.decision_id) === id) add({ id: 'gate:' + str(t.id) + ':' + i, type: 'gate', stage: str(g.stage), gate: str(g.gate), status: str(g.status) || null, task_title: str(t.title), at: 0 }); });
