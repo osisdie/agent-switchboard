@@ -2668,15 +2668,17 @@ Levels and the default routing (overridable in fleet.yaml under `alerting.routes
   urgent). It is **never repeated**: one send when it opens and one per escalation step. (Before,
   every waiting call repeated urgent each hour, each one on its own.) Instead, one digest alert
   `owner_call:digest` goes out at each hour of `alerting.owner_call.digest_hours` (default `[9, 17]`,
-  local time, whole hours 0–23; `[]` = no digest) when at least one owner's call (FYI excluded) has
-  waited since before that hour: "N asker request(s) wait for your decision", "the oldest has waited
-  Xh Ym; decide on the board" (fixed text, never an asker's label or words), at `max_level`, not
-  escalating, not repeated. The collector's `notify.tick()` opens it (no other process), and it is
+  local time, whole hours 0–23; `[]` = no digest) when at least one of these capped owner's calls has
+  waited since before that hour (production gates, red lines and FYIs alert on their own and are
+  not counted): "N asker request(s) wait for your decision", "the oldest has waited Xh Ym; decide on
+  the board" (N and the oldest over the capped ones only; fixed text, never an asker's label or
+  words), at `alerting.owner_call.digest_level` (default `warn`: Slack and desktop, no email; never
+  above `max_level`), not escalating, not repeated. The collector's `notify.tick()` opens it (no other process), and it is
   delivered like any alert: quiet hours hold it until they end, the notification controls apply, a
   failed delivery is retried. A slot missed while the collector was down is sent once, late, never
   twice. Acked by a person (`board-notify ack owner_call:digest`, or the board): nothing more that
-  local day. Nothing waiting: resolved, nothing sent. A bad `max_level` reads as `high`, bad hours
-  as `[9, 17]`. Production gates, red lines, board asks, desk forwards and FYIs (one info notice)
+  local day. Nothing waiting: resolved, nothing sent. A bad `max_level` reads as `high`, a bad
+  `digest_level` as `warn`, bad hours as `[9, 17]`. Production gates, red lines, board asks, desk forwards and FYIs (one info notice)
   keep their rules. An owner's call alert opened before this rule is capped on the next tick and not
   sent again at a level it was already sent at; an acked one stays acked.
 

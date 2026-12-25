@@ -1220,8 +1220,10 @@ while the operator session is rate-limited.
 - **Asker requests** (an owner's call that is not an FYI, a production gate or a red line) stop at
   `owner_call.max_level` (default `high`, never urgent) and are never re-sent: once when they open,
   once per escalation step. Instead, one digest (`owner_call:digest`, "N asker requests wait for
-  your decision", with the oldest wait) goes out at each hour in `owner_call.digest_hours` (default
-  `[9, 17]`, local time; `[]` = none) while any request has waited since before it. Ack the digest
+  your decision", with the oldest wait; only these capped requests count) goes out at each hour in
+  `owner_call.digest_hours` (default `[9, 17]`, local time; `[]` = none) while any of them has waited
+  since before it, at `owner_call.digest_level` (default `warn`, so no email; never above
+  `max_level`). Ack the digest
   and it stays quiet for the rest of the day. Production gates, red lines and board asks escalate as
   before; an FYI is one info notice.
 - **Quiet hours** (off by default): with `quiet_hours: "23:00-08:00"` (local time), only `urgent` is
@@ -1296,7 +1298,7 @@ alerting:
   thresholds: [80, 90, 95]    # usage % -> warn / high / urgent
   min_level: {}               # triage floors, e.g. {all: warn, email: high}; `board notify-level` overrides
   presence: {reduce: true, min_level: high, window_seconds: 120, idle_seconds: 900}
-  owner_call: {max_level: high, digest_hours: [9, 17]}   # asker requests: cap and daily digest hours
+  owner_call: {max_level: high, digest_hours: [9, 17], digest_level: warn}   # asker requests: cap, daily digest
 ```
 
 ### Quieting the board: mute, triage, presence

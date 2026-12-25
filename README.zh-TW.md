@@ -1069,9 +1069,10 @@ Anthropic 相容端點的 Claude Code session（*服務台*，例如 `ASK`），
   才會以相同等級重送。用量告警在每個重設週期裡，每個門檻只觸發一次。
 - **asker 的請求**（不是 FYI、production gate 或紅線的 owner's call）最高只升到 `owner_call.max_level`
   （預設 `high`，不會到 urgent），而且不重送：建立時送一次，每升一級送一次。改由一則彙整告警
-  （`owner_call:digest`，「N 個 asker 的請求在等你決定」，附上最舊的等了多久）在 `owner_call.digest_hours`
-  的每個整點送出（預設 `[9, 17]`，當地時間；`[]` 表示不送），條件是有請求在那個整點之前就在等。確認（ack）
-  這則彙整後，當天不再送。production gate、紅線和一般 board ask 照原本的規則升級；FYI 只送一則 info。
+  （`owner_call:digest`，「N 個 asker 的請求在等你決定」，附上最舊的等了多久；只算這些被限制的請求）在
+  `owner_call.digest_hours` 的每個整點送出（預設 `[9, 17]`，當地時間；`[]` 表示不送），條件是其中有請求在
+  那個整點之前就在等。等級是 `owner_call.digest_level`（預設 `warn`，不寄 email；不會超過 `max_level`）。
+  確認（ack）這則彙整後，當天不再送。production gate、紅線和一般 board ask 照原本的規則升級；FYI 只送一則 info。
 - **勿擾時段**（預設關閉）：設定 `quiet_hours: "23:00-08:00"`（當地時間）時，只會送出 `urgent`。
   其他告警都會先保留，等勿擾時段結束再送，除非期間已經被確認。
 - **第一次執行：**`board-collect --baseline` 會建立 snapshot，並把所有已經存在的狀況都確認掉，
@@ -1137,7 +1138,7 @@ alerting:
   thresholds: [80, 90, 95]    # usage % -> warn / high / urgent
   min_level: {}               # triage floors, e.g. {all: warn, email: high}; `board notify-level` overrides
   presence: {reduce: true, min_level: high, window_seconds: 120, idle_seconds: 900}
-  owner_call: {max_level: high, digest_hours: [9, 17]}   # asker requests: cap and daily digest hours
+  owner_call: {max_level: high, digest_hours: [9, 17], digest_level: warn}   # asker requests: cap, daily digest
 ```
 
 <a id="quieting-the-board-mute-triage-presence"></a>

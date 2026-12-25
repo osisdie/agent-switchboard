@@ -340,6 +340,7 @@ sessions:
 #     max_level: high           # its alert escalates no higher, and is never re-sent
 #     digest_hours: [9, 17]     # one "N asker requests wait" digest at these local hours ([] = none);
 #                               # acked: quiet for the rest of the day
+#     digest_level: warn        # the digest's level (never above max_level); warn = no email
 # Urgent always breaks through mutes and presence, unless a mute has --include-urgent.
 
 # Reminders (lib/reminders.py; `board remind`, the board's ⏰ Reminders panel): the owner's own alarms.

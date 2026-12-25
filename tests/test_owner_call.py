@@ -912,7 +912,8 @@ class OwnerCall(unittest.TestCase):
             fyi = dec(4, t0, fyi=True)
             ask = {"id": "d-%d-ask1" % t0, "kind": "question", "status": "pending", "from": "API",
                    "created_at": t0, "question": "Ship?", "options": ["yes", "no"]}
-            snap(oc, prod, red, fyi, ask)
+            oc_b = dec(6, t0 + MIN)
+            snap(oc, oc_b, prod, red, fyi, ask)
             k = {n: "decision:%s" % d["id"] for n, d in (("oc", oc), ("prod", prod), ("red", red), ("fyi", fyi),
                                                          ("ask", ask))}
             tick(t0 + MIN)
@@ -934,31 +935,32 @@ class OwnerCall(unittest.TestCase):
             self.assertEqual(a[k["oc"]]["sent"], sent_oc, "sent once on creation and once on escalation, never again")
             self.assertGreater(a[k["ask"]]["sent"]["urgent"], sent_ask["urgent"], "a board ask still repeats")
             self.assertEqual(sorted(a[k["fyi"]]["sent"]), ["info"])
-            # the digest: at 09:00 (the requests waited since 05:00), at max_level, fixed text
+            # the digest: at 09:00 (the requests waited since 05:00), at digest_level (warn), fixed
+            # text; only the capped requests count (a production gate and a red line alert on their own)
             self.assertNotIn(notify.DIGEST_KEY, alerts())
             r = tick(day + 9 * H + 5 * MIN)
             g = alerts()[notify.DIGEST_KEY]
-            self.assertEqual((g["level"], g["title"]), ("high", "3 asker requests wait for your decision"))
+            self.assertEqual((g["level"], g["title"]), ("warn", "2 asker requests wait for your decision"))
             self.assertEqual(g["body"], "the oldest has waited 4h 5m; decide on the board")
             self.assertNotIn(ANN, g["title"] + g["body"])
             self.assertIn(notify.DIGEST_KEY, [x.get("key") for x in r])
-            first = g["sent"]["high"]
+            first = g["sent"]["warn"]
             tick(day + 10 * H)
-            self.assertEqual(alerts()[notify.DIGEST_KEY]["sent"]["high"], first, "once per digest hour")
+            self.assertEqual(alerts()[notify.DIGEST_KEY]["sent"]["warn"], first, "once per digest hour")
             # acked by the owner: nothing more that day; the next day it comes again
             notify.ack(notify.DIGEST_KEY, now=day + 11 * H, by="board:local")
             tick(day + 17 * H + MIN)
-            self.assertEqual(alerts()[notify.DIGEST_KEY]["sent"]["high"], first, "acked: not again that day")
-            tick(day + 24 * H + 9 * H + MIN)
+            self.assertEqual(alerts()[notify.DIGEST_KEY]["sent"]["warn"], first, "acked: not again that day")
+            tick(day + 24 * H + 9 * H + MIN, digest_level="high")
             g = alerts()[notify.DIGEST_KEY]
-            self.assertEqual((g["acked_at"], g["sent"]["high"]), (None, day + 33 * H + MIN))
+            self.assertEqual((g["acked_at"], g["level"], g["sent"]["high"]), (None, "high", day + 33 * H + MIN))
             self.assertEqual(g["body"], "the oldest has waited 1d 4h; decide on the board")
-            # max_level is configurable (the digest and the requests follow it); an FYI alone is no digest
-            tick(day + 24 * H + 17 * H + MIN, max_level="warn")
+            # max_level is configurable; digest_level is clamped to it
+            tick(day + 24 * H + 17 * H + MIN, max_level="warn", digest_level="urgent")
             a = alerts()
             self.assertEqual((a[k["oc"]]["level"], a[notify.DIGEST_KEY]["level"]), ("warn", "warn"))
-            # nothing waiting: the digest is resolved and not sent
-            snap(fyi, ask)
+            # only a production gate, a red line, an FYI and a board ask waiting: no digest (resolved)
+            snap(prod, red, fyi, ask)
             tick(day + 48 * H + 9 * H + MIN)
             self.assertTrue(alerts()[notify.DIGEST_KEY]["resolved"])
             # a request that came after the digest hour waits for the next one
@@ -972,8 +974,10 @@ class OwnerCall(unittest.TestCase):
             # digest_hours [] : no digest
             tick(day + 72 * H + 9 * H + MIN, digest_hours=[])
             self.assertEqual(alerts()[notify.DIGEST_KEY]["slot"], day + 48 * H + 17 * H)
-            self.assertEqual(notify.owner_call_policy({"owner_call": {"max_level": "loud", "digest_hours": [9, 25]}}),
-                             ("high", [9, 17]))
+            self.assertEqual(notify.owner_call_policy({"owner_call": {"max_level": "loud", "digest_hours": [9, 25],
+                                                                      "digest_level": "loud"}}), ("high", [9, 17], "warn"))
+            self.assertEqual(notify.owner_call_policy({"owner_call": {"digest_level": "urgent"}}), ("high", [9, 17], "high"))
+            self.assertEqual(notify.owner_call_policy({"owner_call": {"max_level": "info"}}), ("info", [9, 17], "info"))
             # an alert opened before the cap: capped, never repeated; an acked one stays acked
             snap(oc, red)
             now = day + 96 * H

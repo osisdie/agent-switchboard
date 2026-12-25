@@ -16,8 +16,9 @@ Usage:
 
 Asker requests (owner_call, not FYI, not a production gate or red line): their decision alert stops
 at alerting.owner_call.max_level (high) and is never repeated; one digest, owner_call:digest, goes
-out at each of alerting.owner_call.digest_hours ([9, 17], local) from tick() while any waited since
-before that hour, until it is acked that day (docs/contract.md, "Alerting & escalation").
+out at each of alerting.owner_call.digest_hours ([9, 17], local) from tick() while any of them waited
+since before that hour, at alerting.owner_call.digest_level (warn, never above max_level), until it is
+acked that day (docs/contract.md, "Alerting & escalation").
 
 State:  $BOARD_HOME/alerts.json   {key: {level, first_at, last_at, acked_at, sent:{level: ms}, ...}}
 Log:    $BOARD_HOME/events.jsonl  {ts, type:"alert", key, channel, level, ok, error}
@@ -92,8 +93,9 @@ DEFAULTS = {
     "presence": {"reduce": True, "min_level": "high", "window_seconds": 120, "idle_seconds": 900},
     # an asker's request (owner_call, not FYI, not a production gate or red line): its own alert
     # escalates no higher than max_level and never repeats; one digest (owner_call:digest) at each
-    # of digest_hours (local time; [] = none) instead, at most at max_level, until acked that day
-    "owner_call": {"max_level": "high", "digest_hours": [9, 17]},
+    # of digest_hours (local time; [] = none) instead, at digest_level (never above max_level),
+    # until acked that day
+    "owner_call": {"max_level": "high", "digest_hours": [9, 17], "digest_level": "warn"},
 }
 
 ENV_PREFIXES = ("SLACK_", "SMTP_", "ALERT_", "LINE_", "AWS_")
@@ -784,15 +786,18 @@ def needs_you_alert(session, decisions=None):
 
 
 def owner_call_policy(cfg):
-    """(max_level, digest_hours) from alerting.owner_call: a bad level is "high", bad hours [9, 17];
-    hours are whole local hours 0-23, sorted, duplicates dropped ([] = no digest)."""
+    """(max_level, digest_hours, digest_level) from alerting.owner_call: a bad level is its default
+    ("high", "warn"), bad hours [9, 17]; hours are whole local hours 0-23, sorted, duplicates dropped
+    ([] = no digest); digest_level never above max_level."""
     oc = cfg.get("owner_call") if isinstance((cfg or {}).get("owner_call"), dict) else {}
     lvl = oc.get("max_level")
     lvl = lvl if lvl in LEVELS else DEFAULTS["owner_call"]["max_level"]
     hours = oc.get("digest_hours", DEFAULTS["owner_call"]["digest_hours"])
     if not isinstance(hours, list) or any(isinstance(h, bool) or not isinstance(h, int) or not 0 <= h <= 23 for h in hours):
         hours = DEFAULTS["owner_call"]["digest_hours"]
-    return lvl, sorted(set(hours))
+    dl = oc.get("digest_level")
+    dl = dl if dl in LEVELS else DEFAULTS["owner_call"]["digest_level"]
+    return lvl, sorted(set(hours)), _capped(dl, lvl)
 
 
 def _capped(level, cap):
@@ -842,14 +847,14 @@ def _same_day(a, b):
 
 
 def _sync_owner_digest(data, snap, cfg, now):
-    """owner_call:digest: at each digest hour (once per slot, a late tick catches up once), when an
-    asker's request (not FYI) waited since before it, a fresh alert at max_level (delivered by the
-    tick loop, so quiet hours, retries and the notification controls apply). Acked by a person:
-    nothing more that day. Nothing waiting: resolved. Returns the key when a digest was opened."""
-    cap, hours = owner_call_policy(cfg)
+    """owner_call:digest: at each digest hour (once per slot, a late tick catches up once), when a
+    capped asker's request (is_capped_owner_call: not an FYI, a production gate or a red line, which
+    alert on their own) waited since before it, a fresh alert at digest_level (delivered by the tick
+    loop, so quiet hours, retries and the notification controls apply). Acked by a person: nothing
+    more that day. Nothing waiting: resolved. Returns the key when a digest was opened."""
+    _cap, hours, level = owner_call_policy(cfg)
     calls = [d for d in (snap or {}).get("decisions") or []
-             if isinstance(d, dict) and d.get("status") == "pending" and d.get("kind") == "owner_call"
-             and d.get("fyi") is not True]
+             if isinstance(d, dict) and d.get("status") == "pending" and is_capped_owner_call(d)]
     e = data.get(DIGEST_KEY)
     if not calls:
         if e and not e.get("resolved"):
@@ -865,7 +870,7 @@ def _sync_owner_digest(data, snap, cfg, now):
         return None     # nothing waited at that hour: its own alert has just gone out
     if e and e.get("acked_at") and e.get("acked_by") not in ("auto", "baseline") and _same_day(int(e["acked_at"]), now):
         return None
-    data[DIGEST_KEY] = _open_episode(None, owner_digest_alert(calls, now, cap), now)
+    data[DIGEST_KEY] = _open_episode(None, owner_digest_alert(calls, now, level), now)
     data[DIGEST_KEY]["slot"] = slot
     return DIGEST_KEY
 
