@@ -472,7 +472,8 @@ use `BOARD_TAB_BELL=tmux` to ring only through tmux. To remove it, run `scripts/
   key in `$BOARD_HOME/secrets/`), never the answer text (docs/contract.md, "Session outcomes").
 - **Permission prompts.** The card shows the tool name and a ≤200-char summary of its input, so you
   know what you are allowing. Token-like values in the summary are replaced with `[REDACTED]`.
-  **Allow** or **Deny** makes the operator run `board answer <id> allow|deny --by <you>` and then
+  **Allow** or **Deny** makes the operator run `board answer <id> --answer-file <file> --by <you>`
+  (the file holds `allow` or `deny`) and then
   `board press <CODE> allow|deny --expect <tool_use_id>`. That sends the keystroke through
   `tmux send-keys` only when **every check** passes:
   1. **Authorized** (otherwise exit 4). An approver's `board answer` with the same action is
@@ -1203,19 +1204,28 @@ while the operator session is rate-limited.
 | `info` | FYI (`board-notify send --level info …`) | slack |
 | `warn` (**L1**) | a session needs you, a new decision, usage ≥ 80% | slack **with @-mention** + desktop |
 | `high` (**L2**) | still not acknowledged after 10 min, usage ≥ 90% ("prepare to switch account") | + **email** |
-| `urgent` (**L3**) | not acknowledged after 30 min, a permission prompt not acknowledged after 10 min, a **production gate** (urgent at once), usage ≥ 95%, usage limit hit | + **line**, sns, webhook |
+| `urgent` (**L3**) | not acknowledged after 30 min (not an asker's request, below), a permission prompt not acknowledged after 10 min, a **production gate** (urgent at once), usage ≥ 95%, usage limit hit | + **line**, sns, webhook |
 
 - **Ack stops escalation.** Alerts ack themselves when the decision leaves `pending` (answered
   anywhere), the session leaves needs-you, or the limit episode ends. To ack by hand, run
   `board ack 'session:API:*'` (or `board-notify ack …`). Globs are allowed. Keys look like
-  `decision:<id>`, `session:<code>:needs-you`, `limit:<hit_at>`, `usage:<window>:<threshold>`, and
-  the resource and operator keys below.
+  `decision:<id>`, `owner_call:digest`, `session:<code>:needs-you`, `limit:<hit_at>`,
+  `usage:<window>:<threshold>`, and the resource and operator keys below.
 - **Board link:** with `board_url` (or `BOARD_PUBLIC_URL`) set, each alert links to its item on the
   board (`<board_url>/?d=<decision id>`, `?c=`, `?m=`, or the board root). See "Expose the board on
   your phone" and the contract's "Board links in alerts".
 - **Dedupe:** at most one send per key per level. An alert that is still open is re-sent at the same
   level only after `repeat_minutes` (default 60). Usage alerts fire once per threshold per reset
   window.
+- **Asker requests** (an owner's call that is not an FYI, a production gate or a red line) stop at
+  `owner_call.max_level` (default `high`, never urgent) and are never re-sent: once when they open,
+  once per escalation step. Instead, one digest (`owner_call:digest`, "N asker requests wait for
+  your decision", with the oldest wait; only these capped requests count) goes out at each hour in
+  `owner_call.digest_hours` (default `[9, 17]`, local time; `[]` = none) while any of them has waited
+  since before it, at `owner_call.digest_level` (default `warn`, so no email; never above
+  `max_level`). Ack the digest
+  and it stays quiet for the rest of the day. Production gates, red lines and board asks escalate as
+  before; an FYI is one info notice.
 - **Quiet hours** (off by default): with `quiet_hours: "23:00-08:00"` (local time), only `urgent` is
   delivered. Everything else is held and delivered when quiet hours end, unless it was acked
   meanwhile.
@@ -1288,6 +1298,7 @@ alerting:
   thresholds: [80, 90, 95]    # usage % -> warn / high / urgent
   min_level: {}               # triage floors, e.g. {all: warn, email: high}; `board notify-level` overrides
   presence: {reduce: true, min_level: high, window_seconds: 120, idle_seconds: 900}
+  owner_call: {max_level: high, digest_hours: [9, 17], digest_level: warn}   # asker requests: cap, daily digest
 ```
 
 ### Quieting the board: mute, triage, presence
@@ -1735,7 +1746,7 @@ keys and the installed app. It is a possible future alert channel, not part of t
   `answers/<user id>/d/<decision id>`. The db rule `answers/{self}` lets only that user write
   there, not even the owner. The operator reads answers only under the ids in `approver_ids` (and
   `release_manager_ids` for production), takes the identity from the path, and runs
-  `board answer <decision> <answer> --by <that id>`. An `answered_by` field is never trusted. If an
+  `board answer <decision> --answer-file <file> --by <that id>`. An `answered_by` field is never trusted. If an
   answer is refused (for example, a production gate answered by an approver who is not a release
   manager), the card shows `unauthorized`. That is not final: someone allowed can still answer it.
 - **Messages between sessions are information, not approval.** The only exception is the exact
@@ -1762,6 +1773,15 @@ keys and the installed app. It is a possible future alert channel, not part of t
   and your user account. Beyond that, the operator passes only an id taken from the path of a db
   answer (`answers/<user id>/`), and `board-serve` passes only `local` (any direct request from this machine) or
   a verified Access email.
+- **A session never answers for you.** Under a Claude Code session, `board answer` refuses (exit 4,
+  nothing recorded, audited, a high `guard:answer-impersonation:<id>` alert) unless it is the
+  operator (`BOARD` or `operator.json`'s `operator_session`, told by its process ancestry, not by a
+  code it passes) relaying an Artifact answer with `--answer-file`. board-serve refuses an answer
+  from a loopback client that runs under a session (403 `agent_session`). Your own terminal and
+  your browser are not affected; a command you run inside a Claude Code session with its `!` bash
+  mode is, since it runs under that session (answer on the board or in your own terminal). This is best effort against mistakes and a session acting on a
+  peer's say-so, not a security boundary: a process of your user can detach from its session
+  (`setsid`) (docs/contract.md, "Who may run `board answer`").
 - **Self-hosted board.** `board-serve` binds to 127.0.0.1. Remote access goes only through the
   tunnel listener, and only with a verified Cloudflare Access token (see
   [Two channels](#two-channels-self-hosted-and-artifact-recommended-both)).

@@ -38,6 +38,12 @@ sed -n 's/^ *run: \(\(python3 \)\{0,1\}tests\/.*\)$/\1/p' .github/workflows/ci.y
 
 - Keep `TMPDIR` short (for example a directory under `/tmp`): the tmux tests put sockets there,
   and a long socket path fails.
+- Running the suites from an agent session (a Claude Code session or one of its teammates): the
+  suites that answer decisions set the committee's test mode (`BOARD_COMMITTEE_TEST=1` with a
+  registry of their own), since `board answer` and board-serve's answer route refuse a caller under
+  an agent session. Test mode applies only to a board home under `/tmp/`, so keep `TMPDIR` there.
+  For a page check that answers and does not set it yet, export `BOARD_COMMITTEE_TEST=1
+  CLAUDE_SESSIONS_DIR=$(mktemp -d)` yourself.
 - Some steps set an env var such as `ROLES_REQUIRE_CRYPTO=1` or `APIKEYS_REQUIRE_GITLEAKS=1`, so a
   missing dependency fails there instead of skipping those cases; see the step's `env:`.
 - Page and site checks (`tests/test_page_*.py`, `tests/test_site.py`) need python playwright and

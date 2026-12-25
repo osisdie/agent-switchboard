@@ -14,6 +14,12 @@ Usage:
                                     exit 0 when C may deliver L now, 10 when the notification
                                     controls hold it (logged); used by `board notify`
 
+Asker requests (owner_call, not FYI, not a production gate or red line): their decision alert stops
+at alerting.owner_call.max_level (high) and is never repeated; one digest, owner_call:digest, goes
+out at each of alerting.owner_call.digest_hours ([9, 17], local) from tick() while any of them waited
+since before that hour, at alerting.owner_call.digest_level (warn, never above max_level), until it is
+acked that day (docs/contract.md, "Alerting & escalation").
+
 State:  $BOARD_HOME/alerts.json   {key: {level, first_at, last_at, acked_at, sent:{level: ms}, ...}}
 Log:    $BOARD_HOME/events.jsonl  {ts, type:"alert", key, channel, level, ok, error}
 Config: $BOARD_CONFIG_DIR/.env (channel credentials; the process environment wins) and the
@@ -85,6 +91,11 @@ DEFAULTS = {
     "subject_prefix": "[agent-switchboard]",
     "min_level": {},              # floors {all|channel: level}; `board notify-level` overrides them
     "presence": {"reduce": True, "min_level": "high", "window_seconds": 120, "idle_seconds": 900},
+    # an asker's request (owner_call, not FYI, not a production gate or red line): its own alert
+    # escalates no higher than max_level and never repeats; one digest (owner_call:digest) at each
+    # of digest_hours (local time; [] = none) instead, at digest_level (never above max_level),
+    # until acked that day
+    "owner_call": {"max_level": "high", "digest_hours": [9, 17], "digest_level": "warn"},
 }
 
 ENV_PREFIXES = ("SLACK_", "SMTP_", "ALERT_", "LINE_", "AWS_")
@@ -567,6 +578,7 @@ def _open_episode(prev, alert, now):
         "repeat": alert.get("repeat", True), "resets_at": alert.get("resets_at"),
         "board": alert.get("board"),
         **({"breakthrough": True} if alert.get("breakthrough") else {}),
+        **({"capped": True} if alert.get("capped") else {}),
     }
 
 
@@ -656,11 +668,12 @@ def _deliver(key, e, now, env, cfg, force=False):
 # ------------------------------------------------------------------ public API
 
 def send(level, key, title, body="", url=None, kind=None, escalate=None, repeat=None, resets_at=None,
-         board=None, now=None, env=None, cfg=None, breakthrough=False):
+         board=None, now=None, env=None, cfg=None, breakthrough=False, capped=False):
     """Raise (or re-raise) alert KEY at LEVEL. Never raises; returns a result dict.
 
     breakthrough=True (a reminder the owner set: lib/reminders.py) gets urgent's rule for mutes at
-    any level: a mute without include_urgent does not hold it. Min levels and presence still apply."""
+    any level: a mute without include_urgent does not hold it. Min levels and presence still apply.
+    capped=True (an asker's request: decision_alert) never goes above owner_call.max_level."""
     try:
         if level not in LEVELS:
             raise ValueError("unknown level: %s" % level)
@@ -671,10 +684,14 @@ def send(level, key, title, body="", url=None, kind=None, escalate=None, repeat=
             escalate = key.startswith(("decision:", "session:"))
         if repeat is None:
             repeat = bool(escalate)  # only alerts that can be acked/resolved re-alert
+        if capped:
+            level = _capped(level, owner_call_policy(cfg)[0])
         alert = {"level": level, "title": title, "body": body, "url": url, "kind": kind, "escalate": escalate,
                  "repeat": repeat, "resets_at": resets_at, "board": board}
         if breakthrough:
             alert["breakthrough"] = True
+        if capped:
+            alert["capped"] = True
         with Store() as st:
             e = st.data.get(key)
             if e is None or e.get("acked_at") or e.get("resolved"):
@@ -768,6 +785,99 @@ def needs_you_alert(session, decisions=None):
             "board": permission_decision_id(session, decisions)}
 
 
+def owner_call_policy(cfg):
+    """(max_level, digest_hours, digest_level) from alerting.owner_call: a bad level is its default
+    ("high", "warn"), bad hours [9, 17]; hours are whole local hours 0-23, sorted, duplicates dropped
+    ([] = no digest); digest_level never above max_level."""
+    oc = cfg.get("owner_call") if isinstance((cfg or {}).get("owner_call"), dict) else {}
+    lvl = oc.get("max_level")
+    lvl = lvl if lvl in LEVELS else DEFAULTS["owner_call"]["max_level"]
+    hours = oc.get("digest_hours", DEFAULTS["owner_call"]["digest_hours"])
+    if not isinstance(hours, list) or any(isinstance(h, bool) or not isinstance(h, int) or not 0 <= h <= 23 for h in hours):
+        hours = DEFAULTS["owner_call"]["digest_hours"]
+    dl = oc.get("digest_level")
+    dl = dl if dl in LEVELS else DEFAULTS["owner_call"]["digest_level"]
+    return lvl, sorted(set(hours)), _capped(dl, lvl)
+
+
+def _capped(level, cap):
+    return cap if rank(level) > rank(cap) else level
+
+
+def is_capped_owner_call(d):
+    """An asker's request whose alert is capped: an owner's call that is not an FYI, a production
+    gate or a red line (those keep their own rules)."""
+    return (isinstance(d, dict) and d.get("kind") == "owner_call" and d.get("fyi") is not True
+            and d.get("red_line") is not True and not fleet.is_production(d))
+
+
+DIGEST_KEY = "owner_call:digest"
+
+
+def _fmt_wait(ms):
+    m = max(0, int(ms // 60000))
+    if m >= 1440:
+        return "%dd %dh" % (m // 1440, m % 1440 // 60)
+    return "%dh %dm" % (m // 60, m % 60) if m >= 60 else "%dm" % m
+
+
+def owner_digest_alert(calls, now, level):
+    """One alert for every asker's request waiting (fixed text: a count and the oldest wait, never
+    an asker's label or words)."""
+    n = len(calls)
+    oldest = min(int(d.get("created_at") or now) for d in calls)
+    return {"level": level, "key": DIGEST_KEY, "kind": "digest", "escalate": False, "repeat": False,
+            "title": "%d asker request%s wait%s for your decision" % (n, "" if n == 1 else "s", "s" if n == 1 else ""),
+            "body": "the oldest has waited %s; decide on the board" % _fmt_wait(now - oldest), "url": None}
+
+
+def _digest_slot(hours, now):
+    """Epoch ms of today's latest digest hour at or before now (local time), else None."""
+    t = dt.datetime.fromtimestamp(now / 1000)
+    slot = None
+    for h in hours:
+        s = t.replace(hour=h, minute=0, second=0, microsecond=0)
+        if s <= t:
+            slot = s
+    return int(slot.timestamp() * 1000) if slot else None
+
+
+def _same_day(a, b):
+    return dt.datetime.fromtimestamp(a / 1000).date() == dt.datetime.fromtimestamp(b / 1000).date()
+
+
+def _sync_owner_digest(data, snap, cfg, now):
+    """owner_call:digest: at each digest hour (once per slot, a late tick catches up once), when a
+    capped asker's request (is_capped_owner_call: not an FYI, a production gate or a red line, which
+    alert on their own) waited since before it, a fresh alert at digest_level (delivered by the tick
+    loop, so quiet hours, retries and the notification controls apply). Acked by a person: nothing
+    more that day. Nothing waiting: resolved. Returns the key when a digest was opened."""
+    _cap, hours, level = owner_call_policy(cfg)
+    calls = [d for d in (snap or {}).get("decisions") or []
+             if isinstance(d, dict) and d.get("status") == "pending" and is_capped_owner_call(d)]
+    e = data.get(DIGEST_KEY)
+    if not calls:
+        if e and not e.get("resolved"):
+            e["resolved"] = True
+            if not e.get("acked_at"):
+                e["acked_at"] = now
+                e["acked_by"] = "auto"
+        return None
+    slot = _digest_slot(hours, now)
+    if slot is None or (e and e.get("slot") == slot):
+        return None
+    if not any(int(d.get("created_at") or now) < slot for d in calls):
+        return None     # nothing waited at that hour: its own alert has just gone out
+    # acked by a person: quiet for the rest of the day of the digest they acked (its slot), so a
+    # 17:00 digest acked after midnight never silences the next morning's
+    if e and e.get("acked_at") and e.get("acked_by") not in ("auto", "baseline") \
+            and _same_day(int(e.get("slot") or e["acked_at"]), now):
+        return None
+    data[DIGEST_KEY] = _open_episode(None, owner_digest_alert(calls, now, level), now)
+    data[DIGEST_KEY]["slot"] = slot
+    return DIGEST_KEY
+
+
 def decision_alert(d):
     who = d.get("from") or "?"
     if d.get("kind") == "owner_call" and d.get("fyi") is True:
@@ -779,12 +889,15 @@ def decision_alert(d):
     if d.get("kind") == "owner_call":
         # an asker's message is the owner's call (lib/owner_call.py): escalating until answered (it
         # never times out). Fixed text only: never the asker's label, email or words, even for a
-        # production gate (urgent, kind gate)
+        # production gate (urgent, kind gate). Not a production gate or a red line: capped at
+        # owner_call.max_level and never repeated; the owner_call:digest reminds instead
         prod = fleet.is_production(d)
+        capped = is_capped_owner_call(d)
         return {"level": "urgent" if prod else "warn", "key": "decision:%s" % d.get("id"),
                 "kind": "gate" if prod else "decision", "escalate": True,
                 "title": "An asker's request waits for your decision" + (" (production)" if prod else ""),
-                "body": "decide on the board (the thread shows the request)", "url": None}
+                "body": "decide on the board (the thread shows the request)", "url": None,
+                **({"capped": True, "repeat": False} if capped else {})}
     if fleet.is_production(d):
         return {"level": "urgent", "key": "decision:%s" % d.get("id"), "kind": "gate", "escalate": True,
                 "title": "%s requests PRODUCTION approval" % who,
@@ -932,6 +1045,11 @@ def _sync_snapshot(data, snap, now):
             # a new account-switch episode sends again (one send per episode, not one ever)
             data[a["key"]] = _open_episode(None if a["key"] == ACCOUNT_KEY else e, a, now)
             new.append(a["key"])
+        elif a.get("capped") and not e.get("capped"):
+            # an asker's request alert opened before the cap: capped from now on, never repeated
+            # (an acked one stays acked: the tick skips it)
+            e["capped"] = True
+            e["repeat"] = False
         elif a["key"] == ACCOUNT_KEY and e.get("title") != guard.scrub(a["title"]):
             e.update({"title": guard.scrub(a["title"]), "last_at": now})  # more or fewer sessions: no new send
         elif e.get("board") != a.get("board"):
@@ -1222,16 +1340,20 @@ def tick(now=None, env=None, cfg=None):
         urgent_ms = float(esc.get("urgent", 30)) * 60000
         perm_ms = float(esc.get("permission_urgent", 10)) * 60000
         repeat_ms = float(cfg.get("repeat_minutes") or 0) * 60000
+        oc_cap = owner_call_policy(cfg)[0]
         results = []
         with Store() as st:
             if isinstance(snap, dict):
                 _sync_snapshot(st.data, snap, now)
+                _sync_owner_digest(st.data, snap, cfg, now)
             _sync_usage(st.data, usage, cfg, now)
             _sync_resources(st.data, snap, now)
             _sync_jams(st.data, now)
             for key, e in st.data.items():
                 if e.get("acked_at") or e.get("resolved"):
                     continue
+                if e.get("capped") and rank(e.get("level")) > rank(oc_cap):
+                    e["level"] = oc_cap     # opened above the cap (before it, or the cap was lowered)
                 if e.get("escalate"):
                     age = now - int(e.get("first_at") or now)
                     target = e.get("level") or "warn"
@@ -1241,6 +1363,8 @@ def tick(now=None, env=None, cfg=None):
                         target = "urgent"
                     elif age >= high_ms:
                         target = "high" if rank(target) < rank("high") else target
+                    if e.get("capped"):
+                        target = _capped(target, oc_cap)
                     if rank(target) > rank(e.get("level")):
                         e["level"] = target
                         e["escalated_at"] = now

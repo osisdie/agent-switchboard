@@ -12,9 +12,10 @@ owner-call <id>` (create below) instead:
     (request.note, request.excerpt) and labelled in `context`: the asker's words come last, marked
     untrusted, inside «…» with their own quotes neutralised. It shows in the board's decisions list
     like any board ask, and alerts the owner through the usual decision alert (lib/notify.py
-    decision_alert: warn, escalating until acked; a production gate urgent; never the asker's label
-    or words). It never times out or goes stale (lib/collect.py skips it; `board mark` refuses it):
-    it waits, escalating, until it is answered;
+    decision_alert: warn, escalating until acked, capped at alerting.owner_call.max_level and never
+    repeated (the owner_call:digest reminds instead); a production gate urgent and a red line keep
+    the usual escalation; never the asker's label or words). It never times out or goes stale
+    (lib/collect.py skips it; `board mark` refuses it): it waits until it is answered;
   - sets the message to status "awaiting_owner" (`owner_call: {decision, at, by, away}`): never a
     silent end state while the decision is open;
   - writes a thread note from BOARD ("Waiting for the owner's decision <id>") so the sender sees

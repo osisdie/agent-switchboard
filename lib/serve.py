@@ -143,6 +143,7 @@ import math
 import os
 import re
 import secrets
+import signal
 import subprocess
 import sys
 import tempfile
@@ -2045,6 +2046,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
         option = body.get("option")
         if option is not None and (isinstance(option, bool) or not isinstance(option, int) or not 1 <= option <= 10):
             raise Refused(400, "bad_option", "option must be an option number")
+        # An answer speaks for an approver: on the loopback listener, refused when the client
+        # runs under a Claude Code session (best effort, as for /api/away-decisions and noted;
+        # `board answer` refuses it from an agent session too). Unresolved: allowed, audited.
+        if via == "loopback" and self.client_address[0] in LOOPBACK_PEERS:
+            agent = committee.agent_peer(self.server.home, int(self.client_address[1]), int(self.server.server_address[1]))
+            if agent:
+                self.audit(ident, via, "answer", id=did, result="refused",
+                           reason="the client runs under a Claude Code session")
+                raise Refused(403, "agent_session", "a Claude Code session may not answer for the owner; the owner does")
+            if agent is None:
+                self.audit(ident, via, "answer", id=did, result="peer_unresolved")
         home = self.server.home
         with self.server.write_lock:
             dec = read_json(os.path.join(home, "decisions", did + ".json"))
@@ -3138,6 +3150,10 @@ def watch(home, once=False, tick_s=480):
         time.sleep(POLL_S)
 
 
+def _sigterm(_signum, _frame):
+    raise KeyboardInterrupt
+
+
 def main(argv):
     import argparse
     ap = argparse.ArgumentParser(prog="board-serve", description=__doc__.split("\n\n")[0])
@@ -3206,11 +3222,19 @@ def main(argv):
     for srv in servers[1:]:
         threading.Thread(target=srv.serve_forever, daemon=True).start()
     sys.stderr.write("board-serve: " + "\nboard-serve: ".join(info) + "\n")
+    # $BOARD_HOME/serve.<port>.pid: `board answer` tells this process, its real parent, from a
+    # look-alike (lib/committee.py _is_board_serve). Removed on exit; SIGTERM exits like Ctrl-C.
+    signal.signal(signal.SIGTERM, _sigterm)
     try:
+        try:
+            committee.write_serve_pid(home, cfg["port"])
+        except OSError as exc:
+            log("serve pid file not written: %r" % exc)
         servers[0].serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        committee.remove_serve_pid(home, cfg["port"])
         hub.stop()
         sweep_stop.set()
         for srv in servers[1:]:

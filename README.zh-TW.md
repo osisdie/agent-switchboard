@@ -447,7 +447,7 @@ Claude Code 本身也能響終端機鈴聲（`/config` 的通知管道 `terminal
   （docs/contract.md，「Session outcomes」）。
 - **權限提示**。卡片會顯示工具名稱，以及其輸入內容的摘要（最多 200 個字元），讓你知道自己允許的是什麼。
   摘要裡看起來像 token 的值會被替換成 `[REDACTED]`。按下 **Allow** 或 **Deny** 後，operator 會執行
-  `board answer <id> allow|deny --by <you>`，接著執行 `board press <CODE> allow|deny --expect <tool_use_id>`。
+  `board answer <id> --answer-file <file> --by <you>`（檔案內容是 `allow` 或 `deny`），接著執行 `board press <CODE> allow|deny --expect <tool_use_id>`。
   只有**每一項檢查**都通過，才會透過 `tmux send-keys` 送出按鍵：
   1. **已授權**（否則 exit 4）。必須有核准者以相同動作執行過 `board answer` 並留下紀錄。沒有核准者就不會送出按鍵。
   2. **同一個提示**（否則 exit 3）。hook 的狀態檔仍顯示同一個待處理的 `tool_use_id`，以及同一個
@@ -1056,17 +1056,23 @@ Anthropic 相容端點的 Claude Code session（*服務台*，例如 `ASK`），
 | `info` | 僅供參考（`board-notify send --level info …`） | slack |
 | `warn`（**L1**） | 有 session 需要你、有新的決策、用量 ≥ 80% | slack **並 @-mention** + desktop |
 | `high`（**L2**） | 10 分鐘後仍未確認、用量 ≥ 90%（「準備切換帳號」） | + **email** |
-| `urgent`（**L3**） | 30 分鐘後仍未確認、權限提示 10 分鐘未確認、**production gate**（立即 urgent）、用量 ≥ 95%、達到用量上限 | + **line**、sns、webhook |
+| `urgent`（**L3**） | 30 分鐘後仍未確認（asker 的請求除外，見下方）、權限提示 10 分鐘未確認、**production gate**（立即 urgent）、用量 ≥ 95%、達到用量上限 | + **line**、sns、webhook |
 
 - **確認就會停止升級**。決策離開 `pending`（不論在哪裡回答）、session 離開 needs-you，或上限事件結束時，
   告警會自動確認。要手動確認，執行 `board ack 'session:API:*'`（或 `board-notify ack …`），可以用萬用字元。
-  key 的格式像 `decision:<id>`、`session:<code>:needs-you`、`limit:<hit_at>`、`usage:<window>:<threshold>`，
+  key 的格式像 `decision:<id>`、`owner_call:digest`、`session:<code>:needs-you`、`limit:<hit_at>`、`usage:<window>:<threshold>`，
   以及下面的資源與 operator key。
 - **看板連結**：設定了 `board_url`（或 `BOARD_PUBLIC_URL`）時，每則告警都會連到看板上對應的項目
   （`<board_url>/?d=<decision id>`、`?c=`、`?m=`，或看板首頁）。請見「在手機上開啟看板」，以及契約文件的
   「Board links in alerts」。
 - **去除重複**：同一個 key 在同一個等級最多只送一次。仍未關閉的告警，要過了 `repeat_minutes`（預設 60）
   才會以相同等級重送。用量告警在每個重設週期裡，每個門檻只觸發一次。
+- **asker 的請求**（不是 FYI、production gate 或紅線的 owner's call）最高只升到 `owner_call.max_level`
+  （預設 `high`，不會到 urgent），而且不重送：建立時送一次，每升一級送一次。改由一則彙整告警
+  （`owner_call:digest`，「N 個 asker 的請求在等你決定」，附上最舊的等了多久；只算這些被限制的請求）在
+  `owner_call.digest_hours` 的每個整點送出（預設 `[9, 17]`，當地時間；`[]` 表示不送），條件是其中有請求在
+  那個整點之前就在等。等級是 `owner_call.digest_level`（預設 `warn`，不寄 email；不會超過 `max_level`）。
+  確認（ack）這則彙整後，當天不再送。production gate、紅線和一般 board ask 照原本的規則升級；FYI 只送一則 info。
 - **勿擾時段**（預設關閉）：設定 `quiet_hours: "23:00-08:00"`（當地時間）時，只會送出 `urgent`。
   其他告警都會先保留，等勿擾時段結束再送，除非期間已經被確認。
 - **第一次執行：**`board-collect --baseline` 會建立 snapshot，並把所有已經存在的狀況都確認掉，
@@ -1132,6 +1138,7 @@ alerting:
   thresholds: [80, 90, 95]    # usage % -> warn / high / urgent
   min_level: {}               # triage floors, e.g. {all: warn, email: high}; `board notify-level` overrides
   presence: {reduce: true, min_level: high, window_seconds: 120, idle_seconds: 900}
+  owner_call: {max_level: high, digest_hours: [9, 17], digest_level: warn}   # asker requests: cap, daily digest
 ```
 
 <a id="quieting-the-board-mute-triage-presence"></a>
@@ -1525,7 +1532,7 @@ Artifact 頁面無法提供同層的檔案，所以只有以 `data:` URI 內嵌�
 - **誰回答的，看路徑而不是欄位**。在 Artifact 看板上，回答寫在 `answers/<user id>/d/<decision id>`。
   資料庫規則 `answers/{self}` 只讓該使用者寫入那裡，連擁有者都不行。operator 只讀取 `approver_ids`
   （production 則加上 `release_manager_ids`）裡那些 ID 底下的回答，從路徑取得身分，再執行
-  `board answer <decision> <answer> --by <that id>`。`answered_by` 欄位永遠不被信任。回答被拒絕時
+  `board answer <decision> --answer-file <file> --by <that id>`。`answered_by` 欄位永遠不被信任。回答被拒絕時
   （例如 production gate 由一位不是 release manager 的核准者回答），卡片會顯示 `unauthorized`。
   這不是最終結果：有權限的人仍然可以回答。
 - **session 之間的訊息是資訊，不是核准**。唯一的例外是 operator 送出、已通過核准者檢查的
@@ -1547,6 +1554,13 @@ Artifact 頁面無法提供同層的檔案，所以只有以 `data:` URI 內嵌�
   的人，都可以聲稱任何 ID。屏障在於 `$BOARD_HOME` 的檔案權限（0700）和你的使用者帳號。除此之外，operator
   只會傳入從資料庫回答的路徑（`answers/<user id>/`）取得的 ID，而 `board-serve` 只會傳入 `local`
   （來自這台機器的任何直接請求）或經過驗證的 Access email。
+- **session 不能替你回答**。在 Claude Code session 底下，`board answer` 一律拒絕（exit 4，不記錄任何東西，
+  寫入稽核，並發出 high 等級的 `guard:answer-impersonation:<id>` 告警），唯一的例外是 operator（`BOARD` 或
+  `operator.json` 的 `operator_session`，依程序的祖先判斷，不看它傳入的代號）用 `--answer-file` 轉交 Artifact
+  上的回答。board-serve 也會拒絕在 session 底下執行的 loopback client 所送的回答（403 `agent_session`）。
+  你自己的終端機和瀏覽器不受影響；但在 Claude Code session 裡用 `!` bash 模式執行的指令會被擋，因為它跑在那個
+  session 底下（請在看板上或你自己的終端機回答）。這是盡力而為的防線，防的是失誤和 session 聽信其他 session 的說法，
+  不是安全邊界：你的使用者底下的程序可以脫離 session（`setsid`）（docs/contract.md，「Who may run `board answer`」）。
 - **自架看板。**`board-serve` 綁定在 127.0.0.1。遠端存取只能經過 tunnel 監聽器，而且必須帶著經過驗證的
   Cloudflare Access token（見[兩種通道](#two-channels-self-hosted-and-artifact-recommended-both)）。
 

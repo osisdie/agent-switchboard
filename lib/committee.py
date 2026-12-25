@@ -57,6 +57,9 @@ CLI (through `board away decisions ...` and `board advise relay ...`):
                                        (a change that lets the committee decide more is refused,
                                        exit 4, when any ancestor process is a Claude Code session)
   committee.py verify CODE             exit 0 when this command runs inside session CODE, else 4
+  committee.py answer-guard [--parent PID] [--relay]
+                                       may `board answer` run here: exit 0 (board-serve, the owner's
+                                       terminal, the operator's relay), 4 under any other session
   committee.py canon NAME...           each name's fleet code, one per line (an alias is its code);
                                        exit 3 when one is not a fleet.yaml session (named on stderr)
   committee.py relay [ID] [--json]     committee decisions waiting to be relayed (the operator's)
@@ -72,6 +75,7 @@ import os
 import pwd
 import re
 import shlex
+import stat
 import subprocess
 import sys
 import time
@@ -91,6 +95,7 @@ BY = "committee"                  # answered_by of a committee decision: never a
 BY_RE = re.compile(r"(board:)?[A-Za-z0-9][A-Za-z0-9@._+:-]{0,199}")
 CODE_RE = advice.CODE_RE
 TEST_ENV = "BOARD_COMMITTEE_TEST"
+OPERATOR = "BOARD"                # the operator's usual code (operator.json operator_session counts too)
 TEST_ROOTS = ("/tmp/", "/private/tmp/", "/var/folders/")
 # the relay's own phrases never appear inside an answer (a recommendation can't fake the suffix)
 STRIP_RE = re.compile(r"\(\s*by\s+(?:committee\s+consensus\s+while\s+owner\s+away\s*:?|owner\s+on\s+board\s*\)?)", re.I)
@@ -153,8 +158,14 @@ def test_mode(home):
     default = os.path.realpath(os.path.join(_real_home(), ".agent-switchboard")) + "/"
     if real == default or not real.startswith(TEST_ROOTS):
         return False
-    # the board's own files stay inside it: a symlink out to a real board is not a test board
-    for name in (advice.DIR, "decisions", FILE, "owner-away"):
+    # the board's own files stay inside it: any top-level entry (decisions, tasks, messages,
+    # events.jsonl, alerts.json, ...) that resolves out of it, to a real board, is not a test board
+    try:
+        names = os.listdir(home)
+    except OSError:
+        names = []
+    for name in set(names) | {advice.DIR, "decisions", FILE, "owner-away", "tasks", "messages", "events.jsonl",
+                              "alerts.json"}:
         path = os.path.join(home, name)
         if os.path.lexists(path) and not (os.path.realpath(path) + "/").startswith(real):
             return False
@@ -195,9 +206,36 @@ def _argv(pid):
         return []
 
 
+CLAUDE_PROGRAMS = ("claude", "claude.exe")
+CLAUDE_PACKAGE = "/@anthropic-ai/claude-code"   # also @anthropic-ai/claude-code-<platform>
+CLAUDE_VERSIONS = re.compile(r"/claude/versions/[0-9][^/]*$")  # the native installer: .../claude/versions/<version>
+
+
+def _exe(pid):
+    """The resolved path of PID's executable (/proc/<pid>/exe), else None (gone, no /proc, not ours)."""
+    try:
+        exe = os.readlink("/proc/%d/exe" % int(pid))
+    except (OSError, ValueError):
+        return None
+    return exe[:-len(" (deleted)")] if exe.endswith(" (deleted)") else exe
+
+
 def _is_claude(pid):
-    """The process is Claude Code: its program or script (argv[0] or argv[1]) names claude."""
-    return any("claude" in a.lower() for a in _argv(pid)[:2])
+    """The process is Claude Code, by its program (argv[0]) or its executable (/proc/<pid>/exe; without
+    /proc, argv[0] alone): named claude or claude.exe, a native-installer version
+    (.../claude/versions/<version>), or in the claude-code package (also its script, node .../cli.js).
+    Never a substring of a path: a checkout or a home directory whose path holds "claude" is not one."""
+    return _claude_argv(_argv(pid), _exe(pid))
+
+
+def _claude_argv(argv, exe=None):
+    argv = [a for a in (argv or []) if isinstance(a, str)]
+    progs = [p.replace("\\", "/") for p in (argv[:1] + ([exe] if exe else []))]
+    for p in progs:
+        low = p.lower()
+        if os.path.basename(low) in CLAUDE_PROGRAMS or CLAUDE_VERSIONS.search(low) or CLAUDE_PACKAGE in low:
+            return True
+    return any(CLAUDE_PACKAGE in a.replace("\\", "/").lower() for a in argv[1:2])
 
 
 def _ancestors(limit=32, start=None):
@@ -221,16 +259,31 @@ def _registered(home, pid):
     return reg
 
 
-def caller_session(home):
-    """The session this command runs in: the first ancestor with a registry entry (as `board resolve
-    --from` finds it), by its tmux session name, else its registered name; None when there is none."""
-    for pid in _ancestors():
+def _caller_reg(home, start=None):
+    for pid in _ancestors(start=start):
         reg = _registered(home, pid)
         if reg is not None:
-            t = str(reg.get("tmux") or "").split(":")[0]
-            n = reg.get("name") if isinstance(reg.get("name"), str) else ""
-            return t or n or None
+            return reg
     return None
+
+
+def caller_session(home, start=None):
+    """The session this command runs in: the first ancestor with a registry entry (as `board resolve
+    --from` finds it), by its tmux session name, else its registered name; None when there is none."""
+    reg = _caller_reg(home, start)
+    if reg is None:
+        return None
+    t = str(reg.get("tmux") or "").split(":")[0]
+    n = reg.get("name") if isinstance(reg.get("name"), str) else ""
+    return t or n or None
+
+
+def caller_tmux(home, start=None):
+    """The tmux session of that first registered ancestor (its registry's tmux field), else None:
+    never its registered name, which a session can choose (/rename)."""
+    reg = _caller_reg(home, start)
+    t = str((reg or {}).get("tmux") or "").split(":")[0]
+    return t or None
 
 
 def verify(home, code):
@@ -249,6 +302,154 @@ def agent_ancestor(home, start=None):
         if _registered(home, pid) is not None or (not test_mode(home) and _is_claude(pid)):
             return True
     return False
+
+
+SERVE_PID_GLOB = "serve.*.pid"     # $BOARD_HOME/serve.<port>.pid, one per board-serve listening on that home
+
+
+def serve_pid_path(home, port):
+    return os.path.join(home, "serve.%d.pid" % int(port))
+
+
+def _start_mark(pid):
+    """When PID started, to tell a reused pid: its start time in clock ticks since boot from
+    /proc/<pid>/stat (an int), else, without /proc (macOS), "ps:" + `ps -o lstart=`; None when PID is
+    gone or a zombie, or neither can be read."""
+    import actions  # noqa: PLC0415
+    st = actions._proc_stat(pid)  # noqa: SLF001
+    if st is not None:
+        return None if st[0] in ("Z", "X") else st[1]
+    if os.path.isdir("/proc/self"):
+        return None                  # /proc is there and the pid is not: gone
+    try:
+        r = subprocess.run(["ps", "-o", "stat=,lstart=", "-p", str(int(pid))], capture_output=True, text=True,
+                           timeout=5, check=False, env=dict(os.environ, LC_ALL="C", TZ="UTC"))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    out = r.stdout.strip()
+    if r.returncode != 0 or not out or out.startswith("Z"):
+        return None
+    parts = out.split(None, 1)
+    return "ps:" + parts[1].strip() if len(parts) == 2 else None
+
+
+def write_serve_pid(home, port):
+    """board-serve records itself ({pid, procStart, port}, 0600) so `board answer` can tell its real
+    parent from a process that only looks like it (lib/serve.py main; removed when it stops)."""
+    path = serve_pid_path(home, port)
+    tmp = "%s.tmp.%d" % (path, os.getpid())
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(tmp)               # a leftover of this pid (never followed: O_EXCL | O_NOFOLLOW below)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump({"pid": os.getpid(), "procStart": _start_mark(os.getpid()), "port": int(port)}, fh)
+        os.replace(tmp, path)
+    except BaseException:            # a SIGTERM (KeyboardInterrupt) mid-write leaves no tmp file behind
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+    return path
+
+
+def remove_serve_pid(home, port):
+    """Remove this process's own serve.<port>.pid (never another instance's that replaced it)."""
+    path = serve_pid_path(home, port)
+    rec = advice.read_json(path)
+    if isinstance(rec, dict) and rec.get("pid") == os.getpid():
+        with contextlib.suppress(OSError):
+            os.remove(path)
+
+
+def _serve_recorded(home, pid):
+    """A $BOARD_HOME/serve.<port>.pid (a regular file of this user, not a link) names PID, and PID's
+    start time (_start_mark) matches its procStart (a reused pid is another process)."""
+    mark = _start_mark(pid)
+    if mark is None:
+        return False
+    for path in glob.glob(os.path.join(home, SERVE_PID_GLOB)):
+        try:
+            ls = os.lstat(path)
+        except OSError:
+            continue
+        if not stat.S_ISREG(ls.st_mode) or ls.st_uid != os.getuid():
+            continue
+        rec = advice.read_json(path)
+        if isinstance(rec, dict) and rec.get("pid") == pid and isinstance(rec.get("procStart"), (int, str)) \
+                and not isinstance(rec.get("procStart"), bool) and rec["procStart"] == mark:
+            return True
+    return False
+
+
+def _is_board_serve(pid, home=None):
+    """PID is a board-serve listener on this board home: recorded in $BOARD_HOME/serve.<port>.pid with
+    a matching start time (_serve_recorded), its executable a python, running this checkout's
+    lib/serve.py and not --watch (which answers nothing). board-serve checks who answers before it
+    runs `board answer` (approvers, owners, and on the loopback listener agent_peer), so its own child
+    is not refused for the agent session it may have been started from. A process that only looks
+    like it (exec -a, a script of the same name) has neither the recorded pid nor its start time.
+    Best effort: within one OS user nothing here is a boundary."""
+    if not isinstance(pid, int) or pid <= 1:
+        return False
+    if not _serve_recorded(fleet.board_home() if home is None else home, pid):
+        return False
+    argv = _argv(pid)
+    if not argv or "--watch" in argv:
+        return False
+    try:
+        exe = os.path.basename(os.readlink("/proc/%d/exe" % pid))
+    except OSError:
+        if os.path.isdir("/proc/self"):
+            return False
+        exe = os.path.basename(argv[0])     # no /proc (macOS): its program as ps shows it
+    if not exe.startswith("python"):
+        return False
+    serve = os.path.realpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), "serve.py"))
+    for a in argv[1:3]:
+        if a.startswith("-"):
+            continue
+        if not os.path.isabs(a):
+            try:
+                a = os.path.join(os.readlink("/proc/%d/cwd" % pid), a)
+            except OSError:
+                return False
+        return os.path.realpath(a) == serve
+    return False
+
+
+def operator_codes(home):
+    """The operator's codes: BOARD, and operator.json's operator_session (as `board advise digest`)."""
+    out = {OPERATOR}
+    op = advice.read_json(os.path.join(home, "operator.json"))
+    if isinstance(op, dict) and isinstance(op.get("operator_session"), str) and CODE_RE.fullmatch(op["operator_session"]):
+        out.add(op["operator_session"])
+    return out
+
+
+def answer_guard(home, parent=None, relay=False):
+    """May this `board answer` run? -> (allowed, via, session).
+
+    via: "board-serve" (the direct parent is board-serve, which checked the identity and, on the
+    loopback listener, the client), "terminal" (no ancestor is a Claude Code session: the owner's own
+    terminal), "operator" (the tmux session in the registry entry of the caller's first registered
+    ancestor, as `board resolve --from` finds it, never its registered name or what it claims, is
+    the operator: BOARD or operator.json's operator_session, and this is the relay form:
+    --answer-file, nothing else). The walk starts at PARENT (bin/board's parent).
+    Refused: "operator-not-relay" (the operator, another form), "agent-session" (any other session,
+    or a Claude Code ancestor without a registry entry). Best effort, like agent_ancestor."""
+    if parent is not None and _is_board_serve(parent, home):
+        return True, "board-serve", None
+    # from bin/board's parent up: never this python or bin/board itself (their own paths say nothing)
+    start = parent if isinstance(parent, int) and parent > 1 else None
+    if not agent_ancestor(home, start=start):
+        return True, "terminal", None
+    found = caller_session(home, start=start)
+    tmux = caller_tmux(home, start=start)
+    if tmux:
+        m, _codes = canon_map()
+        if canon(m, tmux) in {canon(m, c) for c in operator_codes(home)}:
+            return (True, "operator", tmux) if relay else (False, "operator-not-relay", tmux)
+    return False, "agent-session", found
 
 
 def _loopback_hex(addr):
@@ -844,6 +1045,24 @@ def main(argv):
             return 2
         ok, found = verify(home, rest[0])
         print(found or "none")
+        return 0 if ok else 4
+    if cmd == "answer-guard":
+        # committee.py answer-guard [--parent PID] [--relay]: bin/board's cmd_answer (exit 0: "VIA
+        # [SESSION]"; exit 4: "REASON [SESSION]"). --parent is the CLI's own parent ($PPID).
+        parent, as_relay, i = None, False, 0
+        while i < len(rest):
+            if rest[i] == "--parent" and i + 1 < len(rest) and rest[i + 1].isdigit():
+                parent = int(rest[i + 1])
+                i += 2
+            elif rest[i] == "--relay":
+                as_relay = True
+                i += 1
+            else:
+                sys.stderr.write("usage: committee.py answer-guard [--parent PID] [--relay]\n")
+                return 2
+        ok, via, found = answer_guard(home, parent, as_relay)
+        found = found if isinstance(found, str) and CODE_RE.fullmatch(found) else ("?" if found else "")
+        print(("%s %s" % (via, found)).strip())
         return 0 if ok else 4
     if cmd == "_decide":
         if len(rest) != 1 or not advice.DEC_RE.fullmatch(rest[0]):

@@ -11,6 +11,8 @@
 #                                              --ref: where it came from (follows)
 #   board decisions [--status S] [--json]      list decisions
 #   board answer ID ANSWER|--answer-file PATH --by WHO [--option N]
+#                                              (under an agent session: only the operator, with
+#                                              --answer-file; anyone else exit 4)
 #   board answer ID --options I,J|--form-file PATH --by WHO
 #                                              a form of several questions: one option per
 #                                              question, or free text for some (JSON by file)
@@ -208,7 +210,8 @@
 # Exit codes: 0 ok, 1 error (`away status`: the owner is not away), 2 usage (also an unknown
 #             option to `away status`; `answer --option N` whose label is not ANSWER),
 #             3 press refused: screen/state mismatch (no keys sent),
-#             4 refused: not authorized (answer: not an approver; press: no approver's answer;
+#             4 refused: not authorized (answer: not an approver, or under an agent session that is
+#             not the operator relaying with --answer-file; press: no approver's answer;
 #             consensus: not a participant, or --from is not this tmux session;
 #             discuss: --from is not the session this runs in),
 #             5 press stopped part-way (free text: some keys sent, Enter not pressed),
@@ -381,6 +384,9 @@ sub_usage() {  # sub_usage COMMAND [SUBCOMMAND]
         echo "  mark a decision answered. WHO must be in approvers (production gate or stage:"
         echo "  release_managers, falling back to approvers). Otherwise the decision is marked"
         echo "  unauthorized and the command exits 4. No approvers configured = refused (fails closed)."
+        echo "  Under an agent session: refused (exit 4, nothing written, audited, alerted) unless it is the"
+        echo "  operator (BOARD or operator.json's operator_session, told by process ancestry) relaying with"
+        echo "  --answer-file and nothing else. The owner's terminal and board-serve are not affected."
         echo "  For a gate decision, these answers count as approved (case-insensitive, whole answer):"
         local w out=""
         for w in "${APPROVE_WORDS[@]}"; do out="${out:+$out, }$w"; done
@@ -876,6 +882,45 @@ allowed_by() {
   grep -qxF -- "$2" <<<"$allowed"
 }
 
+# answer_guard ID FROM_FILE OPTION OPTIONS FORM_FILE — `board answer` speaks for an approver, so an
+# agent session must not run it as one (lib/committee.py answer_guard). Allowed: board-serve's own
+# child (it checked the identity and its loopback client), no Claude Code ancestor (the owner's
+# terminal), or the operator (BOARD / operator.json's operator_session, found by process ancestry,
+# never by a claimed code) relaying an Artifact answer by --answer-file and nothing else. Anyone
+# else: exit 4 before anything is written, audited, alerted (high, guard:answer-impersonation:ID).
+# Best effort, not a security boundary: a process can leave its ancestry (setsid, double fork).
+answer_guard() {
+  local relay=() out rc
+  [ "$2" = 1 ] && [ -z "$3" ] && [ -z "$4" ] && [ -z "$5" ] && relay=(--relay)
+  out="$(python3 "$REPO/lib/committee.py" answer-guard --parent "$PPID" ${relay[@]+"${relay[@]}"} 2>/dev/null)"; rc=$?
+  [ "$rc" = 0 ] && return 0
+  if [ "$rc" != 4 ]; then
+    # the check itself failed (python missing, a crash): fail closed, but say what happened
+    log_event "$(jq -cn --arg id "$1" --argjson rc "$rc" --argjson now "$(now_ms)" \
+      '{ts: $now, type: "guard", action: "answer-check-failed", id: $id, result: "refused", rc: $rc}')"
+    "$REPO/bin/board-notify" send --level high --key "guard:answer-check-failed:$1" --board "$1" \
+      --title "The board answer guard check failed" \
+      --body "board answer refused, nothing recorded: the agent-session check could not run (exit $rc)" >/dev/null 2>&1 || true
+    echo "board answer: refused — the guard check failed (exit $rc); nothing recorded. Answer on the board, or try again" >&2
+    exit 4
+  fi
+  local reason="${out%% *}" sess=""
+  [ "$out" != "$reason" ] && sess="${out#* }"
+  [ -n "$reason" ] || reason="unknown"
+  log_event "$(jq -cn --arg id "$1" --arg r "$reason" --arg s "$sess" --argjson now "$(now_ms)" \
+    '{ts: $now, type: "guard", action: "answer-impersonation", id: $id, result: "refused", reason: $r}
+      + (if $s == "" then {} else {session: $s} end)')"
+  "$REPO/bin/board-notify" send --level high --key "guard:answer-impersonation:$1" --board "$1" \
+    --title "A session tried to answer a decision for an approver" \
+    --body "$( [ -n "$sess" ] && printf 'session %s; ' "$sess")refused, nothing recorded (board answer under an agent session)" >/dev/null 2>&1 || true
+  if [ "$reason" = operator-not-relay ]; then
+    echo "board answer: refused — the operator relays an answer only with --answer-file (the Artifact answer as it is: no --option, --options or --form-file); nothing recorded" >&2
+  else
+    echo "board answer: refused — this runs under an agent session (${sess:-unregistered}); only the owner answers (on the board, or in the owner's own terminal), and the operator relays Artifact answers; nothing recorded" >&2
+  fi
+  exit 4
+}
+
 cmd_answer() {
   need_jq
   # board answer ID [ID...] --noted --by WHO: the owner has seen an owner's call (lib/owner_call.py
@@ -891,9 +936,10 @@ cmd_answer() {
   elif [ $# -ge 2 ]; then shift 2; else set --; fi
   # --answer-file PATH: the answer from a file, so untrusted text (a db answer the operator mirrors)
   # never goes through a shell argument.
+  local from_file=0
   if [ "$answer" = --answer-file ]; then
     [ -n "${1:-}" ] && [ -f "$1" ] && [ -r "$1" ] || die "answer: --answer-file needs a readable file"
-    answer="$(cat -- "$1")"; shift
+    answer="$(cat -- "$1")"; shift; from_file=1
   fi
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -908,6 +954,7 @@ cmd_answer() {
   [ -n "$id" ] && { [ -n "$answer" ] || [ -n "$options" ] || [ -n "$form_file" ]; } && [ -n "$by" ] || { sub_usage answer >&2; exit 2; }
   local f; f="$(dec_path "$id")"
   [ -f "$f" ] || die "no such decision: $id"
+  answer_guard "$id" "$from_file" "$option" "$options" "$form_file"
   # "committee" is the committee's own identity (lib/committee.py, under the away/consensus lock):
   # never an approver's, whatever fleet.yaml says. Refused before anything is written.
   if [ "$(tr '[:upper:]' '[:lower:]' <<<"$by")" = committee ]; then

@@ -16,6 +16,9 @@ export BOARD_HOME="$T/home"
 export CLAUDE_JSON="$T/claude.json"
 export BOARD_CONFIG_DIR="$T/config"
 export CLAUDE_SESSIONS_DIR="$T/sessions"
+# `board answer` refuses under an agent session (lib/committee.py answer_guard): the committee's test
+# mode (a board home under /tmp, this registry) keeps these tests runnable from one.
+export BOARD_COMMITTEE_TEST=1
 export CLAUDE_SETTINGS="$T/settings.json"
 python3 "$REPO/tests/fake_proc.py" "$T/proc" && export BOARD_PROC_ROOT="$T/proc"
 unset TMUX_PANE TMUX BOARD_PUBLIC_URL BOARD_NOW_MS
