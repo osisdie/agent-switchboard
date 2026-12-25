@@ -28,7 +28,10 @@ for k in list(os.environ):
     if k.startswith(("SLACK_", "SMTP_", "ALERT_", "LINE_", "AWS_", "BOARD_NOW")) or k in ("TMUX", "TMUX_PANE",
                                                                                         "BOARD_PUBLIC_URL"):
         os.environ.pop(k, None)
-os.environ.update({"BOARD_HOME": HOME, "BOARD_CONFIG_DIR": CFG, "ALERT_DESKTOP": "0"})
+# `board answer` refuses under an agent session (lib/committee.py answer_guard): the committee's test
+# mode (this board home under /tmp, a registry of its own) keeps this runnable from one.
+os.environ.update({"BOARD_HOME": HOME, "BOARD_CONFIG_DIR": CFG, "ALERT_DESKTOP": "0", "BOARD_COMMITTEE_TEST": "1",
+                   "CLAUDE_SESSIONS_DIR": os.path.join(TMP, "sessions")})
 
 import advice  # noqa: E402
 import committee  # noqa: E402
@@ -867,6 +870,136 @@ class OwnerCall(unittest.TestCase):
                 os.remove(reg)
             srv.terminate()
             srv.wait(10)
+
+    def test_16_alert_cap_and_digest(self):
+        """An asker's request alerts at most at owner_call.max_level and never repeats; one digest
+        (owner_call:digest) at each digest hour reminds instead. Production gates, red lines and
+        board asks keep their rules; an FYI stays one info notice."""
+        import time as _time
+        snap_p, al_p = os.path.join(HOME, "snapshot.json"), os.path.join(HOME, "alerts.json")
+        saved = {}
+        for p in (snap_p, al_p):
+            if os.path.exists(p):
+                with open(p, encoding="utf-8") as fh:
+                    saved[p] = fh.read()
+        tz = os.environ.get("TZ")
+        os.environ["TZ"] = "UTC"
+        _time.tzset()
+        H, MIN = 3600 * 1000, 60 * 1000
+        day = 1767571200000                          # 2026-01-05 00:00 UTC
+
+        def dec(i, created, **kw):
+            return dict({"id": "d-%d-oc%d" % (created, i), "kind": "owner_call", "status": "pending",
+                         "from": ANN, "created_at": created, "question": "Owner's call"}, **kw)
+
+        def snap(*ds):
+            with open(snap_p, "w", encoding="utf-8") as fh:
+                json.dump({"generated_at": 1, "sessions": [], "decisions": list(ds)}, fh)
+
+        def tick(now, **oc):
+            cfg = notify.load_config()
+            cfg["owner_call"] = dict(cfg["owner_call"], **oc)
+            cfg["quiet_hours"] = None
+            return notify.tick(now=now, env={}, cfg=cfg)
+
+        try:
+            if os.path.exists(al_p):
+                os.remove(al_p)
+            t0 = day + 5 * H
+            oc = dec(1, t0)
+            prod = dec(2, t0, gate="production")
+            red = dec(3, t0, red_line=True)
+            fyi = dec(4, t0, fyi=True)
+            ask = {"id": "d-%d-ask1" % t0, "kind": "question", "status": "pending", "from": "API",
+                   "created_at": t0, "question": "Ship?", "options": ["yes", "no"]}
+            snap(oc, prod, red, fyi, ask)
+            k = {n: "decision:%s" % d["id"] for n, d in (("oc", oc), ("prod", prod), ("red", red), ("fyi", fyi),
+                                                         ("ask", ask))}
+            tick(t0 + MIN)
+            a = alerts()
+            self.assertEqual((a[k["oc"]]["level"], a[k["oc"]].get("capped"), a[k["oc"]]["repeat"]), ("warn", True, False))
+            self.assertEqual((a[k["prod"]]["level"], a[k["red"]]["level"], a[k["ask"]]["level"]), ("urgent", "warn", "warn"))
+            self.assertNotIn("capped", a[k["prod"]])
+            self.assertNotIn("capped", a[k["red"]])
+            self.assertEqual((a[k["fyi"]]["level"], a[k["fyi"]]["repeat"]), ("info", False))
+            tick(t0 + 40 * MIN)
+            a = alerts()
+            self.assertEqual(a[k["oc"]]["level"], "high", "an asker's request stops at max_level")
+            self.assertEqual((a[k["red"]]["level"], a[k["ask"]]["level"], a[k["prod"]]["level"]),
+                             ("urgent", "urgent", "urgent"), "red lines, gates and board asks escalate as before")
+            sent_oc, sent_ask = dict(a[k["oc"]]["sent"]), dict(a[k["ask"]]["sent"])
+            self.assertEqual(sorted(sent_oc), ["high", "warn"])
+            tick(t0 + 40 * MIN + 2 * H)
+            a = alerts()
+            self.assertEqual(a[k["oc"]]["sent"], sent_oc, "sent once on creation and once on escalation, never again")
+            self.assertGreater(a[k["ask"]]["sent"]["urgent"], sent_ask["urgent"], "a board ask still repeats")
+            self.assertEqual(sorted(a[k["fyi"]]["sent"]), ["info"])
+            # the digest: at 09:00 (the requests waited since 05:00), at max_level, fixed text
+            self.assertNotIn(notify.DIGEST_KEY, alerts())
+            r = tick(day + 9 * H + 5 * MIN)
+            g = alerts()[notify.DIGEST_KEY]
+            self.assertEqual((g["level"], g["title"]), ("high", "3 asker requests wait for your decision"))
+            self.assertEqual(g["body"], "the oldest has waited 4h 5m; decide on the board")
+            self.assertNotIn(ANN, g["title"] + g["body"])
+            self.assertIn(notify.DIGEST_KEY, [x.get("key") for x in r])
+            first = g["sent"]["high"]
+            tick(day + 10 * H)
+            self.assertEqual(alerts()[notify.DIGEST_KEY]["sent"]["high"], first, "once per digest hour")
+            # acked by the owner: nothing more that day; the next day it comes again
+            notify.ack(notify.DIGEST_KEY, now=day + 11 * H, by="board:local")
+            tick(day + 17 * H + MIN)
+            self.assertEqual(alerts()[notify.DIGEST_KEY]["sent"]["high"], first, "acked: not again that day")
+            tick(day + 24 * H + 9 * H + MIN)
+            g = alerts()[notify.DIGEST_KEY]
+            self.assertEqual((g["acked_at"], g["sent"]["high"]), (None, day + 33 * H + MIN))
+            self.assertEqual(g["body"], "the oldest has waited 1d 4h; decide on the board")
+            # max_level is configurable (the digest and the requests follow it); an FYI alone is no digest
+            tick(day + 24 * H + 17 * H + MIN, max_level="warn")
+            a = alerts()
+            self.assertEqual((a[k["oc"]]["level"], a[notify.DIGEST_KEY]["level"]), ("warn", "warn"))
+            # nothing waiting: the digest is resolved and not sent
+            snap(fyi, ask)
+            tick(day + 48 * H + 9 * H + MIN)
+            self.assertTrue(alerts()[notify.DIGEST_KEY]["resolved"])
+            # a request that came after the digest hour waits for the next one
+            late = dec(5, day + 48 * H + 10 * H)
+            snap(late)
+            tick(day + 48 * H + 11 * H)
+            self.assertTrue(alerts()[notify.DIGEST_KEY]["resolved"])
+            tick(day + 48 * H + 17 * H)
+            g = alerts()[notify.DIGEST_KEY]
+            self.assertEqual((g.get("resolved"), g["title"]), (False, "1 asker request waits for your decision"))
+            # digest_hours [] : no digest
+            tick(day + 72 * H + 9 * H + MIN, digest_hours=[])
+            self.assertEqual(alerts()[notify.DIGEST_KEY]["slot"], day + 48 * H + 17 * H)
+            self.assertEqual(notify.owner_call_policy({"owner_call": {"max_level": "loud", "digest_hours": [9, 25]}}),
+                             ("high", [9, 17]))
+            # an alert opened before the cap: capped, never repeated; an acked one stays acked
+            snap(oc, red)
+            now = day + 96 * H
+            al = notify.read_json(al_p)
+            al[k["oc"]] = {"level": "urgent", "first_at": t0, "last_at": t0, "acked_at": None, "resolved": False,
+                           "sent": {"warn": t0, "high": t0 + 10 * MIN, "urgent": now - 2 * H}, "title": "t", "body": "",
+                           "kind": "decision", "escalate": True, "repeat": True}
+            al[k["red"]] = dict(al[k["oc"]], acked_at=now - H, acked_by="board:local")
+            notify.write_json_atomic(al_p, al)
+            tick(now)
+            a = alerts()
+            self.assertEqual((a[k["oc"]]["level"], a[k["oc"]]["capped"], a[k["oc"]]["repeat"]), ("high", True, False))
+            self.assertEqual(a[k["oc"]]["sent"], al[k["oc"]]["sent"], "an old open alert is not sent again")
+            self.assertEqual((a[k["red"]]["acked_at"], a[k["red"]]["sent"]), (now - H, al[k["red"]]["sent"]))
+        finally:
+            for p in (snap_p, al_p):
+                if p in saved:
+                    with open(p, "w", encoding="utf-8") as fh:
+                        fh.write(saved[p])
+                elif os.path.exists(p):
+                    os.remove(p)
+            if tz is None:
+                os.environ.pop("TZ", None)
+            else:
+                os.environ["TZ"] = tz
+            _time.tzset()
 
     def test_08_page_keys(self):
         """board-serve serves the fields the page needs (owner_call, notices)."""

@@ -26,6 +26,10 @@ import subprocess
 import sys
 import tempfile
 import time
+# `board answer` refuses under an agent session (lib/committee.py answer_guard): the committee's
+# test mode (a board home under /tmp, a registry of its own) keeps this runnable from one.
+os.environ.setdefault("BOARD_COMMITTEE_TEST", "1")
+os.environ.setdefault("CLAUDE_SESSIONS_DIR", os.path.join(tempfile.gettempdir(), "sb-no-sessions-%d" % os.getpid()))
 
 REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 PAGE = "file://" + os.path.join(REPO, "artifact", "board.html")

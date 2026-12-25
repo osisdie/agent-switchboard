@@ -2045,6 +2045,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
         option = body.get("option")
         if option is not None and (isinstance(option, bool) or not isinstance(option, int) or not 1 <= option <= 10):
             raise Refused(400, "bad_option", "option must be an option number")
+        # An answer speaks for an approver: on the loopback listener, refused when the client
+        # runs under a Claude Code session (best effort, as for /api/away-decisions and noted;
+        # `board answer` refuses it from an agent session too). Unresolved: allowed, audited.
+        if via == "loopback" and self.client_address[0] in LOOPBACK_PEERS:
+            agent = committee.agent_peer(self.server.home, int(self.client_address[1]), int(self.server.server_address[1]))
+            if agent:
+                self.audit(ident, via, "answer", id=did, result="refused",
+                           reason="the client runs under a Claude Code session")
+                raise Refused(403, "agent_session", "a Claude Code session may not answer for the owner; the owner does")
+            if agent is None:
+                self.audit(ident, via, "answer", id=did, result="peer_unresolved")
         home = self.server.home
         with self.server.write_lock:
             dec = read_json(os.path.join(home, "decisions", did + ".json"))

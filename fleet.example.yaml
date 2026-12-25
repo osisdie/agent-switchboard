@@ -336,6 +336,10 @@ sessions:
 #     min_level: high
 #     window_seconds: 120       # a heartbeat at most this old
 #     idle_seconds: 900         # and an interaction at most this old (0 = no idle limit)
+#   owner_call:                 # an asker's request (not FYI, a production gate or a red line)
+#     max_level: high           # its alert escalates no higher, and is never re-sent
+#     digest_hours: [9, 17]     # one "N asker requests wait" digest at these local hours ([] = none);
+#                               # acked: quiet for the rest of the day
 # Urgent always breaks through mutes and presence, unless a mute has --include-urgent.
 
 # Reminders (lib/reminders.py; `board remind`, the board's ⏰ Reminders panel): the owner's own alarms.

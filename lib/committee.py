@@ -57,6 +57,9 @@ CLI (through `board away decisions ...` and `board advise relay ...`):
                                        (a change that lets the committee decide more is refused,
                                        exit 4, when any ancestor process is a Claude Code session)
   committee.py verify CODE             exit 0 when this command runs inside session CODE, else 4
+  committee.py answer-guard [--parent PID] [--relay]
+                                       may `board answer` run here: exit 0 (board-serve, the owner's
+                                       terminal, the operator's relay), 4 under any other session
   committee.py canon NAME...           each name's fleet code, one per line (an alias is its code);
                                        exit 3 when one is not a fleet.yaml session (named on stderr)
   committee.py relay [ID] [--json]     committee decisions waiting to be relayed (the operator's)
@@ -91,6 +94,7 @@ BY = "committee"                  # answered_by of a committee decision: never a
 BY_RE = re.compile(r"(board:)?[A-Za-z0-9][A-Za-z0-9@._+:-]{0,199}")
 CODE_RE = advice.CODE_RE
 TEST_ENV = "BOARD_COMMITTEE_TEST"
+OPERATOR = "BOARD"                # the operator's usual code (operator.json operator_session counts too)
 TEST_ROOTS = ("/tmp/", "/private/tmp/", "/var/folders/")
 # the relay's own phrases never appear inside an answer (a recommendation can't fake the suffix)
 STRIP_RE = re.compile(r"\(\s*by\s+(?:committee\s+consensus\s+while\s+owner\s+away\s*:?|owner\s+on\s+board\s*\)?)", re.I)
@@ -249,6 +253,66 @@ def agent_ancestor(home, start=None):
         if _registered(home, pid) is not None or (not test_mode(home) and _is_claude(pid)):
             return True
     return False
+
+
+def _is_board_serve(pid):
+    """PID is this checkout's board-serve listener: a python process running lib/serve.py (not
+    --watch, which answers nothing). board-serve checks who answers before it runs `board answer`
+    (approvers, owners, and on the loopback listener agent_peer), so its own child is not refused
+    for the agent session it may have been started from. Best effort: argv can be forged."""
+    if not isinstance(pid, int) or pid <= 1:
+        return False
+    argv = _argv(pid)
+    if not argv or "--watch" in argv:
+        return False
+    try:
+        exe = os.path.basename(os.readlink("/proc/%d/exe" % pid))
+    except OSError:
+        exe = os.path.basename(argv[0])
+    if not exe.startswith("python"):
+        return False
+    serve = os.path.realpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), "serve.py"))
+    for a in argv[1:3]:
+        if a.startswith("-"):
+            continue
+        if not os.path.isabs(a):
+            try:
+                a = os.path.join(os.readlink("/proc/%d/cwd" % pid), a)
+            except OSError:
+                return False
+        return os.path.realpath(a) == serve
+    return False
+
+
+def operator_codes(home):
+    """The operator's codes: BOARD, and operator.json's operator_session (as `board advise digest`)."""
+    out = {OPERATOR}
+    op = advice.read_json(os.path.join(home, "operator.json"))
+    if isinstance(op, dict) and isinstance(op.get("operator_session"), str) and CODE_RE.fullmatch(op["operator_session"]):
+        out.add(op["operator_session"])
+    return out
+
+
+def answer_guard(home, parent=None, relay=False):
+    """May this `board answer` run? -> (allowed, via, session).
+
+    via: "board-serve" (the direct parent is board-serve, which checked the identity and, on the
+    loopback listener, the client), "terminal" (no ancestor is a Claude Code session: the owner's own
+    terminal), "operator" (the caller's session, found by process ancestry and the session registry
+    as `board resolve --from` finds it, never by what it claims, is the operator: BOARD or
+    operator.json's operator_session, and this is the relay form: --answer-file, nothing else).
+    Refused: "operator-not-relay" (the operator, another form), "agent-session" (any other session,
+    or a Claude Code ancestor without a registry entry). Best effort, like agent_ancestor."""
+    if parent is not None and _is_board_serve(parent):
+        return True, "board-serve", None
+    if not agent_ancestor(home):
+        return True, "terminal", None
+    found = caller_session(home)
+    if found:
+        m, _codes = canon_map()
+        if canon(m, found) in {canon(m, c) for c in operator_codes(home)}:
+            return (True, "operator", found) if relay else (False, "operator-not-relay", found)
+    return False, "agent-session", found
 
 
 def _loopback_hex(addr):
@@ -844,6 +908,24 @@ def main(argv):
             return 2
         ok, found = verify(home, rest[0])
         print(found or "none")
+        return 0 if ok else 4
+    if cmd == "answer-guard":
+        # committee.py answer-guard [--parent PID] [--relay]: bin/board's cmd_answer (exit 0: "VIA
+        # [SESSION]"; exit 4: "REASON [SESSION]"). --parent is the CLI's own parent ($PPID).
+        parent, as_relay, i = None, False, 0
+        while i < len(rest):
+            if rest[i] == "--parent" and i + 1 < len(rest) and rest[i + 1].isdigit():
+                parent = int(rest[i + 1])
+                i += 2
+            elif rest[i] == "--relay":
+                as_relay = True
+                i += 1
+            else:
+                sys.stderr.write("usage: committee.py answer-guard [--parent PID] [--relay]\n")
+                return 2
+        ok, via, found = answer_guard(home, parent, as_relay)
+        found = found if isinstance(found, str) and CODE_RE.fullmatch(found) else ("?" if found else "")
+        print(("%s %s" % (via, found)).strip())
         return 0 if ok else 4
     if cmd == "_decide":
         if len(rest) != 1 or not advice.DEC_RE.fullmatch(rest[0]):

@@ -382,6 +382,47 @@ eq "  best effort: a busy lock never fails the mark" "$rc/$(df "$d23" .status)" 
 eq "  logged as marked without the lock" "$(lastev mark '.id + "/" + (.lock // "-")')" "$d23/skipped"
 eq "  a mark that got the lock says nothing about it" "$(jq -s -r --arg d "$d20" '[.[] | select(.type == "mark" and .id == $d)] | last | (.lock // "-")' "$BOARD_HOME/events.jsonl")" "-"
 
+# ---------------------------------------------------------------- board answer under an agent session
+echo "answer guard:"
+"$B" away off --by OPS >/dev/null 2>&1
+alert_of() { jq -r --arg k "$1" '.[$k] | if . == null then "none" else .level end' "$BOARD_HOME/alerts.json" 2>/dev/null || echo none; }
+printf 'Ship it.' > "$T/ans.txt"
+dg1="$("$B" ask --from API "Ship the guard?")"
+in_session QA "$B" answer "$dg1" "Ship it." --by local >"$T/g.out" 2>&1; rc=$?
+eq "a session answering for an approver: exit 4, nothing written" "$rc/$(df "$dg1" '.status + "|" + (.answered_by // "null") + "|" + (.answer // "null")')" "4/pending|null|null"
+grep -q "runs under an agent session (QA)" "$T/g.out" && ok "  says why" || bad "  says why" "$(cat "$T/g.out")"
+eq "  audited" "$(lastev guard '.action + "/" + .id + "/" + .reason + "/" + .session')" "answer-impersonation/$dg1/agent-session/QA"
+eq "  alerted (high)" "$(alert_of "guard:answer-impersonation:$dg1")" "high"
+in_session QA "$B" answer "$dg1" --answer-file "$T/ans.txt" --by local >/dev/null 2>&1; rc=$?
+eq "  --answer-file does not help a session that is not the operator" "$rc/$(df "$dg1" .status)" "4/pending"
+in_session web-main "$B" answer "$dg1" --answer-file "$T/ans.txt" --by local >/dev/null 2>&1; rc=$?
+eq "  an alias session neither" "$rc/$(df "$dg1" .status)" "4/pending"
+dgp="$("$B" ask --from API "Production?" --gate production)"
+in_session QA "$B" answer "$dgp" approve --by local >/dev/null 2>&1; rc=$?
+eq "  a production gate neither" "$rc/$(df "$dgp" .status)" "4/pending"
+in_session BOARD "$B" answer "$dg1" "Ship it." --by local >"$T/g.out" 2>&1; rc=$?
+eq "the operator without --answer-file: exit 4, nothing written" "$rc/$(df "$dg1" .status)/$(lastev guard .reason)" "4/pending/operator-not-relay"
+grep -q "relays an answer only with --answer-file" "$T/g.out" && ok "  says how to relay" || bad "  says how to relay" "$(cat "$T/g.out")"
+in_session BOARD "$B" answer "$dg1" --answer-file "$T/ans.txt" --by local --option 1 >/dev/null 2>&1; rc=$?
+eq "  --answer-file with --option: still refused" "$rc/$(df "$dg1" .status)" "4/pending"
+in_session BOARD "$B" answer "$dg1" --answer-file "$T/ans.txt" --by local >/dev/null 2>&1; rc=$?
+eq "the operator's relay (--answer-file): answered" "$rc/$(df "$dg1" '.status + "|" + .answered_by + "|" + .answer')" "0/answered|local|Ship it."
+dg2="$("$B" ask --from API "Ops relay?")"
+in_session OPS "$B" answer "$dg2" --answer-file "$T/ans.txt" --by local >/dev/null 2>&1; rc=$?
+eq "operator.json names no other operator: OPS is refused" "$rc/$(df "$dg2" .status)" "4/pending"
+printf '{"heartbeat_at": 1, "version": "t", "operator_session": "OPS"}\n' > "$BOARD_HOME/operator.json"
+in_session OPS "$B" answer "$dg2" --answer-file "$T/ans.txt" --by local >/dev/null 2>&1; rc=$?
+eq "  operator.json's operator_session relays" "$rc/$(df "$dg2" .status)" "0/answered"
+rm -f "$BOARD_HOME/operator.json"
+in_session QA env OPERATOR=BOARD "$B" answer "$dgp" approve --by local >/dev/null 2>&1; rc=$?
+eq "  the session is found by ancestry, never by a claim" "$rc" "4"
+dg3="$("$B" ask --from API "Owner's terminal?")"
+"$B" answer "$dg3" "Yes." --by local >/dev/null 2>&1; rc=$?
+eq "the owner's terminal (no session among the ancestors): answered" "$rc/$(df "$dg3" '.status + "|" + .answer')" "0/answered|Yes."
+eq "  answer-guard says terminal" "$(python3 "$REPO/lib/committee.py" answer-guard; echo "rc=$?")" "terminal
+rc=0"
+"$B" away on --by OPS --said "away again" >/dev/null 2>&1
+
 # ---------------------------------------------------------------- the loopback API
 echo "loopback API:"
 PORT="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
@@ -399,6 +440,31 @@ code="$(in_session QA post '{"mode": "owner_final"}')"
 eq "  tightening from it: allowed" "$code" "200"
 code="$(post '{"mode": "committee", "red_lines": "committee"}')"
 eq "  the owner's client (no session among its ancestors): allowed" "$code/$("$B" away decisions status --json | jq -r '.mode + "/" + .red_lines')" "200/committee/committee"
+pa() { curl -s -o "$T/post.json" -w '%{http_code}' -X POST -H 'Content-Type: application/json' -H 'X-Board: 1' \
+  -H "Origin: http://127.0.0.1:$PORT" --data "$2" "http://127.0.0.1:$PORT/api/decisions/$1/answer"; }
+dg4="$("$B" ask --from API "Answer on the page?")"
+code="$(in_session QA pa "$dg4" '{"answer": "Yes."}')"
+eq "an answer POST from a client under a session: 403 agent_session, untouched" "$code/$(jq -r .error "$T/post.json" 2>/dev/null)/$(df "$dg4" .status)" \
+  "403/agent_session/pending"
+eq "  audited" "$(jq -s -r --arg d "$dg4" '[.[] | select(.action == "answer" and .id == $d)] | last | .result + "/" + .reason' "$BOARD_HOME/events.jsonl")" \
+  "refused/the client runs under a Claude Code session"
+code="$(pa "$dg4" '{"answer": "Yes."}')"
+eq "  the owner's browser (no session among its ancestors): answered" "$code/$(df "$dg4" '.status + "|" + .answered_by')" "200/answered|local"
+# board-serve started from a session (fleet-up run in one, say): its own `board answer` child is not
+# refused for that ancestor; board-serve checked the identity and its client itself
+PORT2="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
+( p="$BASHPID"; pst="$(python3 -c 'import sys; d = open("/proc/%s/stat" % sys.argv[1]).read(); print(d[d.rindex(")") + 2:].split()[19])' "$p")"
+  printf '{"pid":%d,"sessionId":"s-srv","name":"WEB","procStart":"%s"}\n' "$p" "$pst" > "$CLAUDE_SESSIONS_DIR/$p.json"
+  exec "$REPO/bin/board-serve" --port "$PORT2" --quiet >/dev/null 2>&1 ) &
+SRV2=$!
+for _ in $(seq 1 50); do curl -s -o /dev/null "http://127.0.0.1:$PORT2/" && break; sleep 0.1; done
+dg5="$("$B" ask --from API "Served from a session?")"
+code="$(curl -s -o "$T/post.json" -w '%{http_code}' -X POST -H 'Content-Type: application/json' -H 'X-Board: 1' \
+  -H "Origin: http://127.0.0.1:$PORT2" --data '{"answer": "Yes."}' "http://127.0.0.1:$PORT2/api/decisions/$dg5/answer")"
+eq "board-serve under a session: the owner's browser still answers" "$code/$(df "$dg5" '.status + "|" + .answered_by')" "200/answered|local"
+eq "  board-serve is told by its process" "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import committee as c
+print(c._is_board_serve(int(sys.argv[2])), c._is_board_serve(int(sys.argv[3])))' "$REPO/lib" "$SRV2" "$$")" "True False"
+kill "$SRV2" 2>/dev/null; wait "$SRV2" 2>/dev/null; rm -f "$CLAUDE_SESSIONS_DIR/$SRV2.json"
 eq "loopback addresses: 127.x, ::1 and ::ffff:127.x only" "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import committee as c
 print(",".join(str(c._loopback_hex(a)) for a in ("0100007F", "0200007F", "0101A8C0", "00000000000000000000000001000000",
       "0000000000000000FFFF00000100007F", "0000000000000000FFFF00000101A8C0", "00000000000000000000000000000000")))' "$REPO/lib")" \
