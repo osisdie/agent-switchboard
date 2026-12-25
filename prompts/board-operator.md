@@ -192,7 +192,8 @@ the user id come from db paths and match fixed patterns, so they are safe as arg
 
 **This is the only form you may use.** `board answer` speaks for an approver, so under an agent
 session it runs only for the operator (BOARD, or `operator.json`'s `operator_session`, told by
-your process ancestry and the session registry, not by any code you pass) relaying with
+your process ancestry and the tmux session in your session registry entry, not by any code you
+pass or your session's name: run the operator in a tmux session of that name) relaying with
 `--answer-file` and nothing else: no positional answer, no `--option`, `--options` or
 `--form-file`. Any other form from you, and any `board answer` from another session, is refused
 with **exit 4** before anything is written, audited (`answer-impersonation`) and alerted

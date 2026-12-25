@@ -1778,7 +1778,8 @@ keys and the installed app. It is a possible future alert channel, not part of t
   operator (`BOARD` or `operator.json`'s `operator_session`, told by its process ancestry, not by a
   code it passes) relaying an Artifact answer with `--answer-file`. board-serve refuses an answer
   from a loopback client that runs under a session (403 `agent_session`). Your own terminal and
-  your browser are not affected. This is best effort against mistakes and a session acting on a
+  your browser are not affected; a command you run inside a Claude Code session with its `!` bash
+  mode is, since it runs under that session (answer on the board or in your own terminal). This is best effort against mistakes and a session acting on a
   peer's say-so, not a security boundary: a process of your user can detach from its session
   (`setsid`) (docs/contract.md, "Who may run `board answer`").
 - **Self-hosted board.** `board-serve` binds to 127.0.0.1. Remote access goes only through the

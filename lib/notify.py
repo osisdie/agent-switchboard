@@ -868,7 +868,10 @@ def _sync_owner_digest(data, snap, cfg, now):
         return None
     if not any(int(d.get("created_at") or now) < slot for d in calls):
         return None     # nothing waited at that hour: its own alert has just gone out
-    if e and e.get("acked_at") and e.get("acked_by") not in ("auto", "baseline") and _same_day(int(e["acked_at"]), now):
+    # acked by a person: quiet for the rest of the day of the digest they acked (its slot), so a
+    # 17:00 digest acked after midnight never silences the next morning's
+    if e and e.get("acked_at") and e.get("acked_by") not in ("auto", "baseline") \
+            and _same_day(int(e.get("slot") or e["acked_at"]), now):
         return None
     data[DIGEST_KEY] = _open_episode(None, owner_digest_alert(calls, now, level), now)
     data[DIGEST_KEY]["slot"] = slot

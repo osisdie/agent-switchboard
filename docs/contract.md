@@ -434,11 +434,11 @@ right after it finds the decision and before it reads or writes anything else:
 
 | caller | how it is told | result |
 |---|---|---|
-| board-serve (the page's answer route) | the CLI's direct parent (`$PPID`) is named by a `$BOARD_HOME/serve.<port>.pid` (a regular file of this user) whose `procStart` matches that pid's start time in `/proc/<pid>/stat` (a reused pid is another process), its `/proc/<pid>/exe` is a python, and its command line runs this checkout's `lib/serve.py`, not `--watch` | allowed: board-serve checked the identity and, on the loopback listener, the client (below) |
-| the owner's own terminal | no ancestor process is a Claude Code session (the walk `board away decisions` uses: a registered session, or a process whose program names `claude`) | allowed |
-| the operator relaying an Artifact answer | the caller's session, found by ancestry (the first ancestor with a registry entry that describes that very process, as `board resolve --from` finds it; never a claimed code or `TMUX`), is `BOARD` or `operator.json`'s `operator_session` (an alias counts as its code), **and** the answer comes by `--answer-file` with no `--option`, `--options` or `--form-file` | allowed |
+| board-serve (the page's answer route) | the CLI's direct parent (`$PPID`) is named by a `$BOARD_HOME/serve.<port>.pid` (a regular file of this user) whose `procStart` matches that pid's start time (`/proc/<pid>/stat`; without `/proc`, `ps -o lstart`; a reused pid is another process), its executable is a python (`/proc/<pid>/exe`, else its argv[0]), and its command line runs this checkout's `lib/serve.py`, not `--watch` | allowed: board-serve checked the identity and, on the loopback listener, the client (below) |
+| the owner's own terminal | from the CLI's parent up (never the CLI or its python helper themselves), no ancestor process is a Claude Code session: a registered one, or a process whose argv[0] is named `claude` / `claude.exe` or whose program or script lies in the `@anthropic-ai/claude-code` package (a checkout or home path that merely contains "claude" does not count) | allowed |
+| the operator relaying with a file | the **tmux session** in the registry entry of the caller's first registered ancestor (the entry must describe that very process, as `board resolve --from` checks; never its registered name, a claimed code or `TMUX`) is `BOARD` or `operator.json`'s `operator_session` (an alias counts as its code), **and** the answer comes by `--answer-file` with no `--option`, `--options` or `--form-file`. The guard can tell only that the operator sends an answer in that form, not that the text really came from the Artifact db: the operator prompt is what keeps it to answers read from `answers/<userId>/d/<id>` | allowed |
 | the operator in any other form | as above, another form (a positional answer, a form) | refused: exit 4, reason `operator-not-relay` |
-| any other agent session (teammates, and a Claude Code ancestor without a registry entry) | | refused: exit 4, reason `agent-session` |
+| any other agent session | a Claude Code ancestor whose registry entry has another tmux session or none, or a Claude Code ancestor without a registry entry. A teammate in its own tmux pane has no registry entry and is not under the lead's process: refused. An in-process teammate runs inside its lead's process, so a teammate of the operator counts as the operator (same process, same registry entry) | refused: exit 4, reason `agent-session` |
 
 board-serve writes `serve.<port>.pid` (`{pid, procStart, port}`, 0600) once it listens and removes
 it when it stops (Ctrl-C or SIGTERM; only its own record, never one another instance wrote since).
@@ -454,15 +454,30 @@ it would add files and cleanup for little.
 
 A refusal writes nothing to the decision, appends `{type: "guard", action: "answer-impersonation",
 id, result: "refused", reason, session?}` to `events.jsonl` and raises the high alert
-`guard:answer-impersonation:<id>` (fixed text and the session code, never `--by`). `--noted` has its
+`guard:answer-impersonation:<id>` (fixed text and the session code, never `--by`). When the check
+itself fails (its helper exits with anything but 0 or 4: python missing, a crash), `board answer`
+still refuses (exit 4, nothing written: fails closed), logs `{type: "guard", action:
+"answer-check-failed", id, rc}` and raises `guard:answer-check-failed:<id>` (high, "The board answer
+guard check failed") instead.
+
+**Without `/proc`** (macOS): the ancestry is walked with `ps`, a Claude Code process is still told by
+its argv, and board-serve's record by `ps -o lstart`, so the owner's terminal and board-serve's child
+pass, and a session is refused, as on Linux. A registry entry can't be matched to its process
+there (no start time in ticks), so nobody counts as the operator: the Artifact relay is refused
+(fail closed), like `board resolve --from`. `--noted` has its
 own, stricter rule (never under an agent session, the operator included: "Message routing", owner's
 call). board-serve refuses an answer (`POST /api/decisions/<id>/answer`) from a loopback client that
 runs under a Claude Code session the same way (403 `agent_session`), so a session cannot go round the
 CLI through the local listener. The committee never runs `board answer` (it decides under
 `consensus.lock` in `lib/committee.py`). **Best effort, not a security boundary**, like every
 ancestry check here: a process of the same user can leave its ancestry (`setsid`, a double fork),
-write a registry file, `operator.json` or a `serve.<port>.pid` naming itself. It guards against a session answering
-for the owner by mistake or on a peer's say-so. Test mode (`BOARD_COMMITTEE_TEST`, "Committee
+write a registry file, `operator.json` or a `serve.<port>.pid` naming itself, or run the real
+`lib/serve.py` with code of its own injected (a `sitecustomize` module on its path, `PYTHONINSPECT`,
+`-i`): such a process is a board-serve to every check here. On the loopback listener a client whose
+process can't be told (`peer_unresolved`) is allowed, because a browser on the Windows side of WSL
+reaches board-serve through the WSL port relay and has no process here to look up; refusing it
+would lock the owner out. It guards against a session answering for the owner by mistake or on a
+peer's say-so. Test mode (`BOARD_COMMITTEE_TEST`, "Committee
 decisions") applies: tests stand in for sessions with a registry of their own.
 
 ### Session outcomes: settling a pane prompt from the session's own report
@@ -2690,8 +2705,11 @@ Levels and the default routing (overridable in fleet.yaml under `alerting.routes
   above `max_level`), not escalating, not repeated. The collector's `notify.tick()` opens it (no other process), and it is
   delivered like any alert: quiet hours hold it until they end, the notification controls apply, a
   failed delivery is retried. A slot missed while the collector was down is sent once, late, never
-  twice. Acked by a person (`board-notify ack owner_call:digest`, or the board): nothing more that
-  local day. Nothing waiting: resolved, nothing sent. A bad `max_level` reads as `high`, a bad
+  twice. Acked by a person (`board-notify ack owner_call:digest`, or the board): nothing more on the
+  local day of the digest that was acked (its slot: a 17:00 digest acked after midnight leaves the
+  next morning's alone). An automatic ack (`auto`, `baseline`) does not count. Any local process may
+  ack it, sessions included (`board-notify ack` checks no identity, like every ack); a session that
+  acks it only silences the reminder for that day, never the requests' own alerts or the board. Nothing waiting: resolved, nothing sent. A bad `max_level` reads as `high`, a bad
   `digest_level` as `warn`, bad hours as `[9, 17]`. Production gates, red lines, board asks, desk forwards and FYIs (one info notice)
   keep their rules. An owner's call alert opened before this rule is capped on the next tick and not
   sent again at a level it was already sent at; an acked one stays acked.

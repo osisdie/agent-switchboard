@@ -1558,7 +1558,8 @@ Artifact 頁面無法提供同層的檔案，所以只有以 `data:` URI 內嵌�
   寫入稽核，並發出 high 等級的 `guard:answer-impersonation:<id>` 告警），唯一的例外是 operator（`BOARD` 或
   `operator.json` 的 `operator_session`，依程序的祖先判斷，不看它傳入的代號）用 `--answer-file` 轉交 Artifact
   上的回答。board-serve 也會拒絕在 session 底下執行的 loopback client 所送的回答（403 `agent_session`）。
-  你自己的終端機和瀏覽器不受影響。這是盡力而為的防線，防的是失誤和 session 聽信其他 session 的說法，
+  你自己的終端機和瀏覽器不受影響；但在 Claude Code session 裡用 `!` bash 模式執行的指令會被擋，因為它跑在那個
+  session 底下（請在看板上或你自己的終端機回答）。這是盡力而為的防線，防的是失誤和 session 聽信其他 session 的說法，
   不是安全邊界：你的使用者底下的程序可以脫離 session（`setsid`）（docs/contract.md，「Who may run `board answer`」）。
 - **自架看板。**`board-serve` 綁定在 127.0.0.1。遠端存取只能經過 tunnel 監聽器，而且必須帶著經過驗證的
   Cloudflare Access token（見[兩種通道](#two-channels-self-hosted-and-artifact-recommended-both)）。

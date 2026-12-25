@@ -894,6 +894,16 @@ answer_guard() {
   [ "$2" = 1 ] && [ -z "$3" ] && [ -z "$4" ] && [ -z "$5" ] && relay=(--relay)
   out="$(python3 "$REPO/lib/committee.py" answer-guard --parent "$PPID" ${relay[@]+"${relay[@]}"} 2>/dev/null)"; rc=$?
   [ "$rc" = 0 ] && return 0
+  if [ "$rc" != 4 ]; then
+    # the check itself failed (python missing, a crash): fail closed, but say what happened
+    log_event "$(jq -cn --arg id "$1" --argjson rc "$rc" --argjson now "$(now_ms)" \
+      '{ts: $now, type: "guard", action: "answer-check-failed", id: $id, result: "refused", rc: $rc}')"
+    "$REPO/bin/board-notify" send --level high --key "guard:answer-check-failed:$1" --board "$1" \
+      --title "The board answer guard check failed" \
+      --body "board answer refused, nothing recorded: the agent-session check could not run (exit $rc)" >/dev/null 2>&1 || true
+    echo "board answer: refused — the guard check failed (exit $rc); nothing recorded. Answer on the board, or try again" >&2
+    exit 4
+  fi
   local reason="${out%% *}" sess=""
   [ "$out" != "$reason" ] && sess="${out#* }"
   [ -n "$reason" ] || reason="unknown"

@@ -56,7 +56,7 @@ jq -n '{generated_at: 1, sessions: (["API", "WEB", "QA", "OPS"] | map({code: ., 
 RELAY_RE='^\[BOARD decision (d-[0-9]+-[0-9a-f]+)\] (.+) \(by committee consensus while owner away: [A-Za-z0-9][A-Za-z0-9_.-]*(, [A-Za-z0-9][A-Za-z0-9_.-]*)+(; red line(: production gate)?)?\)$'
 
 # in_session CODE CMD... — run CMD as if inside session CODE: this script's process gets a session
-# registry entry (as Claude Code writes one, procStart included), removed afterwards. Every board
+# registry entry (as Claude Code writes one in tmux session CODE, procStart included), removed afterwards. Every board
 # process it starts has this script as an ancestor, which is what `board resolve --from` and the
 # committee's verify() look for.
 PST="$(python3 -c 'import sys; d = open("/proc/%s/stat" % sys.argv[1]).read(); print(d[d.rindex(")") + 2:].split()[19])' "$$")"
@@ -64,7 +64,7 @@ REG="$CLAUDE_SESSIONS_DIR/$$.json"
 in_session() {
   local c="$1" rc
   shift
-  printf '{"pid":%d,"sessionId":"s-%s","name":"%s","procStart":"%s"}\n' "$$" "$c" "$c" "$PST" > "$REG"
+  printf '{"pid":%d,"sessionId":"s-%s","name":"%s","tmux":"%s:0.0","procStart":"%s"}\n' "$$" "$c" "$c" "$c" "$PST" > "$REG"
   "$@"; rc=$?
   rm -f "$REG"
   return "$rc"
@@ -421,6 +421,97 @@ dg3="$("$B" ask --from API "Owner's terminal?")"
 eq "the owner's terminal (no session among the ancestors): answered" "$rc/$(df "$dg3" '.status + "|" + .answer')" "0/answered|Yes."
 eq "  answer-guard says terminal" "$(python3 "$REPO/lib/committee.py" answer-guard; echo "rc=$?")" "terminal
 rc=0"
+# the operator is told by the registry's tmux session, never by its name
+dg7="$("$B" ask --from API "Named BOARD, not in tmux?")"
+printf '{"pid":%d,"sessionId":"s-n","name":"BOARD","procStart":"%s"}\n' "$$" "$PST" > "$REG"
+"$B" answer "$dg7" --answer-file "$T/ans.txt" --by local >/dev/null 2>&1; rc=$?
+rm -f "$REG"
+eq "a session named BOARD with no tmux session in its registry entry: exit 4" "$rc/$(df "$dg7" .status)/$(lastev guard .reason)" "4/pending/agent-session"
+# the operator relays only by file: a form by --options or --form-file is refused; a permission prompt
+# or a pane question relayed by file passes
+dgf="d-$(date +%s)000-pf$$"
+jq -n --arg id "$dgf" '{id: $id, kind: "question", source: "pane", from: "API", status: "pending", created_at: 1,
+  tool_use_id: "tu_pf", question: "Two things", options: [], pressable: true,
+  questions: [{question: "Color?", header: "Color", options: [{label: "Red"}, {label: "Blue"}]},
+              {question: "Size?", header: "Size", options: [{label: "S"}, {label: "L"}]}]}' > "$BOARD_HOME/decisions/$dgf.json"
+in_session BOARD "$B" answer "$dgf" --options 1,2 --by local >/dev/null 2>&1; rc=$?
+eq "the operator answering a form by --options: exit 4 (operator-not-relay)" "$rc/$(df "$dgf" .status)/$(lastev guard .reason)" "4/pending/operator-not-relay"
+printf '[{"question_index": 0, "option": 1}, {"question_index": 1, "option": 2}]' > "$T/form.json"
+in_session BOARD "$B" answer "$dgf" --form-file "$T/form.json" --by local >/dev/null 2>&1; rc=$?
+eq "  by --form-file: exit 4" "$rc/$(df "$dgf" .status)/$(lastev guard .reason)" "4/pending/operator-not-relay"
+dgq="d-$(date +%s)000-pq$$"
+jq -n --arg id "$dgq" '{id: $id, kind: "question", source: "pane", from: "API", status: "pending", created_at: 1,
+  tool_use_id: "tu_pq", question: "Color?", options: ["Red", "Blue"], pressable: true,
+  questions: [{question: "Color?", header: "Color", options: [{label: "Red"}, {label: "Blue"}]}]}' > "$BOARD_HOME/decisions/$dgq.json"
+printf 'Blue' > "$T/blue.txt"
+in_session BOARD "$B" answer "$dgq" --answer-file "$T/blue.txt" --by local >/dev/null 2>&1; rc=$?
+eq "  a pane question relayed by file: answered" "$rc/$(df "$dgq" '.status + "|" + .answer')" "0/answered|Blue"
+dgp2="d-$(date +%s)000-pp$$"
+jq -n --arg id "$dgp2" '{id: $id, kind: "permission", from: "API", status: "pending", created_at: 1,
+  tool_use_id: "tu_pp", tool_name: "Bash", summary: "ls"}' > "$BOARD_HOME/decisions/$dgp2.json"
+printf 'allow' > "$T/allow.txt"
+in_session BOARD "$B" answer "$dgp2" --answer-file "$T/allow.txt" --by local >/dev/null 2>&1; rc=$?
+eq "  a permission prompt relayed by file: answered" "$rc/$(df "$dgp2" '.status + "|" + .answer')" "0/answered|allow"
+# the audit and the alert never carry --by
+dg8="$("$B" ask --from API "Who is asking?")"
+in_session QA "$B" answer "$dg8" "Yes." --by owner.demo@example.com >/dev/null 2>&1
+eq "  (the refusal was audited)" "$(lastev guard '.action + "/" + .id')" "answer-impersonation/$dg8"
+grep -F "answer-impersonation" "$BOARD_HOME/events.jsonl" | grep -qF "owner.demo@example.com" && bad "  the audit never carries --by" || ok "  the audit never carries --by"
+jq -c --arg k "guard:answer-impersonation:$dg8" '.[$k]' "$BOARD_HOME/alerts.json" | grep -qF "owner.demo@example.com" \
+  && bad "  the alert never carries --by" || ok "  the alert never carries --by"
+# the check itself failing: still refused, said as such, its own alert
+mkdir -p "$T/pyshim"
+printf '#!/usr/bin/env bash\nfor a in "$@"; do [ "$a" = answer-guard ] && exit 3; done\nexec %s "$@"\n' "$(command -v python3)" > "$T/pyshim/python3"
+chmod +x "$T/pyshim/python3"
+dg9="$("$B" ask --from API "Guard broken?")"
+PATH="$T/pyshim:$PATH" "$B" answer "$dg9" "Yes." --by local >"$T/g.out" 2>&1; rc=$?
+eq "the guard check failing: exit 4, nothing written" "$rc/$(df "$dg9" .status)" "4/pending"
+grep -q "the guard check failed (exit 3)" "$T/g.out" && ok "  says the check failed" || bad "  says the check failed" "$(cat "$T/g.out")"
+eq "  its own event and alert (not an impersonation)" "$(lastev guard '.action + "/" + (.rc | tostring)')/$(alert_of "guard:answer-check-failed:$dg9")/$(alert_of "guard:answer-impersonation:$dg9")" \
+  "answer-check-failed/3/high/none"
+# a path holding "claude" is no Claude Code process; the walk starts at bin/board's parent
+eq "Claude Code is told by its program, not a substring of a path" "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import committee as c
+print(",".join(str(c._claude_argv(a)) for a in (
+    ["python3", "/tmp/claude-work/lib/committee.py", "answer-guard"], ["bash", "/opt/claude/bin/board", "answer"],
+    ["/srv/claude-checkout/bin/board-serve"], ["claude", "-r"], ["/opt/node/bin/claude.exe", "--agent-id", "x"],
+    ["node", "/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js"], ["/usr/bin/claude"], [])))' "$REPO/lib")" \
+  "False,False,False,True,True,True,True,False"
+eq "  answer_guard walks from the parent up, never itself" "$(env -u BOARD_COMMITTEE_TEST python3 -c 'import os, sys; sys.path.insert(0, sys.argv[1]); import committee as c
+c._registered = lambda home, pid: None
+me = os.getpid()
+c._is_claude = lambda pid: pid == me       # this helper looks like Claude Code (a path holding "claude")
+print(c.answer_guard(sys.argv[2], parent=os.getppid())[:2], c.agent_ancestor(sys.argv[2]))' "$REPO/lib" "$BOARD_HOME")" \
+  "(True, 'terminal') True"
+# _is_board_serve: a recorded pid alone is not enough
+python3 "$REPO/lib/serve.py" --watch --tick 0 >/dev/null 2>&1 &
+W1=$!
+python3 -c 'import time; time.sleep(60)' &
+W2=$!
+sleep 0.5
+eq "  (both still running)" "$(kill -0 "$W1" && kill -0 "$W2" && echo yes)" "yes"
+eq "  a recorded --watch process, or a python running another script: not board-serve" "$(python3 -c 'import json, os, sys; sys.path.insert(0, sys.argv[1]); import committee as c
+home = os.environ["BOARD_HOME"]
+out = []
+for pid in map(int, sys.argv[2:]):
+    with open(os.path.join(home, "serve.%d.pid" % pid), "w") as fh:
+        json.dump({"pid": pid, "procStart": c._start_mark(pid), "port": pid}, fh)
+    out.append(str(c._is_board_serve(pid, home)))
+    os.remove(os.path.join(home, "serve.%d.pid" % pid))
+print(",".join(out))' "$REPO/lib" "$W1" "$W2")" "False,False"
+kill "$W1" "$W2" 2>/dev/null; wait "$W1" "$W2" 2>/dev/null
+# test mode: off for a board whose top-level entries (tasks, events.jsonl, ...) resolve out of it; off
+# outside /tmp (verify, above: "and for a board home outside /tmp")
+eq "test mode: on for this board, off when tasks/events.jsonl/alerts.json/messages resolve out of it, off outside /tmp" \
+  "$(python3 -c 'import os, sys; sys.path.insert(0, sys.argv[1]); import committee as c
+t = sys.argv[2]
+out = [c.test_mode(os.environ["BOARD_HOME"])]
+for i, name in enumerate(("tasks", "events.jsonl", "alerts.json", "messages", "anything-else")):
+    h = os.path.join(t, "tm%d" % i)
+    os.makedirs(h)
+    os.symlink(os.path.join(os.environ["BOARD_HOME"], name), os.path.join(h, name))
+    out.append(c.test_mode(h))
+out.append(c.test_mode(os.path.join(sys.argv[3], ".no-such-board")))
+print(",".join(map(str, out)))' "$REPO/lib" "$T" "$REPO")" "True,False,False,False,False,False,False"
 "$B" away on --by OPS --said "away again" >/dev/null 2>&1
 
 # ---------------------------------------------------------------- the loopback API

@@ -1005,6 +1005,85 @@ class OwnerCall(unittest.TestCase):
                 os.environ["TZ"] = tz
             _time.tzset()
 
+    def test_17_digest_quiet_hours_and_acks(self):
+        """owner_call:digest: held in quiet hours and sent after them (once); an auto or baseline ack
+        never silences the next digest; a person's ack silences the rest of the digest's own day only,
+        so a 17:00 digest acked after midnight leaves the next 09:00 one alone."""
+        import time as _time
+        snap_p, al_p = os.path.join(HOME, "snapshot.json"), os.path.join(HOME, "alerts.json")
+        saved = {}
+        for p in (snap_p, al_p):
+            if os.path.exists(p):
+                with open(p, encoding="utf-8") as fh:
+                    saved[p] = fh.read()
+        tz = os.environ.get("TZ")
+        os.environ["TZ"] = "UTC"
+        _time.tzset()
+        H, MIN = 3600 * 1000, 60 * 1000
+        day = 1767571200000                          # 2026-01-05 00:00 UTC
+        K = notify.DIGEST_KEY
+
+        def tick(now, quiet=None):
+            cfg = notify.load_config()
+            cfg["owner_call"] = dict(cfg["owner_call"], digest_hours=[9, 13, 17])
+            cfg["quiet_hours"] = quiet
+            return notify.tick(now=now, env={}, cfg=cfg)
+
+        def ack(when, by):
+            al = notify.read_json(al_p)
+            al[K]["acked_at"], al[K]["acked_by"] = when, by
+            notify.write_json_atomic(al_p, al)
+
+        try:
+            if os.path.exists(al_p):
+                os.remove(al_p)
+            t0 = day + 5 * H
+            oc = {"id": "d-%d-oc1" % t0, "kind": "owner_call", "status": "pending", "from": ANN,
+                  "created_at": t0, "question": "Owner's call"}
+            with open(snap_p, "w", encoding="utf-8") as fh:
+                json.dump({"generated_at": 1, "sessions": [], "decisions": [oc]}, fh)
+            tick(t0 + MIN)
+            # 09:00 inside quiet hours (08:00-10:00): opened, held; sent once quiet hours end
+            tick(day + 9 * H + 5 * MIN, quiet="08:00-10:00")
+            g = alerts()[K]
+            self.assertEqual((g["slot"], g["sent"]), (day + 9 * H, {}), "held in quiet hours")
+            tick(day + 10 * H + MIN, quiet="08:00-10:00")
+            g = alerts()[K]
+            self.assertEqual((g["slot"], g["sent"].get("warn")), (day + 9 * H, day + 10 * H + MIN), "sent after them")
+            tick(day + 11 * H, quiet="08:00-10:00")
+            self.assertEqual(alerts()[K]["sent"]["warn"], day + 10 * H + MIN, "and only once")
+            # a baseline ack (11:00) does not silence 13:00; an auto ack (14:00) does not silence 17:00
+            ack(day + 11 * H, "baseline")
+            tick(day + 13 * H + MIN)
+            g = alerts()[K]
+            self.assertEqual((g["slot"], g["acked_at"], g["sent"].get("warn")), (day + 13 * H, None, day + 13 * H + MIN))
+            ack(day + 14 * H, "auto")
+            tick(day + 17 * H + MIN)
+            g = alerts()[K]
+            self.assertEqual((g["slot"], g["acked_at"], g["sent"].get("warn")), (day + 17 * H, None, day + 17 * H + MIN))
+            # the 17:00 digest acked by a person at 01:00 the next day: the next 09:00 still comes
+            ack(day + 25 * H, "board:local")
+            tick(day + 33 * H + MIN)
+            g = alerts()[K]
+            self.assertEqual((g["slot"], g["acked_at"], g["sent"].get("warn")), (day + 33 * H, None, day + 33 * H + MIN))
+            # acked by a person the same day: 13:00 and 17:00 stay quiet
+            ack(day + 34 * H, "board:local")
+            tick(day + 37 * H + MIN)
+            tick(day + 41 * H + MIN)
+            self.assertEqual(alerts()[K]["slot"], day + 33 * H)
+        finally:
+            for p in (snap_p, al_p):
+                if p in saved:
+                    with open(p, "w", encoding="utf-8") as fh:
+                        fh.write(saved[p])
+                elif os.path.exists(p):
+                    os.remove(p)
+            if tz is None:
+                os.environ.pop("TZ", None)
+            else:
+                os.environ["TZ"] = tz
+            _time.tzset()
+
     def test_08_page_keys(self):
         """board-serve serves the fields the page needs (owner_call, notices)."""
         import serve
