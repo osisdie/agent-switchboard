@@ -208,7 +208,7 @@ def _argv(pid):
 
 CLAUDE_PROGRAMS = ("claude", "claude.exe")
 CLAUDE_PACKAGE = "/@anthropic-ai/claude-code"   # also @anthropic-ai/claude-code-<platform>
-CLAUDE_VERSIONS = "/claude/versions/"           # the native installer: .../claude/versions/<version>
+CLAUDE_VERSIONS = re.compile(r"/claude/versions/[0-9][^/]*$")  # the native installer: .../claude/versions/<version>
 
 
 def _exe(pid):
@@ -233,7 +233,7 @@ def _claude_argv(argv, exe=None):
     progs = [p.replace("\\", "/") for p in (argv[:1] + ([exe] if exe else []))]
     for p in progs:
         low = p.lower()
-        if os.path.basename(low) in CLAUDE_PROGRAMS or CLAUDE_VERSIONS in low or CLAUDE_PACKAGE in low:
+        if os.path.basename(low) in CLAUDE_PROGRAMS or CLAUDE_VERSIONS.search(low) or CLAUDE_PACKAGE in low:
             return True
     return any(CLAUDE_PACKAGE in a.replace("\\", "/").lower() for a in argv[1:2])
 

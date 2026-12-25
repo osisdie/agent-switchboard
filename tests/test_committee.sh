@@ -474,6 +474,7 @@ eq "Claude Code is told by its program, not a substring of a path" "$(python3 -c
 no = [(["python3", "/tmp/claude-work/lib/committee.py", "answer-guard"], "/usr/bin/python3.12"),
       (["bash", "/opt/claude/bin/board", "answer"], "/usr/bin/bash"),
       (["/srv/claude-checkout/bin/board-serve"], None), (["python3", "/srv/claude/versions/tool.py"], "/usr/bin/python3.12"),
+      (["/srv/demo/work/claude/versions/v1/bin/python", "x.py"], "/srv/demo/work/claude/versions/v1/bin/python"),
       ([], None)]
 yes = [(["claude", "-r"], None), (["/opt/node/bin/claude.exe", "--agent-id", "x"], None),
        (["node", "/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js"], "/usr/bin/node"), (["/usr/bin/claude"], None),
@@ -482,7 +483,7 @@ yes = [(["claude", "-r"], None), (["/opt/node/bin/claude.exe", "--agent-id", "x"
        ([r"C:\Users\demo\AppData\Roaming\npm\claude.exe", "--agent-id", "x"], None),
        (["node", "--agent-id", "x"], "/usr/lib/node_modules/@anthropic-ai/claude-code-linux-x64/bin/claude-bin")]
 print(",".join(str(c._claude_argv(a, e)) for a, e in no) + "|" + ",".join(str(c._claude_argv(a, e)) for a, e in yes))' "$REPO/lib")" \
-  "False,False,False,False,False|True,True,True,True,True,True,True,True"
+  "False,False,False,False,False,False|True,True,True,True,True,True,True,True"
 eq "  answer_guard walks from the parent up, never itself" "$(env -u BOARD_COMMITTEE_TEST python3 -c 'import os, sys; sys.path.insert(0, sys.argv[1]); import committee as c
 c._registered = lambda home, pid: None
 me = os.getpid()
