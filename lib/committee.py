@@ -207,22 +207,35 @@ def _argv(pid):
 
 
 CLAUDE_PROGRAMS = ("claude", "claude.exe")
-CLAUDE_PACKAGE = "/@anthropic-ai/claude-code/"
+CLAUDE_PACKAGE = "/@anthropic-ai/claude-code"   # also @anthropic-ai/claude-code-<platform>
+CLAUDE_VERSIONS = "/claude/versions/"           # the native installer: .../claude/versions/<version>
+
+
+def _exe(pid):
+    """The resolved path of PID's executable (/proc/<pid>/exe), else None (gone, no /proc, not ours)."""
+    try:
+        exe = os.readlink("/proc/%d/exe" % int(pid))
+    except (OSError, ValueError):
+        return None
+    return exe[:-len(" (deleted)")] if exe.endswith(" (deleted)") else exe
 
 
 def _is_claude(pid):
-    """The process is Claude Code: its program is named claude (argv[0]'s basename: claude or
-    claude.exe), or its program or script lies in the claude-code package (node .../cli.js). Never a
-    substring of a path: a checkout or a home directory whose path holds "claude" is not one."""
-    return _claude_argv(_argv(pid))
+    """The process is Claude Code, by its program (argv[0]) or its executable (/proc/<pid>/exe; without
+    /proc, argv[0] alone): named claude or claude.exe, a native-installer version
+    (.../claude/versions/<version>), or in the claude-code package (also its script, node .../cli.js).
+    Never a substring of a path: a checkout or a home directory whose path holds "claude" is not one."""
+    return _claude_argv(_argv(pid), _exe(pid))
 
 
-def _claude_argv(argv):
-    if not argv:
-        return False
-    if os.path.basename(argv[0].replace("\\", "/")).lower() in CLAUDE_PROGRAMS:
-        return True
-    return any(CLAUDE_PACKAGE in a.replace("\\", "/") for a in argv[:2])
+def _claude_argv(argv, exe=None):
+    argv = [a for a in (argv or []) if isinstance(a, str)]
+    progs = [p.replace("\\", "/") for p in (argv[:1] + ([exe] if exe else []))]
+    for p in progs:
+        low = p.lower()
+        if os.path.basename(low) in CLAUDE_PROGRAMS or CLAUDE_VERSIONS in low or CLAUDE_PACKAGE in low:
+            return True
+    return any(CLAUDE_PACKAGE in a.replace("\\", "/").lower() for a in argv[1:2])
 
 
 def _ancestors(limit=32, start=None):
@@ -310,7 +323,7 @@ def _start_mark(pid):
         return None                  # /proc is there and the pid is not: gone
     try:
         r = subprocess.run(["ps", "-o", "stat=,lstart=", "-p", str(int(pid))], capture_output=True, text=True,
-                           timeout=5, check=False)
+                           timeout=5, check=False, env=dict(os.environ, LC_ALL="C", TZ="UTC"))
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
     out = r.stdout.strip()
@@ -325,10 +338,17 @@ def write_serve_pid(home, port):
     parent from a process that only looks like it (lib/serve.py main; removed when it stops)."""
     path = serve_pid_path(home, port)
     tmp = "%s.tmp.%d" % (path, os.getpid())
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        json.dump({"pid": os.getpid(), "procStart": _start_mark(os.getpid()), "port": int(port)}, fh)
-    os.replace(tmp, path)
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(tmp)               # a leftover of this pid (never followed: O_EXCL | O_NOFOLLOW below)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump({"pid": os.getpid(), "procStart": _start_mark(os.getpid()), "port": int(port)}, fh)
+        os.replace(tmp, path)
+    except BaseException:            # a SIGTERM (KeyboardInterrupt) mid-write leaves no tmp file behind
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
     return path
 
 

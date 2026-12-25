@@ -3226,10 +3226,10 @@ def main(argv):
     # look-alike (lib/committee.py _is_board_serve). Removed on exit; SIGTERM exits like Ctrl-C.
     signal.signal(signal.SIGTERM, _sigterm)
     try:
-        committee.write_serve_pid(home, cfg["port"])
-    except OSError as exc:
-        log("serve pid file not written: %r" % exc)
-    try:
+        try:
+            committee.write_serve_pid(home, cfg["port"])
+        except OSError as exc:
+            log("serve pid file not written: %r" % exc)
         servers[0].serve_forever()
     except KeyboardInterrupt:
         pass

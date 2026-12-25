@@ -471,11 +471,18 @@ eq "  its own event and alert (not an impersonation)" "$(lastev guard '.action +
   "answer-check-failed/3/high/none"
 # a path holding "claude" is no Claude Code process; the walk starts at bin/board's parent
 eq "Claude Code is told by its program, not a substring of a path" "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import committee as c
-print(",".join(str(c._claude_argv(a)) for a in (
-    ["python3", "/tmp/claude-work/lib/committee.py", "answer-guard"], ["bash", "/opt/claude/bin/board", "answer"],
-    ["/srv/claude-checkout/bin/board-serve"], ["claude", "-r"], ["/opt/node/bin/claude.exe", "--agent-id", "x"],
-    ["node", "/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js"], ["/usr/bin/claude"], [])))' "$REPO/lib")" \
-  "False,False,False,True,True,True,True,False"
+no = [(["python3", "/tmp/claude-work/lib/committee.py", "answer-guard"], "/usr/bin/python3.12"),
+      (["bash", "/opt/claude/bin/board", "answer"], "/usr/bin/bash"),
+      (["/srv/claude-checkout/bin/board-serve"], None), (["python3", "/srv/claude/versions/tool.py"], "/usr/bin/python3.12"),
+      ([], None)]
+yes = [(["claude", "-r"], None), (["/opt/node/bin/claude.exe", "--agent-id", "x"], None),
+       (["node", "/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js"], "/usr/bin/node"), (["/usr/bin/claude"], None),
+       (["/var/lib/demo/.local/share/claude/versions/2.1.90", "--agent-id", "x"], None),
+       (["2.1.90", "--agent-id", "x"], "/var/lib/demo/.local/share/claude/versions/2.1.90"),
+       ([r"C:\Users\demo\AppData\Roaming\npm\claude.exe", "--agent-id", "x"], None),
+       (["node", "--agent-id", "x"], "/usr/lib/node_modules/@anthropic-ai/claude-code-linux-x64/bin/claude-bin")]
+print(",".join(str(c._claude_argv(a, e)) for a, e in no) + "|" + ",".join(str(c._claude_argv(a, e)) for a, e in yes))' "$REPO/lib")" \
+  "False,False,False,False,False|True,True,True,True,True,True,True,True"
 eq "  answer_guard walks from the parent up, never itself" "$(env -u BOARD_COMMITTEE_TEST python3 -c 'import os, sys; sys.path.insert(0, sys.argv[1]); import committee as c
 c._registered = lambda home, pid: None
 me = os.getpid()

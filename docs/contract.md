@@ -435,7 +435,7 @@ right after it finds the decision and before it reads or writes anything else:
 | caller | how it is told | result |
 |---|---|---|
 | board-serve (the page's answer route) | the CLI's direct parent (`$PPID`) is named by a `$BOARD_HOME/serve.<port>.pid` (a regular file of this user) whose `procStart` matches that pid's start time (`/proc/<pid>/stat`; without `/proc`, `ps -o lstart`; a reused pid is another process), its executable is a python (`/proc/<pid>/exe`, else its argv[0]), and its command line runs this checkout's `lib/serve.py`, not `--watch` | allowed: board-serve checked the identity and, on the loopback listener, the client (below) |
-| the owner's own terminal | from the CLI's parent up (never the CLI or its python helper themselves), no ancestor process is a Claude Code session: a registered one, or a process whose argv[0] is named `claude` / `claude.exe` or whose program or script lies in the `@anthropic-ai/claude-code` package (a checkout or home path that merely contains "claude" does not count) | allowed |
+| the owner's own terminal | from the CLI's parent up (never the CLI or its python helper themselves), no ancestor process is a Claude Code session: a registered one, or a process whose program (argv[0]) or executable (`/proc/<pid>/exe`; without `/proc`, argv[0] alone) is named `claude` / `claude.exe`, is a native-installer version (`.../claude/versions/<version>`) or lies in the `@anthropic-ai/claude-code` package (`-<platform>` packages too; for node, its script counts as well). A checkout or home path that merely contains "claude" does not count | allowed |
 | the operator relaying with a file | the **tmux session** in the registry entry of the caller's first registered ancestor (the entry must describe that very process, as `board resolve --from` checks; never its registered name, a claimed code or `TMUX`) is `BOARD` or `operator.json`'s `operator_session` (an alias counts as its code), **and** the answer comes by `--answer-file` with no `--option`, `--options` or `--form-file`. The guard can tell only that the operator sends an answer in that form, not that the text really came from the Artifact db: the operator prompt is what keeps it to answers read from `answers/<userId>/d/<id>` | allowed |
 | the operator in any other form | as above, another form (a positional answer, a form) | refused: exit 4, reason `operator-not-relay` |
 | any other agent session | a Claude Code ancestor whose registry entry has another tmux session or none, or a Claude Code ancestor without a registry entry. A teammate in its own tmux pane has no registry entry and is not under the lead's process: refused. An in-process teammate runs inside its lead's process, so a teammate of the operator counts as the operator (same process, same registry entry) | refused: exit 4, reason `agent-session` |
@@ -451,6 +451,9 @@ the recorded pid nor its start time; a session cannot make the real board-serve 
 command. A per-call nonce from board-serve was considered and not adopted: the pid and start-time
 check already rules out a forged parent, and a nonce file is readable by the same OS user anyway, so
 it would add files and cleanup for little.
+After upgrading the switchboard, restart board-serve: an instance started before the upgrade still
+runs the old answer route (no peer check) and wrote no `serve.<port>.pid`, so when it was started
+under an agent session its page's answers are refused (exit 4) until it is restarted.
 
 A refusal writes nothing to the decision, appends `{type: "guard", action: "answer-impersonation",
 id, result: "refused", reason, session?}` to `events.jsonl` and raises the high alert
