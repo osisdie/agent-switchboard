@@ -19,6 +19,8 @@ $BOARD_HOME/
   notify-prefs.lock         # flock held by `board mute|unmute|notify-level|notify-presence`
   presence.json             # board-serve: which approver has the board open and visible (presence heartbeats)
   presence.lock             # flock held by board-serve while it writes presence.json
+  serve.<port>.pid          # board-serve: {pid, procStart, port} of the instance on that port, 0600, removed when
+                            # it stops (see "Who may run `board answer`")
   owner-away                # present = the owner is away (see "Owner away & consensus")
   away-last.json            # the last away period that ended {since, until} (see "Tickets: done")
   bg-state.json             # background work: sessions seen (for 10 min after their process ends) and the
@@ -432,11 +434,23 @@ right after it finds the decision and before it reads or writes anything else:
 
 | caller | how it is told | result |
 |---|---|---|
-| board-serve (the page's answer route) | the CLI's direct parent is a python process running this checkout's `lib/serve.py`, not `--watch` | allowed: board-serve checked the identity and, on the loopback listener, the client (below) |
+| board-serve (the page's answer route) | the CLI's direct parent (`$PPID`) is named by a `$BOARD_HOME/serve.<port>.pid` (a regular file of this user) whose `procStart` matches that pid's start time in `/proc/<pid>/stat` (a reused pid is another process), its `/proc/<pid>/exe` is a python, and its command line runs this checkout's `lib/serve.py`, not `--watch` | allowed: board-serve checked the identity and, on the loopback listener, the client (below) |
 | the owner's own terminal | no ancestor process is a Claude Code session (the walk `board away decisions` uses: a registered session, or a process whose program names `claude`) | allowed |
 | the operator relaying an Artifact answer | the caller's session, found by ancestry (the first ancestor with a registry entry that describes that very process, as `board resolve --from` finds it; never a claimed code or `TMUX`), is `BOARD` or `operator.json`'s `operator_session` (an alias counts as its code), **and** the answer comes by `--answer-file` with no `--option`, `--options` or `--form-file` | allowed |
 | the operator in any other form | as above, another form (a positional answer, a form) | refused: exit 4, reason `operator-not-relay` |
 | any other agent session (teammates, and a Claude Code ancestor without a registry entry) | | refused: exit 4, reason `agent-session` |
+
+board-serve writes `serve.<port>.pid` (`{pid, procStart, port}`, 0600) once it listens and removes
+it when it stops (Ctrl-C or SIGTERM; only its own record, never one another instance wrote since).
+One file per port, so several instances on one board home (another port) each have theirs, and an
+instance on another board home writes into that home, which is the `BOARD_HOME` it passes to its
+`board answer`; a record left by a crash names a pid that is gone or has another start time, so it
+matches nothing, and the next instance on that port replaces it. A look-alike parent (`exec -a`, a
+script of the same name, a python running other code with `lib/serve.py` in its argv) has neither
+the recorded pid nor its start time; a session cannot make the real board-serve start an arbitrary
+command. A per-call nonce from board-serve was considered and not adopted: the pid and start-time
+check already rules out a forged parent, and a nonce file is readable by the same OS user anyway, so
+it would add files and cleanup for little.
 
 A refusal writes nothing to the decision, appends `{type: "guard", action: "answer-impersonation",
 id, result: "refused", reason, session?}` to `events.jsonl` and raises the high alert
@@ -447,7 +461,7 @@ runs under a Claude Code session the same way (403 `agent_session`), so a sessio
 CLI through the local listener. The committee never runs `board answer` (it decides under
 `consensus.lock` in `lib/committee.py`). **Best effort, not a security boundary**, like every
 ancestry check here: a process of the same user can leave its ancestry (`setsid`, a double fork),
-write a registry file or `operator.json`, or forge its argv. It guards against a session answering
+write a registry file, `operator.json` or a `serve.<port>.pid` naming itself. It guards against a session answering
 for the owner by mistake or on a peer's say-so. Test mode (`BOARD_COMMITTEE_TEST`, "Committee
 decisions") applies: tests stand in for sessions with a registry of their own.
 

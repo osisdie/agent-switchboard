@@ -75,6 +75,7 @@ import os
 import pwd
 import re
 import shlex
+import stat
 import subprocess
 import sys
 import time
@@ -255,12 +256,68 @@ def agent_ancestor(home, start=None):
     return False
 
 
-def _is_board_serve(pid):
-    """PID is this checkout's board-serve listener: a python process running lib/serve.py (not
-    --watch, which answers nothing). board-serve checks who answers before it runs `board answer`
-    (approvers, owners, and on the loopback listener agent_peer), so its own child is not refused
-    for the agent session it may have been started from. Best effort: argv can be forged."""
+SERVE_PID_GLOB = "serve.*.pid"     # $BOARD_HOME/serve.<port>.pid, one per board-serve listening on that home
+
+
+def serve_pid_path(home, port):
+    return os.path.join(home, "serve.%d.pid" % int(port))
+
+
+def write_serve_pid(home, port):
+    """board-serve records itself ({pid, procStart, port}, 0600) so `board answer` can tell its real
+    parent from a process that only looks like it (lib/serve.py main; removed when it stops)."""
+    import actions  # noqa: PLC0415
+    st = actions._proc_stat(os.getpid())  # noqa: SLF001
+    path = serve_pid_path(home, port)
+    tmp = "%s.tmp.%d" % (path, os.getpid())
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump({"pid": os.getpid(), "procStart": st[1] if st else None, "port": int(port)}, fh)
+    os.replace(tmp, path)
+    return path
+
+
+def remove_serve_pid(home, port):
+    """Remove this process's own serve.<port>.pid (never another instance's that replaced it)."""
+    path = serve_pid_path(home, port)
+    rec = advice.read_json(path)
+    if isinstance(rec, dict) and rec.get("pid") == os.getpid():
+        with contextlib.suppress(OSError):
+            os.remove(path)
+
+
+def _serve_recorded(home, pid):
+    """A $BOARD_HOME/serve.<port>.pid (a regular file of this user, not a link) names PID, and PID's
+    start time in /proc matches its procStart (a reused pid is another process)."""
+    import actions  # noqa: PLC0415
+    st = actions._proc_stat(pid)  # noqa: SLF001
+    if st is None or st[0] in ("Z", "X"):
+        return False
+    for path in glob.glob(os.path.join(home, SERVE_PID_GLOB)):
+        try:
+            ls = os.lstat(path)
+        except OSError:
+            continue
+        if not stat.S_ISREG(ls.st_mode) or ls.st_uid != os.getuid():
+            continue
+        rec = advice.read_json(path)
+        if isinstance(rec, dict) and rec.get("pid") == pid and isinstance(rec.get("procStart"), int) \
+                and not isinstance(rec.get("procStart"), bool) and rec["procStart"] == st[1]:
+            return True
+    return False
+
+
+def _is_board_serve(pid, home=None):
+    """PID is a board-serve listener on this board home: recorded in $BOARD_HOME/serve.<port>.pid with
+    a matching start time (_serve_recorded), its executable a python, running this checkout's
+    lib/serve.py and not --watch (which answers nothing). board-serve checks who answers before it
+    runs `board answer` (approvers, owners, and on the loopback listener agent_peer), so its own child
+    is not refused for the agent session it may have been started from. A process that only looks
+    like it (exec -a, a script of the same name) has neither the recorded pid nor its start time.
+    Best effort: within one OS user nothing here is a boundary."""
     if not isinstance(pid, int) or pid <= 1:
+        return False
+    if not _serve_recorded(fleet.board_home() if home is None else home, pid):
         return False
     argv = _argv(pid)
     if not argv or "--watch" in argv:
@@ -268,7 +325,7 @@ def _is_board_serve(pid):
     try:
         exe = os.path.basename(os.readlink("/proc/%d/exe" % pid))
     except OSError:
-        exe = os.path.basename(argv[0])
+        return False
     if not exe.startswith("python"):
         return False
     serve = os.path.realpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), "serve.py"))
@@ -303,7 +360,7 @@ def answer_guard(home, parent=None, relay=False):
     operator.json's operator_session, and this is the relay form: --answer-file, nothing else).
     Refused: "operator-not-relay" (the operator, another form), "agent-session" (any other session,
     or a Claude Code ancestor without a registry entry). Best effort, like agent_ancestor."""
-    if parent is not None and _is_board_serve(parent):
+    if parent is not None and _is_board_serve(parent, home):
         return True, "board-serve", None
     if not agent_ancestor(home):
         return True, "terminal", None

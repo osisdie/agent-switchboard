@@ -464,7 +464,41 @@ code="$(curl -s -o "$T/post.json" -w '%{http_code}' -X POST -H 'Content-Type: ap
 eq "board-serve under a session: the owner's browser still answers" "$code/$(df "$dg5" '.status + "|" + .answered_by')" "200/answered|local"
 eq "  board-serve is told by its process" "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import committee as c
 print(c._is_board_serve(int(sys.argv[2])), c._is_board_serve(int(sys.argv[3])))' "$REPO/lib" "$SRV2" "$$")" "True False"
+eq "  it recorded itself: serve.<port>.pid, 0600, {pid, procStart, port}" \
+  "$(stat -c %a "$BOARD_HOME/serve.$PORT2.pid")/$(jq -r --argjson p "$SRV2" --argjson port "$PORT2" '(.pid == $p) and (.port == $port) and (.procStart | type == "number")' "$BOARD_HOME/serve.$PORT2.pid")" "600/true"
+# a look-alike parent: a python whose argv names lib/serve.py (code from stdin), under a session,
+# running `board answer` as its child. MODE: none (no record of it), other (only the real
+# board-serve's record), stale (a record of its pid with another start time), forged (its pid and
+# start time: same-user trust, best effort)
+cat > "$T/lookalike.py" <<'PY'
+import json, os, subprocess, sys
+home, mode, board, did = os.environ["BOARD_HOME"], os.environ["MODE"], os.environ["B"], os.environ["DID"]
+with open("/proc/self/stat") as fh:
+    d = fh.read()
+start = int(d[d.rindex(")") + 2:].split()[19])
+path = os.path.join(home, "serve.1.pid")
+if mode in ("stale", "forged"):
+    with open(path, "w") as fh:
+        json.dump({"pid": os.getpid(), "procStart": start + (1 if mode == "stale" else 0), "port": 1}, fh)
+r = subprocess.run([board, "answer", did, "Yes.", "--by", "local"], capture_output=True, text=True)
+if os.path.exists(path):
+    os.remove(path)
+sys.exit(r.returncode)
+PY
+lookalike() {  # lookalike MODE DECISION — exit code of `board answer` run by the look-alike parent
+  in_session QA env MODE="$1" DID="$2" B="$B" bash -c 'exec -a python3 python3 - "$0" < "$1"' "$REPO/lib/serve.py" "$T/lookalike.py"
+}
+dg6="$("$B" ask --from API "Look-alike parent?")"
+lookalike other "$dg6"; rc=$?
+eq "a look-alike board-serve parent (argv), the real one's record names another pid: exit 4" "$rc/$(df "$dg6" .status)/$(lastev guard .reason)" "4/pending/agent-session"
 kill "$SRV2" 2>/dev/null; wait "$SRV2" 2>/dev/null; rm -f "$CLAUDE_SESSIONS_DIR/$SRV2.json"
+eq "  board-serve removes its record when it stops (SIGTERM)" "$([ -e "$BOARD_HOME/serve.$PORT2.pid" ] && echo kept || echo gone)" "gone"
+lookalike none "$dg6"; rc=$?
+eq "  no serve.<port>.pid at all: exit 4" "$rc/$(df "$dg6" .status)" "4/pending"
+lookalike stale "$dg6"; rc=$?
+eq "  a record of its pid with another start time (a reused pid): exit 4" "$rc/$(df "$dg6" .status)" "4/pending"
+lookalike forged "$dg6"; rc=$?
+eq "  a record forged by the same OS user passes (best effort, documented)" "$rc/$(df "$dg6" .status)" "0/answered"
 eq "loopback addresses: 127.x, ::1 and ::ffff:127.x only" "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import committee as c
 print(",".join(str(c._loopback_hex(a)) for a in ("0100007F", "0200007F", "0101A8C0", "00000000000000000000000001000000",
       "0000000000000000FFFF00000100007F", "0000000000000000FFFF00000101A8C0", "00000000000000000000000000000000")))' "$REPO/lib")" \

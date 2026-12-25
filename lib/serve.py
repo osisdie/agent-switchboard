@@ -143,6 +143,7 @@ import math
 import os
 import re
 import secrets
+import signal
 import subprocess
 import sys
 import tempfile
@@ -3149,6 +3150,10 @@ def watch(home, once=False, tick_s=480):
         time.sleep(POLL_S)
 
 
+def _sigterm(_signum, _frame):
+    raise KeyboardInterrupt
+
+
 def main(argv):
     import argparse
     ap = argparse.ArgumentParser(prog="board-serve", description=__doc__.split("\n\n")[0])
@@ -3217,11 +3222,19 @@ def main(argv):
     for srv in servers[1:]:
         threading.Thread(target=srv.serve_forever, daemon=True).start()
     sys.stderr.write("board-serve: " + "\nboard-serve: ".join(info) + "\n")
+    # $BOARD_HOME/serve.<port>.pid: `board answer` tells this process, its real parent, from a
+    # look-alike (lib/committee.py _is_board_serve). Removed on exit; SIGTERM exits like Ctrl-C.
+    signal.signal(signal.SIGTERM, _sigterm)
+    try:
+        committee.write_serve_pid(home, cfg["port"])
+    except OSError as exc:
+        log("serve pid file not written: %r" % exc)
     try:
         servers[0].serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        committee.remove_serve_pid(home, cfg["port"])
         hub.stop()
         sweep_stop.set()
         for srv in servers[1:]:
