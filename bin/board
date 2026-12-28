@@ -65,7 +65,9 @@
 #                                              answer an AskUserQuestion picker (pane question)
 #                                              with the approver's recorded answer, same checks
 #   board notify "text"                        send a Slack message (SLACK_WEBHOOK_URL)
-#   board ack [--by WHO] KEY [KEY...]          acknowledge alerts (board-notify ack; glob ok)
+#   board ack [--by WHO] KEY [KEY...]          acknowledge alerts (board-notify ack; glob ok);
+#                                              one that reaches a guard:* alert: exit 4 under an
+#                                              agent session (nothing acked)
 #   board mute CHANNEL|all [--for 1h|--until HH:MM|ISO] [--include-urgent] [--by WHO]
 #   board unmute CHANNEL|all [--by WHO]
 #   board mute status [--json]                 pause push channels (urgent breaks through
@@ -188,6 +190,7 @@
 #                                              operator's take of an approved take request
 #   board ticket done REF --title T --from CODE [--url URL] [--note N] | done --list [--limit N] [--json]
 #                                              a finished ticket for the board's Done tickets list
+#                                              (under an agent session --from is that session)
 #   board release REPO TAG --from CODE [--commit SHA] [--note N] [--url URL] [--migrations N]
 #   board release env REPO ENV TAG --from CODE [--note N] | --list [--history [--limit N]] [--json]
 #                                              what a repo released and what runs in each
@@ -220,7 +223,8 @@
 #             3 press refused: screen/state mismatch (no keys sent),
 #             4 refused: not authorized (answer: not an approver, or under an agent session that is
 #             not the operator relaying with --answer-file; mark, resolve --by, ticket --by,
-#             advise digest|sent|relay: under an agent session not entitled to it (docs/contract.md,
+#             advise digest|sent|relay, ack of a guard:* alert, ticket done --from: under an agent
+#             session not entitled to it (docs/contract.md,
 #             "Who may act for someone else"); press: no approver's answer;
 #             consensus: not a participant, or --from is not this tmux session;
 #             discuss: --from is not the session this runs in),
@@ -485,7 +489,9 @@ sub_usage() {  # sub_usage COMMAND [SUBCOMMAND]
         echo "  last 7 days. --json the board view, --mirror the meta/pomodoro document for the Artifact." ;;
     ack) echo "usage: board ack [--by WHO] KEY [KEY...]"
         echo "  stop escalation of open alerts (board-notify ack). KEY may be a glob: 'session:API:*'"
-        echo "  ('*' = every open alert). --by is recorded as acked_by (default: cli)." ;;
+        echo "  ('*' = every open alert). --by is recorded as acked_by (default: cli)."
+        echo "  A call that reaches a guard:* alert (the board's own guard alerts) is refused under an agent"
+        echo "  session, the operator included: exit 4, nothing acked, audited, a high alert" ;;
     notify) echo "usage: board notify [--link ID|root] \"text\""
         echo "  post to SLACK_WEBHOOK_URL (env or <config dir>/.env); silent no-op when unset"
         echo "  --link appends the board link (BOARD_PUBLIC_URL / fleet.yaml board_url) that opens"

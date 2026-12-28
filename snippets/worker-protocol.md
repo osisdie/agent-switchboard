@@ -131,7 +131,8 @@ shows the human a board and relays their answers.
 - **When I move a ticket to done in the tracker**, I also run `board ticket done <KEY> --title
   "<title>" --from <CODE>` (with `--url <https link>` and `--note "<short>"` when I have them), so
   the board's "Done tickets" list shows it. The same KEY again within 24 h is ignored, so a repeat
-  is harmless. It records only; it never closes anything on the tracker.
+  is harmless. `--from` is my own code, run from my own session (the board checks it by process
+  ancestry; another code is refused, exit 4). It records only; it never closes anything on the tracker.
 - **Before I start a poll, a watch or a loop** (a background shell, Monitor, cron or `/loop`), I run
   `board bg check '<what>'`; if another session already runs it, I ask that session instead of
   starting my own. A `[board bg] possible duplicate: …` message is information: stopping mine is my call.

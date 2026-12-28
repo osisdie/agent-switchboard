@@ -20,6 +20,11 @@ import time
 import unittest
 
 REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+# board-serve's owner routes refuse a loopback client under an agent session (lib/serve.py
+# refuse_agent_client): the committee's test mode (a board home under /tmp, a registry of its own)
+# keeps this runnable from one.
+os.environ.setdefault("BOARD_COMMITTEE_TEST", "1")
+os.environ.setdefault("CLAUDE_SESSIONS_DIR", os.path.join(tempfile.gettempdir(), "sb-no-sessions-%d" % os.getpid()))
 sys.path.insert(0, os.path.join(REPO, "lib"))
 
 TMP = tempfile.mkdtemp(prefix="switchboard-presence-test.")

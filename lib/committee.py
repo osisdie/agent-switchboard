@@ -479,7 +479,9 @@ GUARD_KEY_RE = re.compile(r"[^A-Za-z0-9:._-]")
 GUARD_TITLES = {"mark": "A session tried to mark a decision",
                 "resolve": "A session tried to close a decision for an approver",
                 "ticket": "A session tried to act on a ticket for an approver",
-                "advise": "A session tried to run the operator's advice command"}
+                "advise": "A session tried to run the operator's advice command",
+                "ack": "A session tried to acknowledge the board's guard alerts",
+                "ticket-done": "A session tried to report a done ticket as another session"}
 
 
 def guard_key_part(v):
@@ -487,10 +489,11 @@ def guard_key_part(v):
     return GUARD_KEY_RE.sub("_", str(v or ""))[:80] or "-"
 
 
-def refuse_impersonation(home, cmd, target, reason, session, board=None):
+def refuse_impersonation(home, cmd, target, reason, session, board=None, level="high"):
     """Record a refusal of act_guard: events.jsonl {type: "guard", action: "impersonation", cmd, id,
-    reason, session?} and a high alert guard:impersonation:<cmd>:<id>. Never the claimed identity
-    (--by): only what was refused, why and the session found by ancestry."""
+    reason, session?} and an alert guard:impersonation:<cmd>:<id> (high; LEVEL for a low-stakes
+    command). Never the claimed identity (--by): only what was refused, why and the session found
+    by ancestry."""
     cmd, target = guard_key_part(cmd), guard_key_part(target)
     sess = session if isinstance(session, str) and CODE_RE.fullmatch(session) else ("?" if session else "")
     ev = {"ts": now_ms(), "type": "guard", "action": "impersonation", "cmd": cmd, "id": target,
@@ -498,10 +501,10 @@ def refuse_impersonation(home, cmd, target, reason, session, board=None):
     if sess:
         ev["session"] = sess
     log_event(home, ev)
-    title = GUARD_TITLES.get(cmd.split("-", 1)[0], "A session tried to act for someone else")
+    title = GUARD_TITLES.get(cmd) or GUARD_TITLES.get(cmd.split("-", 1)[0], "A session tried to act for someone else")
     body = "%srefused, nothing recorded (board %s under an agent session)" % (
         ("session %s; " % sess) if sess else "", cmd.replace("-", " "))
-    argv = [os.path.join(REPO, "bin", "board-notify"), "send", "--level", "high",
+    argv = [os.path.join(REPO, "bin", "board-notify"), "send", "--level", level,
             "--key", "guard:impersonation:%s:%s" % (cmd, target), "--title", title, "--body", body]
     if board and advice.DEC_RE.fullmatch(str(board)):
         argv += ["--board", board]

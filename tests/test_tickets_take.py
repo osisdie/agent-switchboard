@@ -547,6 +547,24 @@ class GuardTests(Base):
         self.assertIn("not_this_session", err)
         self.assertEqual(self.guard_events(), [], "the --session path is checked by its own rule")
 
+    def test_done_from_is_this_session(self):
+        """`board ticket done --from CODE` under an agent session: CODE must be that session."""
+        done = os.path.join(HOME, "tickets", "done.jsonl")
+        register_me("API")
+        rc, _, err = board("ticket", "done", "WEB-1", "--title", "Login fixed", "--from", "WEB")
+        self.assertEqual(rc, 4, err)
+        self.assertIn("--from must be the session this runs in (API)", err)
+        self.assertFalse(os.path.exists(done), "nothing recorded")
+        ev = self.guard_events()[-1]
+        self.assertEqual((ev["cmd"], ev["id"], ev["reason"], ev["session"]), ("ticket-done", "WEB-1", "agent-session", "API"))
+        self.assertEqual(alerts()["guard:impersonation:ticket-done:WEB-1"]["level"], "warn")
+        rc, out, err = board("ticket", "done", "WEB-1", "--title", "Login fixed", "--from", "API")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("done WEB-1 recorded", out)
+        register_me(None)
+        rc, out, err = board("ticket", "done", "WEB-2", "--title", "Second", "--from", "WEB")
+        self.assertEqual(rc, 0, "the owner's terminal names any session: " + err)
+
     def test_check_failure_refuses(self):
         """The guard itself failing (here: act_guard raises) refuses too, said as such, with its own
         event and alert (guard:check-failed:...), never an impersonation."""

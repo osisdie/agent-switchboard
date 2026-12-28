@@ -5,7 +5,8 @@ and "Usage meter"). Python stdlib only (+ pyyaml through lib/fleet.py). Costs ze
 Usage:
   notify.py send --level info|warn|high|urgent --key KEY --title T [--body B] [--url U]
                  [--board ID] [--kind KIND] [--escalate|--no-escalate] [--json]
-  notify.py ack KEY [KEY...]        stop escalation (KEY may be a glob, e.g. 'session:API:*')
+  notify.py ack KEY [KEY...]        stop escalation (KEY may be a glob, e.g. 'session:API:*'); one that
+                                    reaches a guard:* alert: exit 4 under an agent session (nothing acked)
   notify.py tick [--json]           escalation pass + snapshot discovery + usage thresholds
   notify.py test --channel slack|desktop|email|line|sns|webhook [--level L]
   notify.py status [--json]         alerts.json, which channels are enabled (never values) and
@@ -713,13 +714,58 @@ def send(level, key, title, body="", url=None, kind=None, escalate=None, repeat=
                 "channels": {}}
 
 
-def ack(pattern, now=None, by="cli"):
-    """Acknowledge every unacked key matching PATTERN (exact key or glob). Returns the keys."""
+GUARD_PREFIX = "guard:"     # the board's own guard alerts (lib/committee.py): acked only by the owner
+
+
+def _matches(key, pattern):
+    return key == pattern or fnmatch.fnmatchcase(key, pattern)
+
+
+def ack_targets(patterns):
+    """The unacked keys PATTERNS would acknowledge now (read only)."""
+    data = read_json(os.path.join(home(), "alerts.json"))
+    data = data if isinstance(data, dict) else {}
+    return sorted(k for k, e in data.items() if isinstance(e, dict) and not e.get("acked_at")
+                  and any(_matches(k, p) for p in patterns))
+
+
+def ack_guard(patterns):
+    """`board ack` of a guard:* alert (an exact key, or a glob that reaches one) would silence the
+    alert a refused impersonation raised: under an agent session it is refused (lib/committee.py
+    act_guard: the owner's terminal and board-serve's child only, never the operator). -> (allowed,
+    checked): checked False when no guard:* key is reached (then ack skips any that appears
+    meanwhile). Refusals are audited and alerted (guard:impersonation:ack:guard), never --by."""
+    if not any(k.startswith(GUARD_PREFIX) for k in ack_targets(patterns)):
+        return True, False
+    h = home()
+    committee = None
+    try:
+        import committee  # noqa: PLC0415 - lib/committee.py (it never imports this module back)
+        ok, via, found = committee.act_guard(h, os.getppid())
+    except Exception as exc:  # noqa: BLE001 - fail closed, said as such
+        if committee is not None:
+            committee.refuse_check_failed(h, "ack", "guard", type(exc).__name__)
+        sys.stderr.write("board ack: refused — the guard check failed (%s); nothing acknowledged\n" % type(exc).__name__)
+        return False, True
+    if ok:
+        return True, True
+    sess = committee.refuse_impersonation(h, "ack", "guard", via, found)
+    sys.stderr.write("board ack: refused — this reaches the board's guard alerts (guard:*), and it runs under an agent "
+                     "session (%s); only the owner acknowledges them, on the board or in a terminal; nothing "
+                     "acknowledged\n" % (sess or "unregistered"))
+    return False, True
+
+
+def ack(pattern, now=None, by="cli", skip_guard=False):
+    """Acknowledge every unacked key matching PATTERN (exact key or glob). Returns the keys.
+    skip_guard: leave guard:* keys alone (the caller did not check who may ack them)."""
     now = now if now is not None else now_ms()
     out = []
     with Store() as st:
         for key, e in st.data.items():
-            if (key == pattern or fnmatch.fnmatchcase(key, pattern)) and not e.get("acked_at"):
+            if skip_guard and key.startswith(GUARD_PREFIX):
+                continue
+            if _matches(key, pattern) and not e.get("acked_at"):
                 e["acked_at"] = now
                 e["acked_by"] = by
                 out.append(key)
@@ -1470,9 +1516,12 @@ def main(argv):
         _print_result(r, args.json)
         return 0
     if args.cmd == "ack":
+        allowed, checked = ack_guard(args.keys)
+        if not allowed:
+            return 4
         n = 0
         for k in args.keys:
-            for key in ack(k, by=args.by):
+            for key in ack(k, by=args.by, skip_guard=not checked):
                 print("acked %s" % key)
                 n += 1
         return 0 if n else 1

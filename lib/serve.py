@@ -14,6 +14,11 @@ listeners (docs/contract.md, "Local adapter API"):
                                        identity = the email in a verified Cloudflare Access JWT,
                                        never "local"
 
+On the local listener, the writes that speak for an approver or the owner (answer, noted, resolve,
+ticket take and writes, held message release/decline, away, away-decisions loosening, dnd, rc,
+resume, session actions, alert ack) refuse a client that runs under a Claude Code session (403
+agent_session, audited; a client that can't be told is allowed, audited peer_unresolved).
+
   GET  /                               the board page, in local mode
   GET  /api/state                      the board state (sessions, decisions, tasks, resources,
                                        pomodoro, ...)
@@ -1314,8 +1319,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         append_event(self.server.home, ev)
 
     def refuse_agent_client(self, ident, via, action, detail, **kw):
-        """A write that speaks for an approver (resolve, ticket take and writes; the answer and noted
-        routes check the same inline): on the loopback listener, refused (403 agent_session, audited)
+        """A write that speaks for an approver or the owner (resolve, ticket take and writes, held
+        message release/decline, away, dnd, rc, resume, session actions, alert ack; the answer and
+        noted routes check the same inline): on the loopback listener, refused (403 agent_session, audited)
         when the client process runs under a Claude Code session, found through /proc/net/tcp (best
         effort, not a security boundary; `board resolve --by` and `board ticket ... --by` refuse it
         from an agent session too). A client that can't be told is allowed (the owner's browser,
@@ -2473,6 +2479,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.audit(ident, via, action, id=mid, result="refused", reason="channel")
             raise Refused(403, op + "_refused", "held messages are released or declined only on the board itself")
         by = self.owner(ident, via, action, what="%s a held message" % op, id=mid)
+        self.refuse_agent_client(ident, via, action, "a Claude Code session may not %s a held message for the owner; "
+                                 "the owner does" % op, id=mid)
         if body.get("confirm") != op:
             raise Refused(400, "confirm_required", "confirm it: {\"confirm\": \"%s\"}" % op)
         text = body.get("reason") if op == "decline" else body.get("note")
@@ -2578,6 +2586,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not is_owner(cfg, ident):      # owner-away unlocks the cross-session consensus rules
             self.audit(ident, via, "away", state=state, result="refused", reason="not an owner")
             raise Refused(403, "not_owner", "only the board's owner changes owner-away mode")
+        self.refuse_agent_client(ident, via, "away", "a Claude Code session may not change owner-away mode on the "
+                                 "board; the owner does", state=state)
         home = self.server.home
         if reason:  # `said` is broadcast to every session
             self.audit(ident, via, "away", state=state, result="held", reason=reason)
@@ -2615,6 +2625,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if by is None or not is_owner(cfg, ident):
             self.audit(ident, via, "dnd", state=state, result="refused", reason="not an owner")
             raise Refused(403, "not_owner", "only the board's owner changes do not disturb")
+        self.refuse_agent_client(ident, via, "dnd", "a Claude Code session may not change do not disturb for the "
+                                 "owner; the owner does", state=state)
         with self.server.write_lock:
             changed, _rec = availability.set_dnd(self.server.home, state == "on", "board:%s" % by)
             self.audit(ident, via, "dnd", state=state, result=state if changed else "unchanged")
@@ -2853,6 +2865,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if body.get("scope") != "all":
             raise Refused(400, "bad_scope", "scope must be \"all\"")
         by = self.owner(ident, via, "alerts-ack", what="acknowledge alerts", scope="all")
+        self.refuse_agent_client(ident, via, "alerts-ack", "a Claude Code session may not acknowledge the owner's "
+                                 "alerts; the owner does", scope="all")
         with self.server.write_lock:
             rc, out, err = self.board("ack", "--by", "board:%s" % by, "*")
             if rc != 0 and not (rc == 1 and not err):  # 1 and silent: nothing was open
@@ -2881,6 +2895,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         code, state = body.get("code"), body.get("state")
         by = self.owner(ident, via, "rc", what="change Remote Control",
                            code=self._audit_str(code), state=self._audit_str(state))
+        self.refuse_agent_client(ident, via, "rc", "a Claude Code session may not change Remote Control for the "
+                                 "owner; the owner does", code=self._audit_str(code))
         if state not in ("on", "off"):
             raise Refused(400, "bad_state", "state must be \"on\" or \"off\"")
         if code != "all" and not self.known_code(code):
@@ -2897,6 +2913,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         by = self.owner(ident, via, "resume", what="resume sessions", code=self._audit_str(code),
                         codes=[self._audit_str(c) for c in codes[:MAX_RESUME]] if isinstance(codes, list) else self._audit_str(codes),
                         mode=self._audit_str(mode))
+        self.refuse_agent_client(ident, via, "resume", "a Claude Code session may not resume sessions for the owner; "
+                                 "the owner does", mode=self._audit_str(mode))
         if mode not in (None, "limit", "account"):
             raise Refused(400, "bad_mode", "mode must be \"limit\" or \"account\"")
         if (code is None) == (codes is None):
@@ -2925,6 +2943,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         name = body.get("action")
         by = self.owner(ident, via, "session-action", what="run session actions",
                            code=self._audit_str(code), name=self._audit_str(name))
+        self.refuse_agent_client(ident, via, "session-action", "a Claude Code session may not run session actions "
+                                 "for the owner; the owner does", code=self._audit_str(code))
         if name not in actions.ACTIONS:
             raise Refused(400, "bad_action", "action must be one of %s" % ", ".join(sorted(actions.ACTIONS)))
         if not self.known_code(code):

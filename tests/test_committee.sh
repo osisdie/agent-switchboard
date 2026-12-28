@@ -602,6 +602,27 @@ eq "  with its own code: ok" "$rc" "0"
 rm -f "$BOARD_HOME/operator.json"
 "$B" advise relay --from BOARD >/dev/null 2>&1; rc=$?
 eq "the owner's terminal: advise relay works" "$rc" "0"
+# board ack of a guard:* alert: would silence a refusal's alert. Other keys: as before
+"$REPO/bin/board-notify" send --level info --key demo:ack-check --title "A demo alert" >/dev/null 2>&1
+acked() { jq -r --arg k "$1" '.[$k] | if . == null then "none" elif .acked_at then "acked" else "open" end' "$BOARD_HOME/alerts.json"; }
+gk="guard:impersonation:mark:$dma"
+in_session QA "$B" ack 'guard:*' >"$T/g.out" 2>&1; rc=$?
+eq "ack guard:* under a session: exit 4, still open" "$rc/$(acked "$gk")" "4/open"
+grep -q "reaches the board's guard alerts" "$T/g.out" && ok "  says why" || bad "  says why" "$(cat "$T/g.out")"
+eq "  audited, alerted (high)" "$(gev '.cmd + "/" + .id + "/" + .reason + "/" + .session')/$(alert_of "guard:impersonation:ack:guard")" \
+  "ack/guard/agent-session/QA/high"
+in_session QA "$B" ack '*' >/dev/null 2>&1; rc=$?
+eq "  a glob that reaches one ('*'): exit 4, nothing acked" "$rc/$(acked "$gk")/$(acked demo:ack-check)" "4/open/open"
+in_session QA "$B" ack "$gk" >/dev/null 2>&1; rc=$?
+eq "  the exact key: exit 4" "$rc/$(acked "$gk")" "4/open"
+in_session BOARD "$B" ack 'guard:impersonation:*' >/dev/null 2>&1; rc=$?
+eq "  the operator neither" "$rc/$(acked "$gk")" "4/open"
+in_session QA "$B" ack 'demo:*' >/dev/null 2>&1; rc=$?
+eq "another key under a session: acked as before" "$rc/$(acked demo:ack-check)" "0/acked"
+eq "  ack '*' with skip_guard (no guard check made) leaves guard:* alone" "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import notify
+print(all(not k.startswith("guard:") for k in notify.ack("*", by="t", skip_guard=True)))' "$REPO/lib")/$(acked "$gk")" "True/open"
+"$B" ack 'guard:*' >/dev/null 2>&1; rc=$?
+eq "the owner's terminal acks guard alerts" "$rc/$(acked "$gk")" "0/acked"
 
 "$B" away on --by OPS --said "away again" >/dev/null 2>&1
 
@@ -642,6 +663,34 @@ eq "  audited" "$(jq -s -r --arg d "$dr3" '[.[] | select(.action == "resolve" an
   "refused/the client runs under a Claude Code session"
 code="$(pr "$dr3")"
 eq "  the owner's browser: resolved (board-serve's own board resolve --by child)" "$code/$(df "$dr3" '.status + "|" + .resolved_by')" "200/answered_in_pane|local"
+# the other owner's writes on the loopback listener: refused for a client under a session
+pp() { curl -s -o "$T/post.json" -w '%{http_code}' -X POST -H 'Content-Type: application/json' -H 'X-Board: 1' \
+  -H "Origin: http://127.0.0.1:$PORT" --data "$2" "http://127.0.0.1:$PORT$1"; }
+"$REPO/bin/board-notify" send --level high --key guard:impersonation:demo:route --title "A demo guard alert" >/dev/null 2>&1
+away_before="$([ -e "$BOARD_HOME/owner-away" ] && echo away || echo here)"
+for r in "/api/messages/m-1-abc/release|{\"confirm\": \"release\"}|message-release" \
+         "/api/messages/m-1-abc/decline|{\"confirm\": \"decline\", \"reason\": \"no\"}|message-decline" \
+         "/api/sessions/API/action|{\"action\": \"compact\"}|session-action" \
+         "/api/rc|{\"code\": \"API\", \"state\": \"on\"}|rc" \
+         "/api/resume|{\"code\": \"API\"}|resume" \
+         "/api/dnd|{\"state\": \"on\"}|dnd" \
+         "/api/away|{\"state\": \"off\"}|away" \
+         "/api/alerts/ack|{\"scope\": \"all\"}|alerts-ack"; do
+  IFS='|' read -r rp rb ra <<<"$r"
+  code="$(in_session QA pp "$rp" "$rb")"
+  eq "$rp from a client under a session: 403 agent_session" "$code/$(jq -r .error "$T/post.json" 2>/dev/null)" "403/agent_session"
+  eq "  audited ($ra)" "$(jq -s -r --arg a "$ra" '[.[] | select(.type == "serve" and .action == $a)] | last | .result + "/" + .reason' "$BOARD_HOME/events.jsonl")" \
+    "refused/the client runs under a Claude Code session"
+done
+eq "  nothing changed (owner-away, do not disturb, the guard alert)" \
+  "$([ -e "$BOARD_HOME/owner-away" ] && echo away || echo here)/$([ -e "$BOARD_HOME/owner-dnd" ] && echo dnd || echo none)/$(jq -r '."guard:impersonation:demo:route".acked_at // "open"' "$BOARD_HOME/alerts.json")" \
+  "$away_before/none/open"
+code="$(pp /api/dnd '{"state": "on"}')"
+eq "  the owner's browser: dnd on" "$code/$([ -e "$BOARD_HOME/owner-dnd" ] && echo dnd || echo none)" "200/dnd"
+pp /api/dnd '{"state": "off"}' >/dev/null
+code="$(pp /api/alerts/ack '{"scope": "all"}')"
+eq "  the owner's browser acks every alert, guard:* too (board-serve's own board ack child)" \
+  "$code/$(jq -r '."guard:impersonation:demo:route".acked_at | type' "$BOARD_HOME/alerts.json")" "200/number"
 # board-serve started from a session (fleet-up run in one, say): its own `board answer` child is not
 # refused for that ancestor; board-serve checked the identity and its client itself
 PORT2="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"

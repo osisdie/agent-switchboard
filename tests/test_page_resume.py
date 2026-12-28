@@ -23,6 +23,10 @@ import tempfile
 import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+# board-serve's owner routes refuse a loopback client under an agent session (lib/serve.py
+# refuse_agent_client): the committee's test mode (a board home under /tmp, a registry of its own)
+# keeps this runnable from one.
+os.environ.setdefault("BOARD_COMMITTEE_TEST", "1")
 PAGE = "file://" + os.path.join(REPO, "artifact", "board.html")
 VERBOSE = "-v" in sys.argv[1:]
 

@@ -500,26 +500,47 @@ ancestry, never only `--from` or `TMUX`.
 | `board ticket take REF --session CODE --by WHO` | (not used: the routes call the library) | allowed | only for a `ticket_take_request` that is `answered` with `approve`, whose `request.ref` is REF as given, `request.session` is CODE and `answered_by` is WHO (case-insensitive) | (none) | refused |
 | `board ticket release\|comment\|transition\|assign ... --by WHO` | (not used) | allowed | refused | `comment\|transition --session CODE` on its own take, unchanged | refused |
 | `board advise digest\|sent\|relay --from CODE` | allowed | allowed (CODE must still be an operator code) | allowed when CODE is its own code (BOARD's tmux session with `--from BOARD`, `operator_session`'s with its own) | (none) | refused, even with `--from BOARD` |
+| `board ack KEY...` (`board-notify ack`) reaching a `guard:*` alert (an exact key, or a glob such as `*` that matches an unacked one) | allowed (the Deck's "acknowledge all", `POST /api/alerts/ack`) | allowed | refused | (none) | refused: nothing acked, not even the other keys of that call. Keys that reach no `guard:*` alert ack as before, from anyone; an ack that checked nothing skips a `guard:*` alert that appears meanwhile |
+| `board ticket done REF --from CODE` | allowed | allowed (any session's code) | only as itself, like any session | CODE is the session it runs in (by ancestry; an alias counts) | refused (alert level `warn`: low stakes, the Done tickets list only) |
 
 `--from` of `board advise` must still be BOARD or `operator.json`'s `operator_session` (else exit 4
 as before, not an impersonation), and inside tmux the tmux session itself. A refusal of any of these
 exits 4 before anything is written, sent or printed (for a ticket: before the approver check, so no
 tracker call and no ticket audit), appends `{type: "guard", action: "impersonation", cmd, id, result:
-"refused", reason, session?}` to `events.jsonl` (`cmd`: `mark`, `resolve`, `advise`, `ticket-take`,
-`ticket-release`, `ticket-comment`, `ticket-transition`, `ticket-assign`; `id`: the decision id, the
-advise subcommand or the ticket ref as typed, cut to `[A-Za-z0-9:._-]`, at most 80 characters;
+"refused", reason, session?}` to `events.jsonl` (`cmd`: `mark`, `resolve`, `advise`, `ack`, `ticket-take`,
+`ticket-release`, `ticket-comment`, `ticket-transition`, `ticket-assign`, `ticket-done`; `id`: the
+decision id, the advise subcommand, `guard` for an ack, or the ticket ref as typed, cut to `[A-Za-z0-9:._-]`, at most 80 characters;
 `reason`: `agent-session` or `operator-form`) and raises the high alert
-`guard:impersonation:<cmd>:<id>` (fixed text and the session code, never `--by`). When the check
+`guard:impersonation:<cmd>:<id>` (fixed text and the session code, never `--by`; `ticket-done`:
+`warn`). When the check
 itself fails (a crash), the command still refuses (exit 4, nothing written), logs `{type: "guard",
 action: "check-failed", cmd, id, rc|error}` and raises `guard:check-failed:<cmd>:<id>` (high).
 `board answer` keeps its own action names (`answer-impersonation`, `answer-check-failed`).
 
 On the loopback listener, board-serve refuses a client under a Claude Code session (403
 `agent_session`, audited `{type: "serve", action, result: "refused", reason}`; `peer_unresolved`
-allowed and audited) on `POST /api/decisions/<id>/resolve`, `POST /api/tickets/take` and `POST
-/api/tickets/<ref>/comment|transition|assign|release` (audit actions `resolve`, `ticket-take`,
-`ticket-<op>`), as on the answer route. The same limits apply: best effort, not a security boundary;
-a process of the same user can run the library directly or leave its ancestry.
+allowed and audited) on every write that speaks for an approver or the owner, as on the answer
+route, after the identity check and before anything is written or run:
+
+| route | audit action |
+|---|---|
+| `POST /api/decisions/<id>/resolve` | `resolve` |
+| `POST /api/tickets/take`, `POST /api/tickets/<ref>/comment\|transition\|assign\|release` | `ticket-take`, `ticket-<op>` |
+| `POST /api/messages/<id>/release\|decline` | `message-release`, `message-decline` |
+| `POST /api/sessions/<code>/action`, `POST /api/rc`, `POST /api/resume` | `session-action`, `rc`, `resume` |
+| `POST /api/dnd`, `POST /api/away` | `dnd`, `away` |
+| `POST /api/alerts/ack` | `alerts-ack` |
+
+No session or operator reaches these routes over HTTP (the prompts and the CLI never do); the owner
+uses the page. A page driven from inside a session (a browser an agent session started) is refused
+like any other client under it.
+
+**Best effort, and what it does not cover.** The same limits apply: not a security boundary. A
+process of the same user can run the library directly (`python3 lib/tickets/cli.py`, import
+`tickets.writes` or `committee`, write `decisions/*.json`), or leave its ancestry (`setsid`). `board
+away on|off --by` is not guarded on purpose: a session the owner told in person runs it (the fleet's
+owner-away rule), so only the owner's word, not the process, says whether it may; its record carries
+who set it and the owner's words.
 
 ### Session outcomes: settling a pane prompt from the session's own report
 
@@ -1100,7 +1121,7 @@ $BOARD_HOME/
 | `POST /api/messages/<id>/release` `{confirm: "release", note?}` | releases a `held` message. `note` (optional, at most 500 characters, else 400 `bad_note`): scrubbed, kept as `release_note` and shown to the sender in the BOARD thread note `notice: "released"`. Approvers only (empty `approvers` → 403 `no_approvers`; else 403 `not_approver`, audited). Without the confirm body → 400 `confirm_required`; unknown id → 404; not held → 409 `not_held`. A channel other than the two verified listeners (a future API key) → 403 `release_refused`; with more than one approver, the message's own sender → 403 `self_release` (except `local`: on the loopback listener the identity is always `local`, the owner at this machine). Sets `status: "new"`, `released_by`, `released_at` → 200 `{id, status: "new"}`, audited (`message-release`). An asker's message (see "Owner availability") released while askers are declined (checked at release time, not when it was sent) becomes `status: "declined"` instead, with the canned reply, never relayed → 200 `{id, status: "declined", reason}`, audited (`result: "declined"`) |
 | `POST /api/notify-prefs` `{op, ...}` | Notification controls. `op` is `mute` `{channel, for?\|until?, include_urgent?}`, `unmute` `{channel}`, `level` `{channel, level}` or `presence` `{reduce, level?}`. `channel` is `slack`, `desktop`, `email`, `line`, `sns`, `webhook` or `all`; `for` matches `^[1-9][0-9]{0,4}[mhd]$` (at most 30 days); `until` is `HH:MM` or an ISO time in the next 30 days (a string of at most 64 characters); `include_urgent` and `reduce` are booleans; `level` is `info\|warn\|high\|urgent\|default` (`presence`: `warn\|high\|urgent`). Anything else → 400 `bad_op` / `bad_channel` / `bad_duration` / `bad_level` / `bad_body`, nothing run. Empty `approvers` → 403 `no_approvers`; identity not in `approvers` → 403 `not_approver`, audited. Otherwise `board mute\|unmute\|notify-level\|notify-presence … --by board:<identity>` (argv, no shell) → 200 `{status: "ok", notify}` (the new `notify` state). Failure → 500 `prefs_failed`. |
 | `POST /api/presence` `{visible, idle_ms?}` | The page's presence heartbeat. `visible` boolean; `idle_ms` integer ms since the viewer last clicked, tapped, scrolled or typed, at most 86400000 (a day), or null (else 400 `bad_body`). The server records `interaction_at = <server now> − max(0, idle_ms)`, so a page clock that runs fast changes nothing. Any time the page sends (`interaction_at` in the body) is ignored: without `idle_ms` the last interaction is unknown, so the viewer does not count as watching. Same approver rule as `/api/notify-prefs`. Recorded in `presence.json` under the listener's verified identity, never one from the body → 200 `{status: "ok", visible}`. Audited only when the identity's `visible` changes. |
-| `POST /api/alerts/ack` `{scope: "all"}` | The Deck panel's "acknowledge all". `scope` other than `"all"` → 400 `bad_scope`. Same approver rule as `/api/notify-prefs` (empty `approvers` → 403 `no_approvers`; not an approver → 403 `not_approver`, audited, nothing acked). Otherwise `board ack --by board:<identity> '*'` (argv, no shell): every unacked key in `alerts.json` gets `acked_at` and `acked_by: board:<identity>`, the same as `board ack '*'` in a terminal → 200 `{status: "ok", acked: <n>}` (`0` when nothing was open). Escalation stops; nothing leaves the board, and a condition that opens again alerts again. Failure → 500 `ack_failed`. |
+| `POST /api/alerts/ack` `{scope: "all"}` | The Deck panel's "acknowledge all". `scope` other than `"all"` → 400 `bad_scope`. Same approver rule as `/api/notify-prefs` (empty `approvers` → 403 `no_approvers`; not an approver → 403 `not_approver`, audited, nothing acked). Otherwise `board ack --by board:<identity> '*'` (argv, no shell): every unacked key in `alerts.json` gets `acked_at` and `acked_by: board:<identity>`, the same as `board ack '*'` in a terminal → 200 `{status: "ok", acked: <n>}` (`0` when nothing was open). Escalation stops; nothing leaves the board, and a condition that opens again alerts again. Failure → 500 `ack_failed`. On the loopback listener a client under an agent session → 403 `agent_session`, audited, nothing acked. `board ack` itself refuses a `guard:*` alert under an agent session ("Who may act for someone else"); board-serve's own child is allowed. |
 | `POST /api/sessions/<code>/action` `{action}` | A session action. `action` other than `compact`, `rc_on`, `rc_off` → 400 `bad_action`; `<code>` not a session in the snapshot or `fleet.yaml` → 404 `not_found`; nothing run. Empty `approvers` → 403 `no_approvers`; identity not in `approvers` → 403 `not_approver`, audited (`session-action`), nothing written. Otherwise `board session <code> compact --by board:<identity> --queue-only`, or `board rc on\|off <code> --by board:<identity> --no-apply` (argv, no shell) → 200 `{status: "ok", action, code, rc}`; then `board session apply <code> --only compact\|rc` starts in the background, and the page follows the result through the snapshot. Failure → 500 `action_failed`. |
 | `POST /api/resume` `{code}` \| `{codes: [...]}`, optional `mode: "limit"\|"account"` | Resume sessions stuck on a usage limit (see "Resume after a usage limit"), or with `mode: "account"` continue sessions stuck on Claude Code's account-switch dialog (see "Continue after an account switch": `board resume --account CODE...`, the same guards, audit and answers; the audit line carries `mode`; any other `mode` → 400 `bad_mode`), **exactly the codes named**: the page sends the codes it showed the owner (one card, or the banner's list). Who is asking is checked first: empty `approvers` → 403 `no_approvers`; not an approver → 403 `not_approver`; an approver who is not an owner → 403 `not_owner`; each audited (`type: "serve"`, `action: "resume"`, `result: "refused"`), nothing run. Then the input: exactly one of `code` (a string) and `codes` (a list of 1–64 distinct strings), each a session in the snapshot or `fleet.yaml` (`"all"` and anything else → 400 `bad_code`; nothing run). Otherwise `board resume CODE... --by board:<identity>` starts in the background (argv, no shell) → 200 `{status: "started", codes}`, audited `result: "ok"` with `codes`; each session's attempt lands in `events.jsonl` (`type: "resume"`) and the page follows the snapshot (`limit` disappears once the session works again). It cannot start → 500 `resume_failed`. |
 | `POST /api/rc` `{code, state}` | Remote Control. `state` other than `on`/`off` → 400 `bad_state`; `code` not `"all"` and not `^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`, or not a session in the snapshot or `fleet.yaml` → 400 `bad_code`; nothing run. Empty `approvers` → 403 `no_approvers`; identity not in `approvers` → 403 `not_approver`, audited, nothing written. Otherwise `board rc on\|off <code> --by board:<identity> --no-apply` (argv, no shell) → 200 `{status: "ok", rc}` (the new `rc` state), then `board rc apply <code>` (`--pending` for `all`) starts in the background: the page follows the result through the snapshot. Failure → 500 `rc_failed`. |
@@ -1570,7 +1591,9 @@ $BOARD_HOME/away-last.json       # {since, until}: the last away period that end
 - **`board ticket done`.** REF is `KEY` or `tracker:KEY` with the tickets `KEY` pattern (a tracker
   need not be configured: nothing is sent anywhere); `--from` a session of this board (a code in
   `fleet.yaml` or the snapshot, as for a take; else `unknown_session`, exit 2), with no pane check,
-  like `board ask --from`; `--url` https, without a user or password (no `@` or `%` before the path), at
+  like `board ask --from`; under an agent session `--from` must be the session it runs in (found by
+  ancestry, an alias counts; else exit 4, nothing recorded, audited, a `warn` alert: "Who may act for
+  someone else"), from the owner's terminal any session; `--url` https, without a user or password (no `@` or `%` before the path), at
   most 500 bytes, no spaces or quotes. Bad values exit 2 and write nothing. A `--url` that is only an
   origin (`https://host[:port]` with no path, or `/`, and no query or fragment) names no ticket: a
   warning on stderr, the record is written without it, exit 0. Exit 0 prints `done <REF> recorded

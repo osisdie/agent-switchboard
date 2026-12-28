@@ -20,6 +20,10 @@ import urllib.error
 import urllib.request
 
 REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+# board-serve's owner routes refuse a loopback client under an agent session (lib/serve.py
+# refuse_agent_client): the committee's test mode (a board home under /tmp, a registry of its own)
+# keeps this runnable from one.
+os.environ.setdefault("BOARD_COMMITTEE_TEST", "1")
 sys.path.insert(0, os.path.join(REPO, "lib"))
 
 TMP = tempfile.mkdtemp(prefix="switchboard-rc-test.")

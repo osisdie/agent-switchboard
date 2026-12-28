@@ -42,7 +42,8 @@ usage: board ticket get REF [--refresh] [--json]
               scrubbed and cut to 200 characters, the url must be https, without a user or
               password, at most 500 bytes; a url that is only an origin (https://host) is not
               stored (a warning, exit 0). The same KEY again within 24 h is a duplicate: nothing
-              is written, exit 0.
+              is written, exit 0. Under an agent session CODE must be that session (found by
+              process ancestry; an alias counts), else exit 4, nothing recorded, audited.
               --list: the newest first (default 20, at most 100).
 
 Exit codes: 0 ok, 1 error (upstream, auth, unconfigured, already taken, not taken; doctor: a
@@ -243,6 +244,34 @@ def by_guard(action, ref, operator_form=False):
     raise Refused()
 
 
+def from_guard(home, ref, code):
+    """`board ticket done --from CODE` under an agent session: CODE must be the session this runs in
+    (lib/committee.py caller_session, by ancestry; an alias counts as its code), never only what it
+    claims. The owner's terminal (no agent ancestor) and board-serve's child may name any session.
+    Refused: audited and a warn alert (guard:impersonation:ticket-done:REF), never CODE."""
+    committee = None
+    try:
+        import committee  # noqa: PLC0415 - lib/committee.py
+        parent = committee.cli_parent()
+        if parent is not None and committee._is_board_serve(parent, home):  # noqa: SLF001
+            return True
+        if not committee.agent_ancestor(home, start=parent):
+            return True
+        found = committee.caller_session(home, start=parent)
+        m, _codes = committee.canon_map()
+        if found and committee.canon(m, found) == committee.canon(m, code):
+            return True
+    except Exception as exc:  # noqa: BLE001 - fail closed, said as such
+        if committee is not None:
+            committee.refuse_check_failed(home, "ticket-done", ref, type(exc).__name__)
+        sys.stderr.write("board ticket: refused — the guard check failed (%s); nothing recorded\n" % type(exc).__name__)
+        return False
+    sess = committee.refuse_impersonation(home, "ticket-done", ref, "agent-session", found, level="warn")
+    sys.stderr.write("board ticket: refused — --from must be the session this runs in (%s); a session reports only "
+                     "its own done tickets; nothing recorded\n" % (sess or "unregistered"))
+    return False
+
+
 def cmd_take(args):
     (ref,), fl, op = parse(args, flags=("--json", "--no-comment", "--no-transition", "--no-assign"),
                            opts=("--session", "--by", "--comment-file"))
@@ -345,6 +374,8 @@ def cmd_done(args):
                          "fleet.yaml has a ticket link template\n")
         op.pop("--url")
     home = fleet.ensure_home()
+    if not from_guard(home, ref, op["--from"]):
+        return 4
     if not writes.known_session(home, op["--from"]):
         sys.stderr.write("board ticket: unknown_session: --from %s is not a session on this board (fleet.yaml or the "
                          "snapshot)\n" % fleet.safe_text(op["--from"])[:64])
