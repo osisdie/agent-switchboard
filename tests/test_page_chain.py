@@ -223,6 +223,13 @@ def fixtures(home, pages=0):
         w(os.path.join(home, "messages", "m-1700000500-lcm", "replies", "r-1700000501-aaaaaa.json"), {
             "id": "r-1700000501-aaaaaa", "from": "web", "body": "Long reply. " * 40 + "TAILEND",
             "created_at": now - 49 * m})
+        # an owner's call raised by that thread, following the ended sessions' ask: its chain shows the
+        # thread and a link up to that ask, whose chain links back down (an in-page round trip)
+        w(os.path.join(home, "decisions", "d-1700000600-oc1.json"), {
+            "id": "d-1700000600-oc1", "kind": "owner_call", "from": "BOARD", "message_id": "m-1700000500-lcm",
+            "question": "An asker's request waits for your decision", "options": ["yes", "no"],
+            "status": "answered", "answer": "yes", "answered_by": "local", "answered_at": now - 47 * m,
+            "created_at": now - 48 * m, "follows": ["d-1700000400-lc1"]})
         w(os.path.join(home, "decisions", "d-1700000300-perm1.json"), {
             "id": "d-1700000300-perm1", "kind": "permission", "from": "OPS", "tool_name": "Bash", "summary": "make deploy",
             "status": "answered", "answer": "allow", "answered_by": "local", "answered_at": now - 41 * m, "created_at": now - 42 * m})
@@ -698,10 +705,19 @@ def main():
             pg.click('#chain-tl li[data-type="reply"] .ch-more')
             full = pg.evaluate("""() => document.querySelector('#chain-tl li[data-type="reply"] .txt').textContent""")
             check("  Show more shows all of it", full.endswith("TAILEND") and "…" not in full, full[-40:])
-            go(pg, base + "/?chain=d-1700000400-lc1", 1800)
-            go(pg, base + "/?chain=m-1700000500-lcm", 1800)
-            again = pg.evaluate("""() => document.querySelector('#chain-tl li[data-type="reply"] .txt').textContent""")
-            check("  another chain opened in between: back to the cut text", again.endswith("…"), again[-40:])
+            # in the page, no reload: the owner's call shows the same thread; open it there, go up to
+            # the ask it follows and back down: the reply is cut again ("Show more" belongs to a chain)
+            go(pg, base + "/?chain=d-1700000600-oc1", 1800)
+            rp = '#chain-tl li[data-type="reply"]'
+            pg.click(rp + " .ch-more")
+            opened = pg.evaluate("(s) => document.querySelector(s + ' .txt').textContent", rp)
+            pg.click('#chain-tl .ch-go:text("d-1700000400-lc1")')
+            pg.wait_for_function("() => document.getElementById('chain-id').textContent === 'd-1700000400-lc1' && !!document.querySelector('#chain-tl .ch-go')", timeout=8000)
+            pg.click('#chain-tl .ch-go:text("d-1700000600-oc1")')
+            pg.wait_for_function("(s) => document.getElementById('chain-id').textContent === 'd-1700000600-oc1' && !!document.querySelector(s + ' .txt')", arg=rp, timeout=8000)
+            again = pg.evaluate("(s) => document.querySelector(s + ' .txt').textContent", rp)
+            check("  another chain opened in between (in the page): back to the cut text",
+                  opened.endswith("TAILEND") and again.endswith("…"), (opened[-20:], again[-20:]))
             v = go(pg, base + "/?d=d-1700000000-done1", 1800)
             pg.click("#chain-close")
             pg.evaluate("() => { const d = document.getElementById('dec-history'); d.hidden = false; d.open = true; }")
@@ -769,8 +785,9 @@ def main():
             pg.click("#dlog-more")
             pg.wait_for_timeout(800)
             lg = pg.evaluate(LOG_JS)
-            check("live log: Load more follows the next cursor", "before=" in asked[-1] and len(lg["ids"]) == 32 and lg["ids"][:25] == first
-                  and len(set(lg["ids"])) == 32 and not lg["more"], (asked[-1:], len(lg["ids"])))
+            # 33 records: the fixtures' decisions (the owner's call d-1700000600-oc1 included) and consensus
+            check("live log: Load more follows the next cursor", "before=" in asked[-1] and len(lg["ids"]) == 33 and lg["ids"][:25] == first
+                  and len(set(lg["ids"])) == 33 and not lg["more"], (asked[-1:], len(lg["ids"])))
             check("live log: focus stays in the list after the last page", pg.evaluate("() => !!document.activeElement.closest('#dec-history-list')"))
             pg.select_option("#dlog-bar select[data-f=kind]", "all")
             pg.wait_for_timeout(800)

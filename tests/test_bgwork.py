@@ -883,6 +883,52 @@ class RouteTests(Base):
         self.assertNotIn("Traceback", err)
 
 
+class SuggestRefusalMapping(unittest.TestCase):
+    """POST /api/bg/suggest reads why `board bg suggest` exited 4 from its stderr (bin/board
+    owner_control_guard and act_guard print these texts; lib/serve.py bg_suggest matches them):
+    the agent-session guard -> 403 agent_session, the guard check failing -> 500, a refused board
+    message -> 409 message_refused. board-serve itself is stubbed: no server, no CLI run."""
+
+    def call(self, rc, err):
+        import threading  # noqa: PLC0415
+        import serve  # noqa: PLC0415
+
+        class Fake:
+            server = type("S", (), {"write_lock": threading.Lock()})()
+            _audit_str = staticmethod(serve.Handler._audit_str)
+
+            def approver(self, *a, **kw):
+                return "local"
+
+            def refuse_agent_client(self, *a, **kw):
+                return None
+
+            def board(self, *args):
+                return rc, "", err
+
+            def hub_kick(self):
+                return None
+
+            def audit(self, *a, **kw):
+                return None
+        with self.assertRaises(serve.Refused) as cm:
+            serve.Handler.bg_suggest(Fake(), {"group": "g-0123456789"}, "local", "loopback")
+        return cm.exception.status, cm.exception.error
+
+    def test_agent_session_refusal_is_403(self):
+        self.assertEqual(self.call(4, "board bg-suggest: refused — this runs under an agent session (QA); "
+                                      "board bg suggest signs board messages as an approver; nothing changed"),
+                         (403, "agent_session"))
+
+    def test_guard_check_failed_is_500(self):
+        self.assertEqual(self.call(4, "board bg-suggest: refused — the guard check failed (exit 3); nothing recorded. "
+                                      "Do it on the board, or try again"), (500, "failed"))
+
+    def test_refused_message_is_409(self):
+        self.assertEqual(self.call(4, "board bg: message refused (held: secret request); nothing more was sent"),
+                         (409, "message_refused"))
+
+
 def tearDownModule():
     shutil.rmtree(TMP, ignore_errors=True)
 

@@ -1536,7 +1536,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             raise Refused(400, "bad_sender", "this approver id cannot sign a board message")
         # exit 4 is also bin/board's own agent-session guard: its child is normally allowed (board-serve
         # is told by serve.<port>.pid); when that check could not tell it, the refusal (or the check
-        # failing) is said as such, never as a refused message
+        # failing) is said as such, never as a refused message. The texts matched here are printed by
+        # bin/board owner_control_guard and act_guard: keep them in step (tests/test_bgwork.py
+        # SuggestRefusalMapping)
         if rc == 4 and "refused — this runs under an agent session" in (err or ""):
             raise Refused(403, "agent_session", "a Claude Code session may not send board messages as an approver")
         if rc == 4 and "refused — the guard check failed" in (err or ""):

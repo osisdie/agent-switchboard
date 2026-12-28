@@ -755,6 +755,9 @@ done
 in_session QA "$B" remind ls >/dev/null 2>&1; rc=$?
 eq "  remind ls under a session: ok" "$rc" "0"
 "$B" remind rm "$rid" >/dev/null 2>&1
+r1="$(nrem)"
+in_session QA "$B" remind add --at 15:00 --by local -- -h >/dev/null 2>&1; rc=$?
+eq "remind add ... -- -h under a session (-h after -- is a title, not help): exit 4, no reminder" "$rc/$(nrem)/$(gev '.cmd + "/" + .id')" "4/$r1/remind/add"
 ar0="$(cat "$BOARD_HOME/asker-route.json" 2>/dev/null | md5sum)"
 in_session QA "$B" askers route ample --by QA >/dev/null 2>&1; rc=$?
 eq "askers route under a session (even --by itself): exit 4, unchanged" "$rc/$(cat "$BOARD_HOME/asker-route.json" 2>/dev/null | md5sum)" "4/$ar0"

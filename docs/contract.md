@@ -498,7 +498,10 @@ ancestry, never only `--from` or `TMUX`. "As itself" is never under a reserved n
 `approvers` or `release_managers`, or the operator's code (BOARD, `operator.json`'s
 `operator_session`), compared case-insensitively, is refused with reason `reserved-name` (a session
 outside tmux is known by the name it was given, which `/rename` can set to any of these). The
-operator itself is told by its tmux session, as above, and acts as itself under its own code. Every
+operator itself is told by its tmux session, as above, and acts as itself under its own code; an
+operator not run in tmux has no tmux session to be told by, so its own code (BOARD or
+`operator_session`) is a reserved name like any other and it cannot act as itself under it (run the
+operator in tmux). Every
 `--by` a command is given is checked (a repeated `--by` too: argparse keeps the last), and `lib/prefs.py`
 takes no abbreviation (`--b` is refused as usage; `bin/board` checks it as a `--by` all the same,
 exit 4). A command with `-h` or `--help` prints its usage and changes nothing: it is not guarded

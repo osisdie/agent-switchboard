@@ -986,6 +986,7 @@ act_guard() {
     "$REPO/bin/board-notify" send --level high --key "guard:check-failed:$cmd:$target" \
       --title "The board $cmd guard check failed" \
       --body "board $cmd refused, nothing recorded: the agent-session check could not run (exit $rc)" >/dev/null 2>&1 || true
+    # lib/serve.py bg_suggest tells this refusal by its text ("refused — the guard check failed"): keep them in step
     echo "board $cmd: refused — the guard check failed (exit $rc); nothing recorded. Do it on the board, or try again" >&2
     exit 4
   fi
@@ -1000,15 +1001,18 @@ act_guard() {
 # session, the operator included (exit 4, nothing written, audited, an alert
 # guard:impersonation:CMD:TARGET). WHAT ends the refusal line. The owner's terminal and
 # board-serve's child run them as before.
-# has_help ARGS... — is -h or --help among them? Then the command prints its usage and changes
-# nothing (argparse, or the parsers of lib/asker_route.py and lib/bgwork.py refuse it as usage before
-# any write): the guard is skipped, no refusal, no alert.
-has_help() { local a; for a in "$@"; do case "$a" in -h|--help) return 0 ;; esac; done; return 1; }
+# has_help ARGS... — is -h or --help among them, before any "--"? Then the command prints its usage
+# and changes nothing (argparse, or the parsers of lib/asker_route.py and lib/bgwork.py refuse it as
+# usage before any write): the guard is skipped, no refusal, no alert. After "--" argparse takes
+# "-h" as a value (a reminder's title), so it never counts there.
+has_help() { local a; for a in "$@"; do case "$a" in --) return 1 ;; -h|--help) return 0 ;; esac; done; return 1; }
 owner_control_guard() {
   local cmd="$1" target what="$3"
   target="$(printf '%s' "$2" | tr -c 'A-Za-z0-9:._-' '_' | cut -c1-80)"
   shift 3
   act_guard "$cmd" "$target" 0 "$@" && return 0
+  # lib/serve.py bg_suggest tells this refusal by its text ("refused — this runs under an agent
+  # session"): keep them in step (tests/test_bgwork.py SuggestRefusalMapping)
   echo "board $cmd: refused — this runs under an agent session (${ACT_GUARD_SESSION:-unregistered}); $what; nothing changed" >&2
   exit 4
 }
