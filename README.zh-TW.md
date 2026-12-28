@@ -1030,7 +1030,7 @@ Anthropic 相容端點的 Claude Code session（*服務台*，例如 `ASK`），
   由 BOARD 照服務台出現之前的方式轉送。沒有用量資料或資料太舊時，照樣交給服務台。低於水位 5 個百分點才切到
   Claude，回到水位就切回來，不會來回跳。預設是本機模型。CLI：`board askers route local|ample [--5h N]
   [--7d M] --by WHO`、`board askers route status`（跟 `board dnd` 一樣，CLI 不檢查擁有者：能在這台機器上
-  執行的人就受信任）。
+  執行的人就受信任；但在 agent session 底下會被拒絕，exit 4，`board askers away` 也一樣）。
 - **你不在時**（不在模式），提問者不會卡在等你。個人選單的「你不在時，提問者的請求」：**Session**
   （預設）：派工不建立「要不要轉送？」卡片，照原本流程由 BOARD 轉給 session，各 session 依不在／共識
   規則處理（紅線仍等你回來）；你離開時還沒決定的卡片也同樣交給 session。單純提問照常回答。

@@ -259,14 +259,25 @@ def from_guard(home, ref, code):
             return True
         found = committee.caller_session(home, start=start)
         m, _codes = committee.canon_map()
-        if found and committee.canon(m, found) == committee.canon(m, code):
-            return True
+        tmux = committee.caller_tmux(home, start=start)
+        reserved = False
+        if tmux and committee.is_operator(home, tmux):
+            # the operator reports as itself: told by its tmux session, never by a name it was given
+            if committee.canon(m, tmux) == committee.canon(m, code):
+                return True
+        else:
+            # a session renamed cli, local, an owner, an approver or the operator's code is never
+            # itself under that name (lib/committee.py reserved_self)
+            reserved = bool(found) and committee.reserved_self(home, found)
+            if found and not reserved and committee.canon(m, found) == committee.canon(m, code):
+                return True
     except Exception as exc:  # noqa: BLE001 - fail closed, said as such
         if committee is not None:
             committee.refuse_check_failed(home, "ticket-done", ref, type(exc).__name__)
         sys.stderr.write("board ticket: refused — the guard check failed (%s); nothing recorded\n" % type(exc).__name__)
         return False
-    sess = committee.refuse_impersonation(home, "ticket-done", ref, "agent-session", found, level="warn")
+    sess = committee.refuse_impersonation(home, "ticket-done", ref, "reserved-name" if reserved else "agent-session",
+                                          found, level="warn")
     sys.stderr.write("board ticket: refused — --from must be the session this runs in (%s); a session reports only "
                      "its own done tickets; nothing recorded\n" % (sess or "unregistered"))
     return False

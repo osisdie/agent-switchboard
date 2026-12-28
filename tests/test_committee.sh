@@ -689,6 +689,46 @@ in_session QA "$B" notify-presence off --by API >/dev/null 2>&1; rc=$?
 eq "  notify-presence --by another session: exit 4" "$rc/$(gev .id)" "4/presence"
 in_session QA "$B" notify-level slack high >/dev/null 2>&1; rc=$?
 eq "  notify-level as itself: ok" "$rc/$(jq -r '.min_level.slack // "none"' "$BOARD_HOME/notify-prefs.json")/$(lastev notify-prefs .by)" "0/high/QA"
+in_session QA "$B" mute email --by QA --b cli >/dev/null 2>&1; rc=$?
+eq "  --by itself, then --b cli (an abbreviation argparse took for --by): exit 4" "$rc/$(pby email)" "4/none"
+in_session QA "$B" mute email --by QA --b=local >/dev/null 2>&1; rc=$?
+eq "  --b=local: exit 4" "$rc/$(pby email)" "4/none"
+in_session QA "$B" mute email --by QA --by local >/dev/null 2>&1; rc=$?
+eq "  --by twice, the last someone else: exit 4" "$rc/$(pby email)" "4/none"
+python3 "$REPO/lib/prefs.py" mute email --b QA >/dev/null 2>&1; rc=$?
+eq "  lib/prefs.py takes no abbreviation (--b): usage, exit 2" "$rc/$(pby email)" "2/none"
+# a session outside tmux is known by the name it was given (/rename): never a reserved name
+in_session_named() {  # in_session_named NAME CMD... — a registry entry with that name and no tmux
+  local c="$1" rc
+  shift
+  printf '{"pid":%d,"sessionId":"s-%s","name":"%s","procStart":"%s"}\n' "$$" "$c" "$c" "$PST" > "$REG"
+  "$@"; rc=$?
+  rm -f "$REG"
+  return "$rc"
+}
+for nm in cli local Local BOARD; do
+  in_session_named "$nm" "$B" mute email >"$T/g.out" 2>&1; rc=$?
+  eq "  a session renamed $nm (no tmux): exit 4 (reserved-name)" "$rc/$(pby email)/$(gev .reason)" "4/none/reserved-name"
+done
+in_session_named cli "$B" mute email --by cli >/dev/null 2>&1; rc=$?
+eq "  renamed cli with --by cli: exit 4" "$rc/$(pby email)" "4/none"
+grep -q "a name it may not act as itself under" "$T/g.out" && ok "  says why" || bad "  says why" "$(cat "$T/g.out")"
+in_session_named QA "$B" mute email >/dev/null 2>&1; rc=$?
+eq "  a session outside tmux under its own fleet code: ok" "$rc/$(pby email)" "0/QA"
+"$B" unmute email --by local >/dev/null 2>&1
+in_session_named cli "$B" ticket done DEMO-123 --title "Demo" --from cli >/dev/null 2>&1; rc=$?
+eq "ticket done --from cli by a session renamed cli: exit 4 (reserved-name)" "$rc/$(gev '.cmd + "/" + .reason')" "4/ticket-done/reserved-name"
+in_session BOARD "$B" ticket done DEMO-123 --title "Demo" --from BOARD >/dev/null 2>&1; rc=$?
+eq "  the operator as itself (its tmux session): not refused" "$([ "$rc" != 4 ] && echo ok || echo refused)" "ok"
+# -h / --help prints usage and changes nothing: no guard, no refusal, no alert
+ng() { jq -s '[.[] | select(.type == "guard")] | length' "$BOARD_HOME/events.jsonl"; }
+g0="$(ng)"
+for cmd in "remind add -h" "remind snooze --help" "askers route local -h" "askers away committee --help" "bg suggest g-0123456789 -h" "mute all --help" "notify-level slack high -h" "notify-presence off --help"; do
+  # shellcheck disable=SC2086
+  in_session QA "$B" $cmd >/dev/null 2>&1; rc=$?
+  eq "  $cmd under a session: not refused" "$([ "$rc" != 4 ] && echo ok || echo refused)" "ok"
+done
+eq "  and no guard event for any of them" "$(ng)" "$g0"
 in_session QA "$B" mute status >/dev/null 2>&1; rc=$?
 eq "  mute status under a session: ok" "$rc" "0"
 "$B" mute email --by owner.demo@example.com >/dev/null 2>&1; rc=$?
@@ -735,6 +775,11 @@ in_session QA "$B" bg check "demo poll" >/dev/null 2>&1; rc=$?
 eq "  bg check under a session: not refused" "$([ "$rc" != 4 ] && echo ok || echo refused)" "ok"
 "$B" bg suggest g-0123456789 --by local >/dev/null 2>&1; rc=$?
 eq "the owner's terminal: bg suggest runs (no such group)" "$rc" "1"
+
+# committee.notify_owner: "notified" only when board-notify was handed the alert
+eq "notify_owner without bin/board-notify: notify-body logged, no notified" "$(python3 -c 'import os, sys; sys.path.insert(0, sys.argv[1]); import committee as c
+c.REPO = sys.argv[2]
+c.notify_owner(os.environ["BOARD_HOME"], "d-1-nonotify")' "$REPO/lib" "$T/no-repo"; jq -s -r '[.[] | select(.type == "committee" and .id == "d-1-nonotify") | .action] | join(",")' "$BOARD_HOME/events.jsonl")" "notify-body"
 
 "$B" away on --by OPS --said "away again" >/dev/null 2>&1
 

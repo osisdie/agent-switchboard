@@ -8842,6 +8842,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       CH.from = ae && ae !== document.body ? ae : null;
       CH.fromOffice = !!(CH.from && CH.from.closest && CH.from.closest('#office'));
     }
+    if (id !== CH.id) CH.open = new Set();   // "Show more" choices belong to the chain they were made in
     Object.assign(CH, { id, state: 'loading', data: null, tab: 'timeline', filter: 'all', why: '', hl: null, gnode: null });
     const seq = ++CH.seq;
     if (!o.gone) { showChainBox(); renderChain(); }
@@ -9227,7 +9228,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     const { colW, left, head, rowH, r } = CHG;
     const W = left + m.cols.length * colW + 8, H = head + m.rows.length * rowH + 10;
     const cx = (i) => left + i * colW + colW / 2, cy = (i) => head + i * rowH + rowH / 2;
-    const svg = svgEl('svg', { class: 'chg', width: W, height: H, viewBox: '0 0 ' + W + ' ' + H, role: 'group', 'aria-label': tr('Decision chain graph: {n} records', { n: m.rows.length }) });
+    const svg = svgEl('svg', { class: 'chg', width: W, height: H, viewBox: '0 0 ' + W + ' ' + H, role: 'group', 'aria-roledescription': tr('graph'), 'aria-label': tr('Decision chain graph: {n} records; the arrow keys move between them', { n: m.rows.length }) });
     svg.append(svgEl('defs', null,
       svgEl('marker', { id: 'chg-ah', viewBox: '0 0 10 10', refX: '9', refY: '5', markerWidth: '7', markerHeight: '7', orient: 'auto-start-reverse' }, svgEl('path', { class: 'chg-ah', d: 'M0 0L10 5L0 10z' })),
       svgEl('marker', { id: 'chg-ah-r', viewBox: '0 0 10 10', refX: '9', refY: '5', markerWidth: '7', markerHeight: '7', orient: 'auto-start-reverse' }, svgEl('path', { class: 'chg-ah r', d: 'M0 0L10 5L0 10z' })),
@@ -12471,7 +12472,8 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       "Clear filters": "清除篩選",
       "Committee or not": "委員會與否都列",
       "Could not load the decision log: {why}": "無法載入決策紀錄：{why}",
-      "Decision chain graph: {n} records": "決策鏈關係圖：{n} 筆紀錄",
+      "Decision chain graph: {n} records; the arrow keys move between them": "決策鏈關係圖：{n} 筆紀錄；用方向鍵在紀錄之間移動",
+      "graph": "關係圖",
       "Decision log ({n} shown)": "決策紀錄（顯示 {n} 筆）",
       "Decision log filters": "決策紀錄篩選",
       "Discussed messages": "有討論的訊息",

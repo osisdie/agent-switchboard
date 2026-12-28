@@ -458,24 +458,58 @@ def act_guard(home, parent=None, operator_form=False, operator_as=None, self_by=
     --by records who changed an owner's control): when given, the caller may act as itself, any
     session the operator included: allowed ("self") when SELF_BY names the session found by
     ancestry (an alias counts), or is "" (no --by: the caller fills in its own code); never only
-    what it claims. Best effort, like agent_ancestor: not a security boundary."""
+    what it claims; a list: every value must. The operator's self is its tmux session; any other session whose name is
+    reserved_self (renamed cli, local, an owner's or approver's id, the operator's code) is refused
+    ("reserved-name"). Best effort, like agent_ancestor: not a security boundary."""
     if parent is not None and _is_board_serve(parent, home):
         return True, "board-serve", None
     start = os.getppid()
     if not agent_ancestor(home, start=start):
         return True, "terminal", None
     found = caller_session(home, start=start)
+    tmux = caller_tmux(home, start=start)
     if self_by is not None and isinstance(found, str) and CODE_RE.fullmatch(found):
         m, _codes = canon_map()
-        if self_by == "" or canon(m, found) == canon(m, self_by):
+        # every --by given must name the caller (a repeated --by: argparse keeps the last one)
+        bys = [self_by] if isinstance(self_by, str) else list(self_by)
+        me = lambda code: all(b == "" or canon(m, code) == canon(m, b) for b in bys) and bool(bys)  # noqa: E731
+        if tmux and is_operator(home, tmux):
+            # the operator is told by its tmux session, never by a name it was given
+            if me(tmux):
+                return True, "self", tmux
+        elif reserved_self(home, found):
+            # a session renamed cli, local, an owner, an approver or the operator's code is never
+            # itself under that name: that is the name of who it would speak for
+            return False, "reserved-name", found
+        elif me(found):
             return True, "self", found
-    tmux = caller_tmux(home, start=start)
     if tmux and is_operator(home, tmux):
         m, _codes = canon_map()
         if operator_form and (operator_as is None or canon(m, tmux) == canon(m, operator_as)):
             return True, "operator", tmux
         return False, "operator-form", tmux
     return False, "agent-session", found
+
+
+def reserved_self(home, code):
+    """Is CODE (a session found by ancestry) a name a session may never act as itself under: cli
+    (the owner's terminal), local, all, triage, an id in owners, approvers or release_managers, or
+    the operator's code (BOARD, operator.json's operator_session)? Compared case-insensitively, an
+    alias by its code. A non-tmux session's name is whatever it was renamed to, so this is checked
+    before "self" is believed."""
+    v = str(code or "").casefold()
+    if not v:
+        return True
+    names = {"cli", "local"}
+    try:
+        cfg = fleet.load_fleet()
+        for k in ("owners", "approvers", "release_managers"):
+            names.update(x.casefold() for x in fleet.id_list(cfg, k))
+    except Exception:  # noqa: BLE001 - a broken fleet.yaml: the fixed names and the operator still count
+        pass
+    names.update(c.casefold() for c in operator_codes(home))
+    m, _codes = canon_map()
+    return fleet.is_reserved(v) or v in names or str(canon(m, code)).casefold() in names
 
 
 def answer_guard(home, parent=None, relay=False):
@@ -905,7 +939,9 @@ def sweep(home, now=None):
 
 
 def notify_owner(home, did):
-    """After the fact, best effort, never escalating, in the background (the lock may be held)."""
+    """After the fact, best effort, never escalating, in the background (the lock may be held).
+    The "notified" event means only that the alert was handed to bin/board-notify in the background
+    (it exists and was started), not that it was delivered; a missing board-notify logs nothing."""
     dec = advice.load_decision(home, did) or {}
     c = dec.get("committee") if isinstance(dec.get("committee"), dict) else {}
     red = c.get("production") or c.get("red_line")
@@ -930,6 +966,8 @@ def notify_owner(home, did):
     cmd = [os.path.join(REPO, "bin", "board-notify"), "send", "--level", "high" if red else "info",
            "--key", "committee:%s" % did, "--board", did, "--kind", "committee", "--no-escalate",
            "--title", title, "--body", body]
+    if not os.access(cmd[0], os.X_OK):
+        return
     # fully detached, as lib/notify.py spawn_detached (not imported: notify imports this module): a
     # shell backgrounds board-notify and exits at once, so it is re-parented to init and nothing here
     # is left running unreaped (a dropped Popen of a live child is a zombie and a ResourceWarning)
@@ -1185,8 +1223,8 @@ def main(argv):
             elif rest[i] in ("--operator-as", "--board", "--self-by") and i + 1 < len(rest):
                 if rest[i] == "--operator-as":
                     op_as = rest[i + 1]
-                elif rest[i] == "--self-by":
-                    self_by = rest[i + 1]
+                elif rest[i] == "--self-by":   # repeated: every value must name the caller
+                    self_by = (self_by or []) + [rest[i + 1]]
                 else:
                     board = rest[i + 1]
                 i += 2
