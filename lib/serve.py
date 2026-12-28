@@ -2421,7 +2421,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.audit(ident, via, "message", result="refused", reason="not an approver or asker")
             raise Refused(403, "not_approver", "only approvers, release managers and askers send messages")
         self.refuse_agent_client(ident, via, "message", "a Claude Code session may not send a board message as the "
-                                 "owner; a session messages another with board msg", to=to)
+                                 "owner; a session answers with board message reply", to=to)
         asker = match_id(ident, askers(cfg)) if asker_only(cfg, ident) else None
         if asker is not None and to == "all":
             # an asker interrupts no one wholesale: "triage" lets BOARD pick the sessions

@@ -40,8 +40,10 @@ per-channel and global min levels and the presence policy. A held channel is log
 {type: "alert-suppressed", key, channel, level, reason} with reason muted:<channel|all>,
 below_min_level or owner_present. When every routed channel is held, the level counts as sent
 (status "suppressed"): nothing is replayed later, and an alert that stays open goes out at its next
-escalation step or repeat. Urgent breaks through mutes unless a mute says include_urgent; a guard:*
-alert (a refused impersonation) passes every mute, include_urgent too.
+escalation step or repeat. Urgent breaks through mutes unless a mute says include_urgent. A refused
+impersonation's alert (guard:impersonation:|check-failed:|answer-*, warn or high, not escalating or
+repeating: unmutable_guard) passes every mute, include_urgent too, at most UNMUTABLE_MAX (6) times an
+hour (guard-unmuted.json); past that, and for any other guard:* key, the usual mute rule.
 
 A send never raises: every adapter failure is caught, logged and reported in the result.
 """
@@ -636,9 +638,13 @@ def _deliver(key, e, now, env, cfg, force=False):
         return res
     routes = (cfg.get("routes") or {}).get(lvl) or []
     channels = [c for c in routes if c in ADAPTERS and enabled(c, env)]
-    channels, held = prefs.filter_channels(channels, lvl, cfg, now, approvers=cfg.get("approvers"),
-                                           breakthrough=bool(e.get("breakthrough")),
-                                           unmutable=key.startswith(GUARD_PREFIX))  # no mute hides a guard alert
+    routed = channels
+    channels, held = prefs.filter_channels(routed, lvl, cfg, now, approvers=cfg.get("approvers"),
+                                           breakthrough=bool(e.get("breakthrough")))
+    if any(w.startswith("muted:") for w in held.values()) and unmutable_guard(key, e) and _unmuted_take(now):
+        # a refused impersonation passes the mutes (include_urgent too), within the hourly budget
+        channels, held = prefs.filter_channels(routed, lvl, cfg, now, approvers=cfg.get("approvers"),
+                                               breakthrough=bool(e.get("breakthrough")), unmutable=True)
     for c, why in held.items():
         log_event({"ts": now, "type": "alert-suppressed", "key": key, "channel": c, "level": lvl, "reason": why})
     if held:
@@ -717,6 +723,39 @@ def send(level, key, title, body="", url=None, kind=None, escalate=None, repeat=
 
 
 GUARD_PREFIX = "guard:"     # the board's own guard alerts (lib/committee.py): acked only by the owner
+# The refused-impersonation alerts lib/committee.py raises (and #111's board answer ones): these, and
+# only these, pass a mute, so a session cannot mute the channels first and hide its own refusal. The
+# secret guard's guard:held* / guard:redacted:* follow the usual mute rule.
+UNMUTABLE_PREFIXES = ("guard:impersonation:", "guard:check-failed:", "guard:answer-")
+UNMUTABLE_LEVELS = ("warn", "high")     # what committee.py raises: high (ticket done: warn)
+UNMUTABLE_MAX = 6                       # unmuted sends per rolling hour, all keys together
+UNMUTABLE_WINDOW_MS = 3600000
+UNMUTABLE_FILE = "guard-unmuted.json"   # {"at": [ms, ...]} in $BOARD_HOME
+
+
+def unmutable_guard(key, e):
+    """May this alert pass a mute? Only a refused impersonation as committee.py raises it: a key
+    with one of UNMUTABLE_PREFIXES, at warn or high, neither escalating nor repeating. A session
+    that sends `--level urgent --key guard:x --escalate` itself gets the usual mute rule."""
+    return (key.startswith(UNMUTABLE_PREFIXES) and e.get("level") in UNMUTABLE_LEVELS
+            and not e.get("escalate") and not e.get("repeat"))
+
+
+def _unmuted_take(now):
+    """Take one of the UNMUTABLE_MAX unmuted sends of the last hour (all keys together), recorded
+    in $BOARD_HOME/guard-unmuted.json. False when the budget is spent: the usual mute rule then."""
+    path = os.path.join(home(), UNMUTABLE_FILE)
+    try:
+        d = read_json(path)
+        at = [t for t in (d.get("at") if isinstance(d, dict) else None) or []
+              if isinstance(t, int) and not isinstance(t, bool) and 0 <= now - t < UNMUTABLE_WINDOW_MS]
+        if len(at) >= UNMUTABLE_MAX:
+            log_event({"ts": now, "type": "alert-unmuted-capped", "max": UNMUTABLE_MAX})
+            return False
+        write_json_atomic(path, {"at": at + [now]})
+        return True
+    except Exception:  # noqa: BLE001 - the budget can't be told: the usual mute rule
+        return False
 
 
 def _matches(key, pattern):

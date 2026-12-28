@@ -25,8 +25,9 @@ Delivery rule (lib/notify.py calls suppression() for every channel of every send
      channels only get what is at or above presence.min_level ("owner_present").
 Urgent is the top level, so it always passes 2 and 3: only "mute ... --include-urgent" stops it.
 A breakthrough send (an owner's reminder, lib/reminders.py) passes rule 1 the same way at any
-level; rules 2 and 3 apply to it as to any alert of its level. The board's own guard:* alerts (a
-refused impersonation, lib/committee.py) pass rule 1 always, include_urgent too; 2 and 3 apply.
+level; rules 2 and 3 apply to it as to any alert of its level. A refused impersonation's alert
+(lib/notify.py unmutable_guard: guard:impersonation:|check-failed:|answer-*, warn or high, not
+escalating or repeating; at most 6 an hour) passes rule 1, include_urgent too; 2 and 3 apply.
 """
 import argparse
 import datetime as dt
@@ -245,8 +246,9 @@ def suppression(channel, level, cfg, prefs, watching, now, breakthrough=False, u
     """None when CHANNEL may deliver an alert at LEVEL, else the reason: "muted:<target>",
     "below_min_level" or "owner_present". `watching` = present() is not empty. breakthrough=True
     (an owner's reminder) passes mutes like urgent does: only include_urgent holds it.
-    unmutable=True (the board's own guard:* alerts) passes every mute, include_urgent too: a
-    session that muted the channels must not hide its own refused impersonation."""
+    unmutable=True (lib/notify.py decides it: a refused impersonation's alert, within its hourly
+    budget) passes every mute, include_urgent too: a session that muted the channels must not hide
+    its own refusal."""
     mutes = {} if unmutable else active_mutes(prefs, now)
     for t in ("all", channel):
         m = mutes.get(t)

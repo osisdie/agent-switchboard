@@ -549,12 +549,13 @@ process of the same user can run the library directly (`python3 lib/tickets/cli.
 away on|off --by` is not guarded on purpose: a session the owner told in person runs it (the fleet's
 owner-away rule), so only the owner's word, not the process, says whether it may; its record carries
 who set it and the owner's words. `board mute` is not guarded either, and need not be for these
-alerts: no mute holds a `guard:*` alert, not even `--include-urgent` (delivery rule 1), so a
-session that mutes every channel and then acts for someone else is still pushed to the owner; the
-alert stays open on the board and in `alerts.json` until the owner acks it. The other owner
-controls (`board notify-level`, `notify-presence`, quiet hours) still apply to it as to any alert
-of its level, and their CLI `--by`, like `board remind` and `board askers route --by`, is not
-guarded yet.
+alerts: no mute holds a refusal's alert, not even `--include-urgent` (delivery rule 1, within its
+hourly budget), so a session that mutes every channel and then acts for someone else is still
+pushed to the owner; the alert stays open on the board and in `alerts.json` until the owner acks
+it. The other owner controls (`board notify-level`, `notify-presence`, quiet hours) still apply to
+it as to any alert of its level. Not guarded yet: the CLI `--by` of `board notify-level`,
+`notify-presence`, `board remind` and `board askers route`, and `board bg suggest --by` with `POST
+/api/bg/suggest` (a fixed template naming who keeps a duplicate background job: low stakes).
 
 ### Session outcomes: settling a pane prompt from the session's own report
 
@@ -2922,9 +2923,14 @@ channel of every delivery: first sends, escalation re-sends, repeats and retries
 
 1. **Muted:** a mute of `all` or of the channel that has not expired holds it (`muted:all`,
    `muted:<channel>`), **unless the level is `urgent` and that mute does not have
-   `include_urgent`**. A `guard:*` alert (a refused impersonation, "Who may act for someone
-   else") passes every mute, `include_urgent` too: a session must not hide its own refusal by
-   muting the channels first.
+   `include_urgent`**. A refused impersonation's alert ("Who may act for someone else") passes
+   every mute, `include_urgent` too, so a session cannot hide its own refusal by muting the
+   channels first: only a key starting `guard:impersonation:`, `guard:check-failed:` or
+   `guard:answer-`, at `warn` or `high`, neither escalating nor repeating (as the guard raises it),
+   and at most 6 such unmuted sends an hour for all keys together (`$BOARD_HOME/guard-unmuted.json`;
+   past that, `{type: "alert-unmuted-capped"}` and the usual rule). Any other `guard:*` key (the
+   secret guard's `guard:held*`, `guard:redacted:*`), an urgent or escalating one a session sends
+   itself, follows the usual rule.
 2. **Triage:** the level must reach the stricter of the `all` floor and the channel's own floor,
    else `below_min_level`.
 3. **Presence:** while `presence.reduce` is on and an approver is watching, a level below
