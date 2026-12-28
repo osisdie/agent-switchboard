@@ -484,7 +484,7 @@ yes = [(["claude", "-r"], None), (["/opt/node/bin/claude.exe", "--agent-id", "x"
        (["node", "--agent-id", "x"], "/usr/lib/node_modules/@anthropic-ai/claude-code-linux-x64/bin/claude-bin")]
 print(",".join(str(c._claude_argv(a, e)) for a, e in no) + "|" + ",".join(str(c._claude_argv(a, e)) for a, e in yes))' "$REPO/lib")" \
   "False,False,False,False,False,False|True,True,True,True,True,True,True,True"
-eq "  answer_guard walks from the parent up, never itself" "$(env -u BOARD_COMMITTEE_TEST python3 -c 'import os, sys; sys.path.insert(0, sys.argv[1]); import committee as c
+eq "  answer_guard walks from its own parent up, never itself" "$(env -u BOARD_COMMITTEE_TEST python3 -c 'import os, sys; sys.path.insert(0, sys.argv[1]); import committee as c
 c._registered = lambda home, pid: None
 me = os.getpid()
 c._is_claude = lambda pid: pid == me       # this helper looks like Claude Code (a path holding "claude")
@@ -551,6 +551,22 @@ eq "  operator.json's operator_session gives a relay up (stale --reason operator
 rm -f "$BOARD_HOME/operator.json"
 "$B" mark "$dmp" stale >/dev/null 2>&1; rc=$?
 eq "the owner's terminal marks any decision" "$rc/$(df "$dmp" .status)" "0/stale"
+# a permission prompt or a pane question board press answers: the press marks it relayed; the operator only gives it up
+mkdec() {  # mkdec ID JSON-EXTRA — an answered decision from API
+  jq -n --arg id "$1" --argjson x "$2" '{id: $id, from: "API", status: "answered", answer: "allow", answered_by: "local",
+    created_at: 1} + $x' > "$BOARD_HOME/decisions/$1.json"
+}
+dpm="d-$(date +%s)000-om$$"; mkdec "$dpm" '{"kind": "permission", "tool_use_id": "tu_om", "tool_name": "Bash", "summary": "ls"}'
+in_session BOARD "$B" mark "$dpm" relayed >/dev/null 2>&1; rc=$?
+eq "the operator marking a permission prompt relayed: exit 4 (operator-form)" "$rc/$(df "$dpm" .status)/$(gev .reason)" "4/answered/operator-form"
+in_session BOARD "$B" mark "$dpm" stale --reason operator >/dev/null 2>&1; rc=$?
+eq "  giving it up (stale): ok" "$rc/$(df "$dpm" .status)" "0/stale"
+dpq="d-$(date +%s)000-oq$$"; mkdec "$dpq" '{"kind": "question", "source": "pane", "relay": "press", "tool_use_id": "tu_oq", "question": "Color?", "options": ["Red"]}'
+in_session BOARD "$B" mark "$dpq" relayed >/dev/null 2>&1; rc=$?
+eq "  a pane question board press answers: relayed refused too" "$rc/$(df "$dpq" .status)" "4/answered"
+dpo="d-$(date +%s)000-oo$$"; mkdec "$dpo" '{"kind": "question", "source": "pane", "relay": "operator", "tool_use_id": "tu_oo", "question": "Color?", "options": ["Red"]}'
+in_session BOARD "$B" mark "$dpo" relayed >/dev/null 2>&1; rc=$?
+eq "  a pane question relayed as a message (relay operator): relayed ok" "$rc/$(df "$dpo" .status)" "0/relayed"
 dmf="$("$B" ask --from API "Mark guard broken?")"
 printf '#!/usr/bin/env bash\nfor a in "$@"; do [ "$a" = act-guard ] && exit 3; done\nexec %s "$@"\n' "$(command -v python3)" > "$T/pyshim/python3"
 PATH="$T/pyshim:$PATH" "$B" mark "$dmf" stale >"$T/g.out" 2>&1; rc=$?
@@ -602,6 +618,12 @@ eq "  with its own code: ok" "$rc" "0"
 rm -f "$BOARD_HOME/operator.json"
 "$B" advise relay --from BOARD >/dev/null 2>&1; rc=$?
 eq "the owner's terminal: advise relay works" "$rc" "0"
+# --parent only tells board-serve's child: a pid above the session (this script's parent, a tmux
+# shell or server) never hides it; the walk starts at the helper's own parent
+in_session QA python3 "$REPO/lib/committee.py" answer-guard --parent "$PPID" >/dev/null 2>&1; rc=$?
+eq "answer-guard --parent <an ancestor above the session>: still refused" "$rc" "4"
+in_session QA python3 "$REPO/lib/committee.py" act-guard mark "$dma" --parent "$PPID" >/dev/null 2>&1; rc=$?
+eq "act-guard --parent <an ancestor above the session>: still refused" "$rc/$(gev '.cmd + "/" + .reason')" "4/mark/agent-session"
 # board ack of a guard:* alert: would silence a refusal's alert. Other keys: as before
 "$REPO/bin/board-notify" send --level info --key demo:ack-check --title "A demo alert" >/dev/null 2>&1
 acked() { jq -r --arg k "$1" '.[$k] | if . == null then "none" elif .acked_at then "acked" else "open" end' "$BOARD_HOME/alerts.json"; }
@@ -703,6 +725,13 @@ dg5="$("$B" ask --from API "Served from a session?")"
 code="$(curl -s -o "$T/post.json" -w '%{http_code}' -X POST -H 'Content-Type: application/json' -H 'X-Board: 1' \
   -H "Origin: http://127.0.0.1:$PORT2" --data '{"answer": "Yes."}' "http://127.0.0.1:$PORT2/api/decisions/$dg5/answer")"
 eq "board-serve under a session: the owner's browser still answers" "$code/$(df "$dg5" '.status + "|" + .answered_by')" "200/answered|local"
+# and its own `board mark ID stale --reason unknown_session` (a permission prompt with no tool_use_id)
+dgu="d-$(date +%s)000-pu$$"
+jq -n --arg id "$dgu" '{id: $id, kind: "permission", from: "API", status: "pending", created_at: 1, tool_name: "Bash",
+  summary: "ls"}' > "$BOARD_HOME/decisions/$dgu.json"
+code="$(curl -s -o "$T/post.json" -w '%{http_code}' -X POST -H 'Content-Type: application/json' -H 'X-Board: 1' \
+  -H "Origin: http://127.0.0.1:$PORT2" --data '{"answer": "allow"}' "http://127.0.0.1:$PORT2/api/decisions/$dgu/answer")"
+eq "  its own board mark child is not refused (stale, unknown_session)" "$code/$(df "$dgu" '.status + "|" + .status_reason')" "409/stale|unknown_session"
 eq "  board-serve is told by its process" "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import committee as c
 print(c._is_board_serve(int(sys.argv[2])), c._is_board_serve(int(sys.argv[3])))' "$REPO/lib" "$SRV2" "$$")" "True False"
 eq "  it recorded itself: serve.<port>.pid, 0600, {pid, procStart, port}" \

@@ -527,6 +527,11 @@ class GuardTests(Base):
         self.request()
         rc, _, err = board("ticket", "take", "WEB-1", "--session", "API", "--by", "local", "--no-comment")
         self.assertEqual(rc, 4, "the ref as the request stored it (provider:KEY), as the prompt says: " + err)
+        cf = os.path.join(TMP, "op-note.txt")
+        with open(cf, "w") as fh:
+            fh.write("my own words")
+        rc, _, err = board("ticket", "take", "tracker:WEB-1", "--session", "API", "--by", "local", "--comment-file", cf)
+        self.assertEqual((rc, self.guard_events()[-1]["reason"]), (4, "operator-form"), "never its own comment: " + err)
         rc, out, err = board("ticket", "take", "tracker:WEB-1", "--session", "API", "--by", "LOCAL", "--no-comment")
         self.assertEqual(rc, 0, err)
         self.assertTrue(out.startswith("taken tracker:WEB-1 task "), out)
@@ -564,6 +569,26 @@ class GuardTests(Base):
         register_me(None)
         rc, out, err = board("ticket", "done", "WEB-2", "--title", "Second", "--from", "WEB")
         self.assertEqual(rc, 0, "the owner's terminal names any session: " + err)
+
+    def test_handed_parent_never_hides_the_session(self):
+        """A pid handed in (BOARD_CLI_PARENT, gone: bin/board no longer passes one) never moves the
+        walk above the session: cli.py run directly with this test's parent (above the registered
+        test process) or an unrelated pid is still refused."""
+        register_me("API")
+        other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        try:
+            for pid in (os.getppid(), other.pid):
+                env = dict(os.environ, BOARD_CLI_PARENT=str(pid))
+                for argv in (("take", "WEB-1", "--session", "API", "--by", "local", "--no-comment"),
+                             ("done", "WEB-1", "--title", "Login fixed", "--from", "WEB")):
+                    p = subprocess.run([sys.executable, os.path.join(REPO, "lib", "tickets", "cli.py")] + list(argv),
+                                       capture_output=True, text=True, env=env, timeout=60)
+                    self.assertEqual(p.returncode, 4, (pid, argv, p.stderr))
+        finally:
+            other.kill()
+            other.wait()
+        self.assertNothingWritten()
+        self.assertFalse(os.path.exists(os.path.join(HOME, "tickets", "done.jsonl")))
 
     def test_check_failure_refuses(self):
         """The guard itself failing (here: act_guard raises) refuses too, said as such, with its own

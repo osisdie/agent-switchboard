@@ -448,14 +448,16 @@ def act_guard(home, parent=None, operator_form=False, operator_as=None):
     terminal), "operator" (the tmux session in the registry entry of the caller's first registered
     ancestor, never its registered name or what it claims, is the operator: BOARD or operator.json's
     operator_session; OPERATOR_FORM says the command is in a form the operator runs, and
-    OPERATOR_AS, when given, must name that same operator). The walk starts at PARENT (bin/board's
-    parent). Refused: "operator-form" (the operator, another form or another operator's code),
-    "agent-session" (any other session, or a Claude Code ancestor without a registry entry).
-    Best effort, like agent_ancestor: not a security boundary."""
+    OPERATOR_AS, when given, must name that same operator). PARENT (bin/board's parent) is used
+    only to tell board-serve's child; the walk always starts at this process's own parent (never
+    at PARENT: a PARENT above the session, a tmux shell or server, would hide it; and never this
+    python itself), so it covers bin/board, its caller and everything above. Refused:
+    "operator-form" (the operator, another form or another operator's code), "agent-session" (any
+    other session, or a Claude Code ancestor without a registry entry). Best effort, like
+    agent_ancestor: not a security boundary."""
     if parent is not None and _is_board_serve(parent, home):
         return True, "board-serve", None
-    # from bin/board's parent up: never this python or bin/board itself (their own paths say nothing)
-    start = parent if isinstance(parent, int) and parent > 1 else None
+    start = os.getppid()
     if not agent_ancestor(home, start=start):
         return True, "terminal", None
     found = caller_session(home, start=start)
@@ -529,17 +531,6 @@ def refuse_check_failed(home, cmd, target, why, board=None):
     with contextlib.suppress(OSError, subprocess.SubprocessError):
         subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                        timeout=60, check=False)
-
-
-def cli_parent():
-    """bin/board's parent, for a python CLI that bin/board runs (it exports BOARD_CLI_PARENT=$PPID):
-    used only when it really is an ancestor of this process (a value set by hand that is not one
-    is ignored), else None (the walk then starts at this process)."""
-    v = os.environ.get("BOARD_CLI_PARENT", "")
-    if not v.isdigit():
-        return None
-    pid = int(v)
-    return pid if pid > 1 and pid in set(_ancestors(start=os.getppid())) else None
 
 
 def _loopback_hex(addr):

@@ -31,7 +31,7 @@ usage: board ticket get REF [--refresh] [--json]
   --by        speaks for an approver: refused (exit 4, nothing sent or written, audited, a high
               alert) when this runs under an agent session, except the operator's take of a take
               request an approver approved on the board (its request.ref, request.session and
-              answered_by). The owner runs these in a terminal, or on the board.
+              answered_by; no --comment-file). The owner runs these in a terminal, or on the board.
   --session   the session that holds an active take of the ticket, run from inside that session
               (its registered Claude process must be an ancestor of this command): a progress
               comment (footer "(via agent-switchboard, session CODE)") or the move to the tracker's
@@ -225,7 +225,7 @@ def by_guard(action, ref, operator_form=False):
     committee = None
     try:
         import committee  # noqa: PLC0415 - lib/committee.py
-        ok, via, found = committee.act_guard(home, committee.cli_parent(), operator_form)
+        ok, via, found = committee.act_guard(home, None, operator_form)
     except Exception as exc:  # noqa: BLE001 - fail closed, said as such
         if committee is not None:
             committee.refuse_check_failed(home, what, ref, type(exc).__name__)
@@ -236,7 +236,8 @@ def by_guard(action, ref, operator_form=False):
     sess = committee.refuse_impersonation(home, what, ref, via, found)
     if via == "operator-form":
         sys.stderr.write("board ticket: refused — the operator runs only `board ticket take` for a take request an "
-                         "approver approved on the board (its ref, session and answered_by); nothing sent or written\n")
+                         "approver approved on the board (its ref, session and answered_by; no --comment-file); "
+                         "nothing sent or written\n")
     else:
         sys.stderr.write("board ticket: refused — --by speaks for an approver, and this runs under an agent session "
                          "(%s); approvers act on the board; a session uses --session for its own take; nothing sent "
@@ -247,17 +248,16 @@ def by_guard(action, ref, operator_form=False):
 def from_guard(home, ref, code):
     """`board ticket done --from CODE` under an agent session: CODE must be the session this runs in
     (lib/committee.py caller_session, by ancestry; an alias counts as its code), never only what it
-    claims. The owner's terminal (no agent ancestor) and board-serve's child may name any session.
-    Refused: audited and a warn alert (guard:impersonation:ticket-done:REF), never CODE."""
+    claims. The owner's terminal (no agent ancestor) may name any session; board-serve never runs
+    this. The walk starts at this process's parent (bin/board's subshell), never at a pid it is
+    told. Refused: audited and a warn alert (guard:impersonation:ticket-done:REF), never CODE."""
     committee = None
     try:
         import committee  # noqa: PLC0415 - lib/committee.py
-        parent = committee.cli_parent()
-        if parent is not None and committee._is_board_serve(parent, home):  # noqa: SLF001
+        start = os.getppid()
+        if not committee.agent_ancestor(home, start=start):
             return True
-        if not committee.agent_ancestor(home, start=parent):
-            return True
-        found = committee.caller_session(home, start=parent)
+        found = committee.caller_session(home, start=start)
         m, _codes = committee.canon_map()
         if found and committee.canon(m, found) == committee.canon(m, code):
             return True
@@ -277,7 +277,9 @@ def cmd_take(args):
                            opts=("--session", "--by", "--comment-file"))
     if "--session" not in op or "--by" not in op or ("--comment-file" in op and "--no-comment" in fl):
         raise Usage()
-    by_guard("take", ref, operator_take(fleet.ensure_home(), ref, op["--session"], op["--by"]))
+    # the operator's form never carries its own comment text (the tracker's take.comment, or none)
+    by_guard("take", ref, "--comment-file" not in op
+             and operator_take(fleet.ensure_home(), ref, op["--session"], op["--by"]))
     text = read_file(op["--comment-file"]) if "--comment-file" in op else None
     r = writes.take(ref, op["--session"], op["--by"], via="cli", comment_text=text,
                     do_comment="--no-comment" not in fl, do_transition="--no-transition" not in fl,

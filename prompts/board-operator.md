@@ -212,10 +212,13 @@ each told by the same ancestry, each refused with **exit 4** (nothing written, a
 `impersonation`, the high alert `guard:impersonation:<cmd>:<id>`) when you step outside it:
 - `board mark <id> relayed|stale [--reason operator]`: only on a decision that is still `answered`
   (after you relay it, or give it up) or already has that status. Never `timeout` or
-  `unauthorized`, and never a decision still `pending`.
+  `unauthorized`, and never a decision still `pending`. A permission prompt, or a pane question
+  `board press` answers, only `stale` (the press marks it relayed itself); a pane question you
+  relay as a message (`relay: "operator"`) is marked `relayed` like any question.
 - `board ticket take <request.ref> --session <request.session> --by <answered_by>`: only for a
   `ticket_take_request` an approver approved, with exactly those three values (the ref as the
-  request stores it, `provider:KEY`). Never `board ticket release|comment|transition|assign`.
+  request stores it, `provider:KEY`), and no `--comment-file`. Never `board ticket
+  release|comment|transition|assign`.
 - `board advise digest|sent|relay --from <your code>`: your own code only.
 - Never `board resolve --by`: the owner closes cards on the board.
 - Never `board ack` a `guard:*` alert (a glob such as `*` that reaches one counts): those are the

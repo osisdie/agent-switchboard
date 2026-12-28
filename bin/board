@@ -420,7 +420,8 @@ sub_usage() {  # sub_usage COMMAND [SUBCOMMAND]
         echo "  asking session itself: must equal the ask's from, and this command must run inside that"
         echo "  session (its registered Claude process is an ancestor; fails closed). This guards against"
         echo "  honest mistakes, not a security boundary (same-user trust); where it cannot tell (no /proc,"
-        echo "  a sandbox with its own pid namespace) it refuses: use --by;"
+        echo "  a sandbox with its own pid namespace) it refuses: then the owner closes it with --by, on the board or"
+        echo "  in the owner's own terminal;"
         echo "  --by: an approver, from the owner's terminal or the board (board-serve's child); never under an"
         echo "  agent session, the operator included (exit 4, nothing changed, audited without --by, a high alert"
         echo "  guard:impersonation:resolve:ID). Exit 4 for anyone else. The note (one file, <= 500 chars) goes"
@@ -1491,12 +1492,17 @@ cmd_mark() {
   # A mark can hide someone else's decision: under an agent session only board-serve's child and the
   # operator, and the operator only marking relayed or stale a decision that is answered (after its
   # relay, or giving it up; the same status again is a no-op), as prompts/board-operator.md says.
-  local opf=0 cur_st
+  # A permission prompt or a pane question that board press answers is marked relayed by the press
+  # itself: the operator only gives one up (stale). A pane question relayed as a message (relay
+  # "operator") is marked relayed like any question.
+  local opf=0 cur_st pressed
   cur_st="$(jq -r '.status // ""' "$(dec_path "$id")" 2>/dev/null)"
+  pressed="$(jq -r '(.kind == "permission") or ((.source // "") == "pane" and (.relay // "") != "operator")' "$(dec_path "$id")" 2>/dev/null)"
   case "$st" in relayed|stale) { [ "$cur_st" = answered ] || [ "$cur_st" = "$st" ]; } && opf=1 ;; esac
+  [ "$st" = relayed ] && [ "$pressed" = true ] && opf=0
   if ! act_guard mark "$id" "$opf" --board "$id"; then
     if [ "$ACT_GUARD_REASON" = operator-form ]; then
-      echo "board mark: refused — the operator marks a decision relayed or stale only once it is answered (after relaying it, or giving it up); $id is ${cur_st:-unknown}; nothing changed" >&2
+      echo "board mark: refused — the operator marks a decision relayed or stale only once it is answered (after relaying it, or giving it up), and a permission prompt or a pane question board press answers only stale; $id is ${cur_st:-unknown}; nothing changed" >&2
     else
       echo "board mark: refused — this runs under an agent session (${ACT_GUARD_SESSION:-unregistered}); only the owner, board-serve and the operator mark decisions; nothing changed" >&2
     fi
@@ -3766,8 +3772,7 @@ case "$sub" in
       ls|show) guarded python3 "$REPO/lib/apikeys.py" "$@" ;;
       *) exec python3 "$REPO/lib/apikeys.py" "$@" ;;
     esac ;;
-  # BOARD_CLI_PARENT: bin/board's parent, for the guard of `--by` writes (lib/committee.py cli_parent)
-  ticket) BOARD_CLI_PARENT="$PPID" guarded python3 "$REPO/lib/tickets/cli.py" "$@" ;;
+  ticket) guarded python3 "$REPO/lib/tickets/cli.py" "$@" ;;
   release) [ $# -gt 0 ] || { python3 "$REPO/lib/releases.py" --help; exit 2; }; guarded python3 "$REPO/lib/releases.py" "$@" ;;
   # check TEXT is free text: only a leading -h/--help asks for help (lib/bgwork.py)
   bg) guarded python3 "$REPO/lib/bgwork.py" "$@" ;;
