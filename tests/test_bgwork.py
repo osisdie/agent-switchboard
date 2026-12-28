@@ -924,6 +924,17 @@ class SuggestRefusalMapping(unittest.TestCase):
         self.assertEqual(self.call(4, "board bg-suggest: refused — the guard check failed (exit 3); nothing recorded. "
                                       "Do it on the board, or try again"), (500, "failed"))
 
+    def test_bin_board_still_prints_these_texts(self):
+        # a change of wording in bin/board must change lib/serve.py bg_suggest too
+        with open(os.path.join(REPO, "bin", "board"), encoding="utf-8") as fh:
+            src = fh.read()
+        for text in ("refused — this runs under an agent session", "refused — the guard check failed"):
+            self.assertIn(text, src)
+        with open(os.path.join(REPO, "lib", "serve.py"), encoding="utf-8") as fh:
+            srv = fh.read()
+        for text in ("refused — this runs under an agent session", "refused — the guard check failed"):
+            self.assertIn(text, srv)
+
     def test_refused_message_is_409(self):
         self.assertEqual(self.call(4, "board bg: message refused (held: secret request); nothing more was sent"),
                          (409, "message_refused"))
