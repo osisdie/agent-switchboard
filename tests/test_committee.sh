@@ -624,6 +624,23 @@ in_session QA python3 "$REPO/lib/committee.py" answer-guard --parent "$PPID" >/d
 eq "answer-guard --parent <an ancestor above the session>: still refused" "$rc" "4"
 in_session QA python3 "$REPO/lib/committee.py" act-guard mark "$dma" --parent "$PPID" >/dev/null 2>&1; rc=$?
 eq "act-guard --parent <an ancestor above the session>: still refused" "$rc/$(gev '.cmd + "/" + .reason')" "4/mark/agent-session"
+# board message send speaks as the owner (--by, default local) or an API key: refused under a session
+nmsg() { find "$BOARD_HOME/messages" -maxdepth 1 -name 'm-*.json' 2>/dev/null | wc -l; }
+m0="$(nmsg)"
+in_session QA "$B" message send --to API --by owner.demo@example.com "Ship it." >"$T/m.out" 2>&1; rc=$?
+eq "message send --by under a session: exit 4, no message" "$rc/$(nmsg)" "4/$m0"
+eq "  audited, alerted (high)" "$(gev '.cmd + "/" + .id + "/" + .reason + "/" + .session')/$(alert_of "guard:impersonation:message-send:API")" \
+  "message-send/API/agent-session/QA/high"
+jq -c '."guard:impersonation:message-send:API"' "$BOARD_HOME/alerts.json" | grep -qF "owner.demo@example.com" \
+  && bad "  the alert never carries the --by value" || ok "  the alert never carries the --by value"
+in_session QA "$B" message send --to API "Ship it." >/dev/null 2>&1; rc=$?
+eq "  without --by (it defaults to the owner): exit 4" "$rc/$(nmsg)" "4/$m0"
+in_session BOARD "$B" message send --to API "Ship it." >/dev/null 2>&1; rc=$?
+eq "  the operator neither" "$rc/$(nmsg)" "4/$m0"
+in_session QA python3 "$REPO/lib/messages.py" send --to API "Ship it." >/dev/null 2>&1; rc=$?
+eq "  the library run directly from a session neither" "$rc/$(nmsg)" "4/$m0"
+"$B" message send --to API "Ship it." >/dev/null 2>&1; rc=$?
+eq "the owner's terminal: message sent" "$rc/$(nmsg)" "0/$((m0 + 1))"
 # board ack of a guard:* alert: would silence a refusal's alert. Other keys: as before
 "$REPO/bin/board-notify" send --level info --key demo:ack-check --title "A demo alert" >/dev/null 2>&1
 acked() { jq -r --arg k "$1" '.[$k] | if . == null then "none" elif .acked_at then "acked" else "open" end' "$BOARD_HOME/alerts.json"; }
@@ -779,6 +796,13 @@ lookalike() {  # lookalike MODE DECISION — exit code of `board answer` run by 
 dg6="$("$B" ask --from API "Look-alike parent?")"
 lookalike other "$dg6"; rc=$?
 eq "a look-alike board-serve parent (argv), the real one's record names another pid: exit 4" "$rc/$(df "$dg6" .status)/$(lastev guard .reason)" "4/pending/agent-session"
+# /api/v1 runs `board message send --api-key` as board-serve's child: allowed under a session too
+mkid="$("$B" apikey create --name "guard msg" --owner local --by local --scopes write:messages --json 2>/dev/null)"
+m1="$(nmsg)"
+code="$(curl -s -o "$T/post.json" -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer $(jq -r .key <<<"$mkid")" --data '{"to": "API", "body": "From the API."}' \
+  "http://127.0.0.1:$PORT2/api/v1/messages")"
+eq "board-serve under a session: /api/v1 message send (its own child) still works" "$code/$(jq -r .status "$T/post.json")/$(nmsg)" "201/new/$((m1 + 1))"
 kill "$SRV2" 2>/dev/null; wait "$SRV2" 2>/dev/null; rm -f "$CLAUDE_SESSIONS_DIR/$SRV2.json"
 eq "  board-serve removes its record when it stops (SIGTERM)" "$([ -e "$BOARD_HOME/serve.$PORT2.pid" ] && echo kept || echo gone)" "gone"
 lookalike none "$dg6"; rc=$?

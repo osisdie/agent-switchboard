@@ -504,6 +504,7 @@ ancestry, never only `--from` or `TMUX`.
 | `board ticket release\|comment\|transition\|assign ... --by WHO` | (not used) | allowed | refused | `comment\|transition --session CODE` on its own take, unchanged | refused |
 | `board advise digest\|sent\|relay --from CODE` | allowed | allowed (CODE must still be an operator code) | allowed when CODE is its own code (BOARD's tmux session with `--from BOARD`, `operator_session`'s with its own) | (none) | refused, even with `--from BOARD` |
 | `board ack KEY...` (`board-notify ack`) reaching a `guard:*` alert (an exact key, or a glob such as `*` that matches an unacked one) | allowed (the Deck's "acknowledge all", `POST /api/alerts/ack`) | allowed | refused | (none) | refused: nothing acked, not even the other keys of that call. Keys that reach no `guard:*` alert ack as before, from anyone; an ack that checked nothing skips a `guard:*` alert that appears meanwhile |
+| `board message send` (as `--by`, default `local`, or as `--api-key`) | allowed (`/api/v1` runs it with `--api-key`, after its own key check) | allowed | refused | (none: a session answers with `board message reply`) | refused (alert key `guard:impersonation:message-send:<to>`; neither the `--by` value nor the text is in it) |
 | `board ticket done REF --from CODE` | (not used) | allowed (any session's code) | only as itself, like any session | CODE is the session it runs in (by ancestry; an alias counts) | refused (alert level `warn`: low stakes, the Done tickets list only) |
 
 `--from` of `board advise` must still be BOARD or `operator.json`'s `operator_session` (else exit 4
@@ -547,10 +548,13 @@ process of the same user can run the library directly (`python3 lib/tickets/cli.
 `tickets.writes` or `committee`, write `decisions/*.json`), or leave its ancestry (`setsid`). `board
 away on|off --by` is not guarded on purpose: a session the owner told in person runs it (the fleet's
 owner-away rule), so only the owner's word, not the process, says whether it may; its record carries
-who set it and the owner's words. `board mute` is not guarded either: it pauses push channels, not
-the alert, and lets only urgent through (unless `--include-urgent`), so a `guard:*` alert (high, or
-warn for `ticket done`) raised under a mute is held from the channels, yet stays open on the board
-and in `alerts.json` until the owner acks it; the mute's record carries who set it.
+who set it and the owner's words. `board mute` is not guarded either, and need not be for these
+alerts: no mute holds a `guard:*` alert, not even `--include-urgent` (delivery rule 1), so a
+session that mutes every channel and then acts for someone else is still pushed to the owner; the
+alert stays open on the board and in `alerts.json` until the owner acks it. The other owner
+controls (`board notify-level`, `notify-presence`, quiet hours) still apply to it as to any alert
+of its level, and their CLI `--by`, like `board remind` and `board askers route --by`, is not
+guarded yet.
 
 ### Session outcomes: settling a pane prompt from the session's own report
 
@@ -2918,7 +2922,9 @@ channel of every delivery: first sends, escalation re-sends, repeats and retries
 
 1. **Muted:** a mute of `all` or of the channel that has not expired holds it (`muted:all`,
    `muted:<channel>`), **unless the level is `urgent` and that mute does not have
-   `include_urgent`**.
+   `include_urgent`**. A `guard:*` alert (a refused impersonation, "Who may act for someone
+   else") passes every mute, `include_urgent` too: a session must not hide its own refusal by
+   muting the channels first.
 2. **Triage:** the level must reach the stricter of the `all` floor and the channel's own floor,
    else `below_min_level`.
 3. **Presence:** while `presence.reduce` is on and an approver is watching, a level below

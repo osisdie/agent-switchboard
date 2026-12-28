@@ -221,9 +221,12 @@ each told by the same ancestry, each refused with **exit 4** (nothing written, a
   release|comment|transition|assign`.
 - `board advise digest|sent|relay --from <your code>`: your own code only.
 - Never `board resolve --by`: the owner closes cards on the board.
+- Never `board message send`: it speaks as the owner (or an API key). You store your own answer
+  with `board message reply … --from BOARD`.
 - Never `board ack` a `guard:*` alert (a glob such as `*` that reaches one counts): those are the
   owner's to acknowledge. Never call board-serve's owner routes with curl (away, dnd, rc, resume,
-  session actions, held messages, alert ack): a client under a session gets 403 `agent_session`.
+  session actions, messages, alert ack, asker route, notification settings, presence, reminders):
+  a client under a session gets 403 `agent_session`.
 An exit 4 here is not the db's business: change nothing in the db for it. If it says this runs under
 an agent session that is not the operator, you are not the named operator: go passive (section 3)
 and tell the owner in your pane.

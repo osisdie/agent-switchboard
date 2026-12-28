@@ -144,6 +144,8 @@
 #                                              highlight moved and re-checked before each Enter
 #                                              (fleet.yaml account_switch); nothing sent otherwise
 #   board message send --to CODE|triage|all [--by WHO] [--attach IMAGE]... "text"|-
+#                                              the owner (refused under an agent session, exit 4:
+#                                              a session answers with board message reply):
 #                                              create a board message (screened by the secret
 #                                              guard: a secret request is held, not relayed;
 #                                              triage: BOARD routes it; askers: never all;

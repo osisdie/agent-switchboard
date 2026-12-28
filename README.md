@@ -1787,12 +1787,13 @@ keys and the installed app. It is a possible future alert channel, not part of t
   or stale), `board resolve --by` (never under a session; a session closes its own ask with
   `--from`), `board ticket take|release|comment|transition|assign --by` (only the operator's take
   of a take request you approved on the board; a session uses `--session` on its own take) and
-  `board advise digest|sent|relay` (the operator's own session only). A session cannot ack
-  those alerts away either: `board ack` of a `guard:*` alert is yours only. `board ticket done --from`
-  must be the session's own code. A refusal exits 4, writes nothing and raises a
+  `board advise digest|sent|relay` (the operator's own session only); nor does `board message send`
+  speak as you from a session (a session answers with `board message reply`). A session cannot ack
+  those alerts away either: `board ack` of a `guard:*` alert is yours only, and no mute holds one
+  (not even `--include-urgent`). `board ticket done --from` must be the session's own code. A refusal exits 4, writes nothing and raises a
   `guard:impersonation:<cmd>:<id>` alert; board-serve refuses a loopback client under a session on
-  every route that acts for you (resolve, tickets, held messages, away, do not disturb, Remote
-  Control, resume, session actions, alert ack), so a session cannot go round the CLI with curl
+  every route that acts for you (resolve, tickets, messages, away, do not disturb, Remote
+  Control, resume, session actions, alert ack, asker route, notifications, presence, reminders), so a session cannot go round the CLI with curl
   (docs/contract.md, "Who may act for someone else").
 - **Self-hosted board.** `board-serve` binds to 127.0.0.1. Remote access goes only through the
   tunnel listener, and only with a verified Cloudflare Access token (see

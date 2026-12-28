@@ -33,6 +33,9 @@ os.environ.update({"BOARD_HOME": HOME, "BOARD_CONFIG_DIR": CFG, "ALERT_DESKTOP":
 import fleet  # noqa: E402
 import messages  # noqa: E402
 import serve  # noqa: E402
+# board message send refuses under an agent session (lib/committee.py act_guard): test mode, no sessions
+os.environ.setdefault("BOARD_COMMITTEE_TEST", "1")
+os.environ.setdefault("CLAUDE_SESSIONS_DIR", os.path.join(tempfile.gettempdir(), "sb-no-sessions-%d" % os.getpid()))
 
 OWNER, ANN, BOSS = "owner@example.com", "ann@example.com", "boss@example.com"
 

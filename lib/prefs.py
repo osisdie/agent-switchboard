@@ -25,7 +25,8 @@ Delivery rule (lib/notify.py calls suppression() for every channel of every send
      channels only get what is at or above presence.min_level ("owner_present").
 Urgent is the top level, so it always passes 2 and 3: only "mute ... --include-urgent" stops it.
 A breakthrough send (an owner's reminder, lib/reminders.py) passes rule 1 the same way at any
-level; rules 2 and 3 apply to it as to any alert of its level.
+level; rules 2 and 3 apply to it as to any alert of its level. The board's own guard:* alerts (a
+refused impersonation, lib/committee.py) pass rule 1 always, include_urgent too; 2 and 3 apply.
 """
 import argparse
 import datetime as dt
@@ -240,11 +241,13 @@ def present(cfg, presence, now, approvers=None):
     return out
 
 
-def suppression(channel, level, cfg, prefs, watching, now, breakthrough=False):
+def suppression(channel, level, cfg, prefs, watching, now, breakthrough=False, unmutable=False):
     """None when CHANNEL may deliver an alert at LEVEL, else the reason: "muted:<target>",
     "below_min_level" or "owner_present". `watching` = present() is not empty. breakthrough=True
-    (an owner's reminder) passes mutes like urgent does: only include_urgent holds it."""
-    mutes = active_mutes(prefs, now)
+    (an owner's reminder) passes mutes like urgent does: only include_urgent holds it.
+    unmutable=True (the board's own guard:* alerts) passes every mute, include_urgent too: a
+    session that muted the channels must not hide its own refused impersonation."""
+    mutes = {} if unmutable else active_mutes(prefs, now)
     for t in ("all", channel):
         m = mutes.get(t)
         if m and ((level != BREAKTHROUGH and not breakthrough) or m["include_urgent"]):
@@ -257,7 +260,7 @@ def suppression(channel, level, cfg, prefs, watching, now, breakthrough=False):
     return None
 
 
-def filter_channels(channels, level, cfg, now, home=None, approvers=None, breakthrough=False):
+def filter_channels(channels, level, cfg, now, home=None, approvers=None, breakthrough=False, unmutable=False):
     """(allowed, {channel: reason}) for a delivery. Never raises: on any error it fails open
     (everything allowed), so a broken prefs file can't silence alerting."""
     try:
@@ -267,7 +270,7 @@ def filter_channels(channels, level, cfg, now, home=None, approvers=None, breakt
         watching = bool(present(cfg, load_presence(home), now, approvers))
         held = {}
         for c in channels:
-            why = suppression(c, level, cfg, prefs, watching, now, breakthrough)
+            why = suppression(c, level, cfg, prefs, watching, now, breakthrough, unmutable)
             if why:
                 held[c] = why
         return [c for c in channels if c not in held], held

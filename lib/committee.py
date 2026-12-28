@@ -483,7 +483,8 @@ GUARD_TITLES = {"mark": "A session tried to mark a decision",
                 "ticket": "A session tried to act on a ticket for an approver",
                 "advise": "A session tried to run the operator's advice command",
                 "ack": "A session tried to acknowledge the board's guard alerts",
-                "ticket-done": "A session tried to report a done ticket as another session"}
+                "ticket-done": "A session tried to report a done ticket as another session",
+                "message-send": "A session tried to send a board message as the owner"}
 
 
 def guard_key_part(v):

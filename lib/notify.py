@@ -40,7 +40,8 @@ per-channel and global min levels and the presence policy. A held channel is log
 {type: "alert-suppressed", key, channel, level, reason} with reason muted:<channel|all>,
 below_min_level or owner_present. When every routed channel is held, the level counts as sent
 (status "suppressed"): nothing is replayed later, and an alert that stays open goes out at its next
-escalation step or repeat. Urgent breaks through mutes unless a mute says include_urgent.
+escalation step or repeat. Urgent breaks through mutes unless a mute says include_urgent; a guard:*
+alert (a refused impersonation) passes every mute, include_urgent too.
 
 A send never raises: every adapter failure is caught, logged and reported in the result.
 """
@@ -636,7 +637,8 @@ def _deliver(key, e, now, env, cfg, force=False):
     routes = (cfg.get("routes") or {}).get(lvl) or []
     channels = [c for c in routes if c in ADAPTERS and enabled(c, env)]
     channels, held = prefs.filter_channels(channels, lvl, cfg, now, approvers=cfg.get("approvers"),
-                                           breakthrough=bool(e.get("breakthrough")))
+                                           breakthrough=bool(e.get("breakthrough")),
+                                           unmutable=key.startswith(GUARD_PREFIX))  # no mute hides a guard alert
     for c, why in held.items():
         log_event({"ts": now, "type": "alert-suppressed", "key": key, "channel": c, "level": lvl, "reason": why})
     if held:

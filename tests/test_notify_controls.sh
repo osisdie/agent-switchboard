@@ -149,6 +149,15 @@ out="$(send urgent k:a3)"
 has "mute all --include-urgent: urgent suppressed too" "$out" "k:a3 urgent suppressed"
 expect "  nothing delivered" "0/0/0/0/0/0"
 eq "  all six logged" "$(held k:a3 | wc -w | tr -d ' ')" "6"
+# the board's own guard:* alerts (a refused impersonation): no mute holds them, include_urgent too
+reset_calls
+send high k:a3h >/dev/null
+expect "  a plain high alert: held" "0/0/0/0/0/0"
+reset_calls
+send high guard:impersonation:mark:d-1-demo >/dev/null
+expect "  a guard:* alert: delivered anyway (high's routes)" "1/1/1/0/0/0"
+eq "  none of its channels held" "$(held guard:impersonation:mark:d-1-demo)" ""
+reset_calls
 "$B" unmute all >/dev/null
 send warn k:a4 >/dev/null
 expect "unmute all: delivered again" "1/1/0/0/0/0"
