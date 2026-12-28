@@ -344,6 +344,9 @@ is closed with `board resolve <id> --in-pane --from <CODE>|--by <approver> [--no
   the pid namespace (the session's process is not visible); use `--by` there. `--by` is a claim the local CLI cannot verify
   (any local user can type it), like `board answer --by`; on the board the identity comes from
   board-serve (loopback or a verified Access JWT).
+- `board mark` under an agent session: only the operator, marking an answered decision `relayed`
+  or `stale`; anyone else exit 4 ("Who may act for someone else"). `board resolve --by` is never
+  run under an agent session (exit 4); a session closes its own ask with `--from`.
 - `board mark` never re-marks a final status (`relayed`, `stale`, `timeout`, `answered_in_pane`) to
   another one: exit 1, unchanged. Marking the status it already has is a no-op (exit 0). The one
   exception is inside `board press`: its keys went in, so it marks `relayed` over `stale` (the
@@ -482,6 +485,41 @@ reaches board-serve through the WSL port relay and has no process here to look u
 would lock the owner out. It guards against a session answering for the owner by mistake or on a
 peer's say-so. Test mode (`BOARD_COMMITTEE_TEST`, "Committee
 decisions") applies: tests stand in for sessions with a registry of their own.
+
+**Who may act for someone else.** The same check (`lib/committee.py` `act_guard`, the rule of
+`answer_guard`) guards the other commands that speak for an approver or can hide someone else's
+decision. A session acting **as itself** keeps its own path (`board resolve --from`, `board ticket
+comment|transition --session`): there the code it claims must be the session it runs in, found by
+ancestry, never only `--from` or `TMUX`.
+
+| command | board-serve's child | the owner's terminal | the operator (by ancestry, as above) | a session as itself | any other agent session |
+|---|---|---|---|---|---|
+| `board answer` | allowed | allowed | only the relay by `--answer-file` | (none) | refused |
+| `board mark ID relayed\|stale\|timeout\|unauthorized` | allowed (the answer route marks `stale --reason unknown_session`) | allowed | only `relayed` or `stale` (any `--reason`; `operator` when it gives a relay up) on a decision that is `answered`, or the status it already has (a no-op): after its relay, or a failed take request (prompts/board-operator.md) | (none) | refused |
+| `board resolve ID --in-pane --by WHO` | allowed (the page's Resolve, `POST /api/decisions/<id>/resolve`) | allowed | refused (the operator never closes a card; it mirrors `answered_in_pane`) | `--from CODE`, its own ask, unchanged | refused |
+| `board ticket take REF --session CODE --by WHO` | (not used: the routes call the library) | allowed | only for a `ticket_take_request` that is `answered` with `approve`, whose `request.ref` is REF as given, `request.session` is CODE and `answered_by` is WHO (case-insensitive) | (none) | refused |
+| `board ticket release\|comment\|transition\|assign ... --by WHO` | (not used) | allowed | refused | `comment\|transition --session CODE` on its own take, unchanged | refused |
+| `board advise digest\|sent\|relay --from CODE` | allowed | allowed (CODE must still be an operator code) | allowed when CODE is its own code (BOARD's tmux session with `--from BOARD`, `operator_session`'s with its own) | (none) | refused, even with `--from BOARD` |
+
+`--from` of `board advise` must still be BOARD or `operator.json`'s `operator_session` (else exit 4
+as before, not an impersonation), and inside tmux the tmux session itself. A refusal of any of these
+exits 4 before anything is written, sent or printed (for a ticket: before the approver check, so no
+tracker call and no ticket audit), appends `{type: "guard", action: "impersonation", cmd, id, result:
+"refused", reason, session?}` to `events.jsonl` (`cmd`: `mark`, `resolve`, `advise`, `ticket-take`,
+`ticket-release`, `ticket-comment`, `ticket-transition`, `ticket-assign`; `id`: the decision id, the
+advise subcommand or the ticket ref as typed, cut to `[A-Za-z0-9:._-]`, at most 80 characters;
+`reason`: `agent-session` or `operator-form`) and raises the high alert
+`guard:impersonation:<cmd>:<id>` (fixed text and the session code, never `--by`). When the check
+itself fails (a crash), the command still refuses (exit 4, nothing written), logs `{type: "guard",
+action: "check-failed", cmd, id, rc|error}` and raises `guard:check-failed:<cmd>:<id>` (high).
+`board answer` keeps its own action names (`answer-impersonation`, `answer-check-failed`).
+
+On the loopback listener, board-serve refuses a client under a Claude Code session (403
+`agent_session`, audited `{type: "serve", action, result: "refused", reason}`; `peer_unresolved`
+allowed and audited) on `POST /api/decisions/<id>/resolve`, `POST /api/tickets/take` and `POST
+/api/tickets/<ref>/comment|transition|assign|release` (audit actions `resolve`, `ticket-take`,
+`ticket-<op>`), as on the answer route. The same limits apply: best effort, not a security boundary;
+a process of the same user can run the library directly or leave its ancestry.
 
 ### Session outcomes: settling a pane prompt from the session's own report
 
@@ -1415,7 +1453,11 @@ mode approvers and release managers see a note that tickets live on the self-hos
 - **Who:** approvers only (`approvers`; release managers read but do not write). Empty → 403
   `no_approvers`, anyone else → 403 `not_approver`; the check comes before any tracker call and the
   refusal is audited (`result: "refused"`, `reason`). On the CLI, `--by` is checked the same way.
-  `--by` names the person acting: a session never passes someone else's identity there.
+  `--by` names the person acting: a session never passes someone else's identity there. Under an
+  agent session `--by` is refused (exit 4, before the approver check, audited without it, the high
+  alert `guard:impersonation:ticket-<op>:<ref>`), except the operator's take of an approved take
+  request; the loopback routes refuse such a client (403 `agent_session`). See "Who may act for
+  someone else".
 - **The session's own take** (owner decision Q4; CLI only, no board route):
   `board ticket comment REF --session CODE --file F` and `board ticket transition REF [STATE]
   --session CODE`. Allowed only when (1) the command runs inside session CODE: walking up from it,
@@ -3952,8 +3994,10 @@ prints the same item again or a second batch; an unsent digest comes back once i
 `advice.digest_minutes` have passed since it was printed (the interval counts from printing), and
 `sent` drops anything else printed for that session. `digest` and `sent` are the operator's only:
 `--from` must be `BOARD` or `operator.json`'s `operator_session` and, inside tmux, this tmux session
-(exit 4, logged as `{type: "advise", result: "refused", reason: "not the operator"}`); otherwise a
-session could print or record the others' digests without sending them. Sessions answer by running
+(exit 4, logged as `{type: "advise", result: "refused", reason: "not the operator"}`), and under an
+agent session the operator's own session by process ancestry, with its own code (else exit 4, an
+impersonation: "Who may act for someone else"); otherwise a session could print or record the
+others' digests without sending them. Sessions answer by running
 `board advise` themselves; nothing goes back to BOARD. The digest never escalates, never notifies
 and never pages the owner.
 
@@ -4136,7 +4180,8 @@ committee path is separate: only `lib/committee.py`, called by `bin/board` under
 it.
 
 **Relay.** `board advise relay --from <operator> [ID] [--json]` (BOARD or `operator.json`'s
-`operator_session`, inside tmux this tmux session; anyone else exit 4) prints each committee
+`operator_session`, inside tmux this tmux session, and under an agent session that session by
+ancestry with its own code; anyone else exit 4) prints each committee
 decision still `answered`: `== <id> <asker> [red-line|production-gate]`, then the exact line (see
 "Relay message formats"). BOARD sends it as printed to the asker, then `board mark <id> relayed`.
 `board-serve --watch` prints `decision <id> committee` for it (never `decision <id> answered`). A

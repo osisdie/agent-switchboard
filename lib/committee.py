@@ -60,6 +60,10 @@ CLI (through `board away decisions ...` and `board advise relay ...`):
   committee.py answer-guard [--parent PID] [--relay]
                                        may `board answer` run here: exit 0 (board-serve, the owner's
                                        terminal, the operator's relay), 4 under any other session
+  committee.py act-guard CMD TARGET [--parent PID] [--operator-form] [--operator-as CODE] [--board ID]
+                                       may a command that acts for someone else run here (the same
+                                       rule; the operator only in OPERATOR_FORM): exit 0, or 4 audited
+                                       and alerted (guard:impersonation:CMD:TARGET)
   committee.py canon NAME...           each name's fleet code, one per line (an alias is its code);
                                        exit 3 when one is not a fleet.yaml session (named on stderr)
   committee.py relay [ID] [--json]     committee decisions waiting to be relayed (the operator's)
@@ -426,17 +430,28 @@ def operator_codes(home):
     return out
 
 
-def answer_guard(home, parent=None, relay=False):
-    """May this `board answer` run? -> (allowed, via, session).
+def is_operator(home, code):
+    """CODE (a tmux session name) is the operator: BOARD or operator.json's operator_session (an
+    alias counts as its code)."""
+    if not isinstance(code, str) or not code:
+        return False
+    m, _codes = canon_map()
+    return canon(m, code) in {canon(m, c) for c in operator_codes(home)}
+
+
+def act_guard(home, parent=None, operator_form=False, operator_as=None):
+    """May a command that acts for someone else (an approver's --by, a decision mark, the operator's
+    own digest and relay commands) run here? -> (allowed, via, session).
 
     via: "board-serve" (the direct parent is board-serve, which checked the identity and, on the
     loopback listener, the client), "terminal" (no ancestor is a Claude Code session: the owner's own
     terminal), "operator" (the tmux session in the registry entry of the caller's first registered
-    ancestor, as `board resolve --from` finds it, never its registered name or what it claims, is
-    the operator: BOARD or operator.json's operator_session, and this is the relay form:
-    --answer-file, nothing else). The walk starts at PARENT (bin/board's parent).
-    Refused: "operator-not-relay" (the operator, another form), "agent-session" (any other session,
-    or a Claude Code ancestor without a registry entry). Best effort, like agent_ancestor."""
+    ancestor, never its registered name or what it claims, is the operator: BOARD or operator.json's
+    operator_session; OPERATOR_FORM says the command is in a form the operator runs, and
+    OPERATOR_AS, when given, must name that same operator). The walk starts at PARENT (bin/board's
+    parent). Refused: "operator-form" (the operator, another form or another operator's code),
+    "agent-session" (any other session, or a Claude Code ancestor without a registry entry).
+    Best effort, like agent_ancestor: not a security boundary."""
     if parent is not None and _is_board_serve(parent, home):
         return True, "board-serve", None
     # from bin/board's parent up: never this python or bin/board itself (their own paths say nothing)
@@ -445,11 +460,83 @@ def answer_guard(home, parent=None, relay=False):
         return True, "terminal", None
     found = caller_session(home, start=start)
     tmux = caller_tmux(home, start=start)
-    if tmux:
+    if tmux and is_operator(home, tmux):
         m, _codes = canon_map()
-        if canon(m, tmux) in {canon(m, c) for c in operator_codes(home)}:
-            return (True, "operator", tmux) if relay else (False, "operator-not-relay", tmux)
+        if operator_form and (operator_as is None or canon(m, tmux) == canon(m, operator_as)):
+            return True, "operator", tmux
+        return False, "operator-form", tmux
     return False, "agent-session", found
+
+
+def answer_guard(home, parent=None, relay=False):
+    """May this `board answer` run? -> (allowed, via, session): act_guard, where the operator's form
+    is the relay (--answer-file, nothing else) and its refusal reads "operator-not-relay"."""
+    ok, via, found = act_guard(home, parent, operator_form=relay)
+    return ok, ("operator-not-relay" if via == "operator-form" else via), found
+
+
+GUARD_KEY_RE = re.compile(r"[^A-Za-z0-9:._-]")
+GUARD_TITLES = {"mark": "A session tried to mark a decision",
+                "resolve": "A session tried to close a decision for an approver",
+                "ticket": "A session tried to act on a ticket for an approver",
+                "advise": "A session tried to run the operator's advice command"}
+
+
+def guard_key_part(v):
+    """A command or an id as it may appear in an alert key: [A-Za-z0-9:._-], at most 80 characters."""
+    return GUARD_KEY_RE.sub("_", str(v or ""))[:80] or "-"
+
+
+def refuse_impersonation(home, cmd, target, reason, session, board=None):
+    """Record a refusal of act_guard: events.jsonl {type: "guard", action: "impersonation", cmd, id,
+    reason, session?} and a high alert guard:impersonation:<cmd>:<id>. Never the claimed identity
+    (--by): only what was refused, why and the session found by ancestry."""
+    cmd, target = guard_key_part(cmd), guard_key_part(target)
+    sess = session if isinstance(session, str) and CODE_RE.fullmatch(session) else ("?" if session else "")
+    ev = {"ts": now_ms(), "type": "guard", "action": "impersonation", "cmd": cmd, "id": target,
+          "result": "refused", "reason": guard_key_part(reason)}
+    if sess:
+        ev["session"] = sess
+    log_event(home, ev)
+    title = GUARD_TITLES.get(cmd.split("-", 1)[0], "A session tried to act for someone else")
+    body = "%srefused, nothing recorded (board %s under an agent session)" % (
+        ("session %s; " % sess) if sess else "", cmd.replace("-", " "))
+    argv = [os.path.join(REPO, "bin", "board-notify"), "send", "--level", "high",
+            "--key", "guard:impersonation:%s:%s" % (cmd, target), "--title", title, "--body", body]
+    if board and advice.DEC_RE.fullmatch(str(board)):
+        argv += ["--board", board]
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       timeout=60, check=False)
+    return sess
+
+
+def refuse_check_failed(home, cmd, target, why, board=None):
+    """The guard itself failed (a crash, not a refusal): fail closed, said as such, its own alert
+    guard:check-failed:<cmd>:<id>, never an impersonation."""
+    cmd, target = guard_key_part(cmd), guard_key_part(target)
+    log_event(home, {"ts": now_ms(), "type": "guard", "action": "check-failed", "cmd": cmd, "id": target,
+                     "result": "refused", "error": guard_key_part(why)})
+    argv = [os.path.join(REPO, "bin", "board-notify"), "send", "--level", "high",
+            "--key", "guard:check-failed:%s:%s" % (cmd, target), "--title", "The board %s guard check failed" % cmd.split("-", 1)[0],
+            "--body", "board %s refused, nothing recorded: the agent-session check could not run (%s)" % (
+                cmd.replace("-", " "), guard_key_part(why))]
+    if board and advice.DEC_RE.fullmatch(str(board)):
+        argv += ["--board", board]
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       timeout=60, check=False)
+
+
+def cli_parent():
+    """bin/board's parent, for a python CLI that bin/board runs (it exports BOARD_CLI_PARENT=$PPID):
+    used only when it really is an ancestor of this process (a value set by hand that is not one
+    is ignored), else None (the walk then starts at this process)."""
+    v = os.environ.get("BOARD_CLI_PARENT", "")
+    if not v.isdigit():
+        return None
+    pid = int(v)
+    return pid if pid > 1 and pid in set(_ancestors(start=os.getppid())) else None
 
 
 def _loopback_hex(addr):
@@ -1064,6 +1151,42 @@ def main(argv):
         found = found if isinstance(found, str) and CODE_RE.fullmatch(found) else ("?" if found else "")
         print(("%s %s" % (via, found)).strip())
         return 0 if ok else 4
+    if cmd == "act-guard":
+        # committee.py act-guard CMD TARGET [--parent PID] [--operator-form] [--operator-as CODE]
+        # [--board ID]: bin/board's mark, resolve --by and advise digest|sent|relay (exit 0: "VIA
+        # [SESSION]"; exit 4: "REASON [SESSION]", audited and alerted here). TARGET names what was
+        # refused (a decision id, a subcommand), never an identity.
+        if len(rest) < 2:
+            sys.stderr.write("usage: committee.py act-guard CMD TARGET [--parent PID] [--operator-form] "
+                             "[--operator-as CODE] [--board ID]\n")
+            return 2
+        what, target, rest = rest[0], rest[1], rest[2:]
+        parent, op_form, op_as, board, i = None, False, None, None, 0
+        while i < len(rest):
+            if rest[i] == "--parent" and i + 1 < len(rest) and rest[i + 1].isdigit():
+                parent = int(rest[i + 1])
+                i += 2
+            elif rest[i] == "--operator-form":
+                op_form = True
+                i += 1
+            elif rest[i] in ("--operator-as", "--board") and i + 1 < len(rest):
+                if rest[i] == "--operator-as":
+                    op_as = rest[i + 1]
+                else:
+                    board = rest[i + 1]
+                i += 2
+            else:
+                sys.stderr.write("usage: committee.py act-guard CMD TARGET [--parent PID] [--operator-form] "
+                                 "[--operator-as CODE] [--board ID]\n")
+                return 2
+        ok, via, found = act_guard(home, parent, op_form, op_as)
+        if ok:
+            found = found if isinstance(found, str) and CODE_RE.fullmatch(found) else ""
+            print(("%s %s" % (via, found)).strip())
+            return 0
+        sess = refuse_impersonation(home, what, target, via, found, board=board)
+        print(("%s %s" % (via, sess)).strip())
+        return 4
     if cmd == "_decide":
         if len(rest) != 1 or not advice.DEC_RE.fullmatch(rest[0]):
             return 2

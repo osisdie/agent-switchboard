@@ -520,6 +520,89 @@ for i, name in enumerate(("tasks", "events.jsonl", "alerts.json", "messages", "a
     out.append(c.test_mode(h))
 out.append(c.test_mode(os.path.join(sys.argv[3], ".no-such-board")))
 print(",".join(map(str, out)))' "$REPO/lib" "$T" "$REPO")" "True,False,False,False,False,False,False"
+# ---------------------------------------------------------------- mark, resolve --by, advise: the act guard
+echo "act guard:"
+gev() { jq -s -r "[.[] | select(.type == \"guard\" and .action == \"impersonation\")] | last | $1" "$BOARD_HOME/events.jsonl"; }
+# board mark: hides a decision. Under a session only the operator, marking relayed or stale an answered one
+dma="$("$B" ask --from API "Mark guard, answered?")"
+"$B" answer "$dma" "Yes." --by local >/dev/null 2>&1
+dmp="$("$B" ask --from API "Mark guard, pending?")"
+in_session QA "$B" mark "$dma" relayed >"$T/g.out" 2>&1; rc=$?
+eq "mark under a session that is not the operator: exit 4, unchanged" "$rc/$(df "$dma" .status)" "4/answered"
+grep -q "runs under an agent session (QA)" "$T/g.out" && ok "  says why" || bad "  says why" "$(cat "$T/g.out")"
+eq "  audited" "$(gev '.cmd + "/" + .id + "/" + .reason + "/" + .session')" "mark/$dma/agent-session/QA"
+eq "  alerted (high)" "$(alert_of "guard:impersonation:mark:$dma")" "high"
+in_session web-main "$B" mark "$dmp" stale >/dev/null 2>&1; rc=$?
+eq "  an alias session neither (stale on a pending ask)" "$rc/$(df "$dmp" .status)" "4/pending"
+in_session BOARD "$B" mark "$dmp" stale --reason operator >"$T/g.out" 2>&1; rc=$?
+eq "the operator marking a pending ask: exit 4 (operator-form), unchanged" "$rc/$(df "$dmp" .status)/$(gev .reason)" "4/pending/operator-form"
+grep -q "only once it is answered" "$T/g.out" && ok "  says when the operator marks" || bad "  says when the operator marks" "$(cat "$T/g.out")"
+in_session BOARD "$B" mark "$dma" timeout >/dev/null 2>&1; rc=$?
+eq "  timeout is never the operator's" "$rc/$(df "$dma" .status)" "4/answered"
+in_session BOARD "$B" mark "$dma" relayed >/dev/null 2>&1; rc=$?
+eq "the operator marking an answered decision relayed: ok" "$rc/$(df "$dma" .status)" "0/relayed"
+in_session BOARD "$B" mark "$dma" relayed >/dev/null 2>&1; rc=$?
+eq "  the same mark again: a no-op, not refused" "$rc/$(df "$dma" .status)" "0/relayed"
+dms="$("$B" ask --from API "Mark guard, give up?")"
+"$B" answer "$dms" "Yes." --by local >/dev/null 2>&1
+printf '{"heartbeat_at": 1, "version": "t", "operator_session": "OPS"}\n' > "$BOARD_HOME/operator.json"
+in_session OPS "$B" mark "$dms" stale --reason operator >/dev/null 2>&1; rc=$?
+eq "  operator.json's operator_session gives a relay up (stale --reason operator)" "$rc/$(df "$dms" '.status + "|" + .status_reason')" "0/stale|operator"
+rm -f "$BOARD_HOME/operator.json"
+"$B" mark "$dmp" stale >/dev/null 2>&1; rc=$?
+eq "the owner's terminal marks any decision" "$rc/$(df "$dmp" .status)" "0/stale"
+dmf="$("$B" ask --from API "Mark guard broken?")"
+printf '#!/usr/bin/env bash\nfor a in "$@"; do [ "$a" = act-guard ] && exit 3; done\nexec %s "$@"\n' "$(command -v python3)" > "$T/pyshim/python3"
+PATH="$T/pyshim:$PATH" "$B" mark "$dmf" stale >"$T/g.out" 2>&1; rc=$?
+eq "the mark guard check failing: exit 4, unchanged" "$rc/$(df "$dmf" .status)" "4/pending"
+grep -q "the guard check failed (exit 3)" "$T/g.out" && ok "  says the check failed" || bad "  says the check failed" "$(cat "$T/g.out")"
+eq "  its own event and alert (not an impersonation)" \
+  "$(lastev guard '.action + "/" + .cmd + "/" + (.rc | tostring)')/$(alert_of "guard:check-failed:mark:$dmf")/$(alert_of "guard:impersonation:mark:$dmf")" \
+  "check-failed/mark/3/high/none"
+# board resolve --by: an approver's; a session closes only its own ask (--from, checked by ancestry)
+dr1="$("$B" ask --from API "Resolve guard?")"
+in_session QA "$B" resolve "$dr1" --in-pane --by owner.demo@example.com >"$T/g.out" 2>&1; rc=$?
+eq "resolve --by under a session: exit 4, unchanged" "$rc/$(df "$dr1" .status)" "4/pending"
+grep -q "speaks for an approver" "$T/g.out" && ok "  says why" || bad "  says why" "$(cat "$T/g.out")"
+eq "  audited, alerted (high)" "$(gev '.cmd + "/" + .id + "/" + .reason + "/" + .session')/$(alert_of "guard:impersonation:resolve:$dr1")" \
+  "resolve/$dr1/agent-session/QA/high"
+grep -F "$dr1" "$BOARD_HOME/events.jsonl" | grep -qF "owner.demo@example.com" && bad "  the audit never carries --by" || ok "  the audit never carries --by"
+jq -c --arg k "guard:impersonation:resolve:$dr1" '.[$k]' "$BOARD_HOME/alerts.json" | grep -qF "owner.demo@example.com" \
+  && bad "  the alert never carries --by" || ok "  the alert never carries --by"
+in_session BOARD "$B" resolve "$dr1" --in-pane --by local >/dev/null 2>&1; rc=$?
+eq "  the operator neither (operator-form)" "$rc/$(df "$dr1" .status)/$(gev .reason)" "4/pending/operator-form"
+in_session QA "$B" resolve "$dr1" --in-pane --from API >/dev/null 2>&1; rc=$?
+eq "  --from another session's code: exit 4" "$rc/$(df "$dr1" .status)" "4/pending"
+in_session API "$B" resolve "$dr1" --in-pane --from API >/dev/null 2>&1; rc=$?
+eq "a session closing its own ask (--from, its own code): ok" "$rc/$(df "$dr1" '.status + "|" + .resolved_via')" "0/answered_in_pane|session"
+dr2="$("$B" ask --from API "Resolve from the terminal?")"
+"$B" resolve "$dr2" --in-pane --by local >/dev/null 2>&1; rc=$?
+eq "the owner's terminal: resolve --by works" "$rc/$(df "$dr2" '.status + "|" + .resolved_by')" "0/answered_in_pane|local"
+# board advise digest|sent|relay: the operator's own, by ancestry (not just --from and $TMUX)
+dg_st="$(cat "$BOARD_HOME/advice-digest.json" 2>/dev/null)"
+in_session QA "$B" advise digest --from BOARD >"$T/g.out" 2>&1; rc=$?
+eq "advise digest --from BOARD under another session: exit 4, nothing recorded" "$rc/$(cat "$BOARD_HOME/advice-digest.json" 2>/dev/null)" "4/$dg_st"
+eq "  audited, alerted (high)" "$(gev '.cmd + "/" + .id + "/" + .reason + "/" + .session')/$(alert_of "guard:impersonation:advise:digest")" \
+  "advise/digest/agent-session/QA/high"
+in_session QA "$B" advise relay --from BOARD >/dev/null 2>&1; rc=$?
+eq "  advise relay neither" "$rc" "4"
+in_session QA "$B" advise sent --from BOARD g-000000000000 >/dev/null 2>&1; rc=$?
+eq "  advise sent neither" "$rc" "4"
+in_session QA "$B" advise digest --from QA >/dev/null 2>&1; rc=$?
+eq "  its own code is not the operator's: exit 4" "$rc" "4"
+in_session BOARD "$B" advise digest --from BOARD >/dev/null 2>&1; rc=$?
+eq "the operator's own digest: ok" "$rc" "0"
+in_session BOARD "$B" advise relay --from BOARD >/dev/null 2>&1; rc=$?
+eq "  and relay" "$rc" "0"
+printf '{"heartbeat_at": 1, "version": "t", "operator_session": "OPS"}\n' > "$BOARD_HOME/operator.json"
+in_session OPS "$B" advise digest --from BOARD >/dev/null 2>&1; rc=$?
+eq "  operator.json's operator_session with BOARD's code: exit 4 (its own code only)" "$rc/$(gev .reason)" "4/operator-form"
+in_session OPS "$B" advise digest --from OPS >/dev/null 2>&1; rc=$?
+eq "  with its own code: ok" "$rc" "0"
+rm -f "$BOARD_HOME/operator.json"
+"$B" advise relay --from BOARD >/dev/null 2>&1; rc=$?
+eq "the owner's terminal: advise relay works" "$rc" "0"
+
 "$B" away on --by OPS --said "away again" >/dev/null 2>&1
 
 # ---------------------------------------------------------------- the loopback API
@@ -549,6 +632,16 @@ eq "  audited" "$(jq -s -r --arg d "$dg4" '[.[] | select(.action == "answer" and
   "refused/the client runs under a Claude Code session"
 code="$(pa "$dg4" '{"answer": "Yes."}')"
 eq "  the owner's browser (no session among its ancestors): answered" "$code/$(df "$dg4" '.status + "|" + .answered_by')" "200/answered|local"
+pr() { curl -s -o "$T/post.json" -w '%{http_code}' -X POST -H 'Content-Type: application/json' -H 'X-Board: 1' \
+  -H "Origin: http://127.0.0.1:$PORT" --data '{"confirm": "resolve"}' "http://127.0.0.1:$PORT/api/decisions/$1/resolve"; }
+dr3="$("$B" ask --from API "Resolve on the page?")"
+code="$(in_session QA pr "$dr3")"
+eq "a resolve POST from a client under a session: 403 agent_session, untouched" "$code/$(jq -r .error "$T/post.json" 2>/dev/null)/$(df "$dr3" .status)" \
+  "403/agent_session/pending"
+eq "  audited" "$(jq -s -r --arg d "$dr3" '[.[] | select(.action == "resolve" and .id == $d)] | last | .result + "/" + .reason' "$BOARD_HOME/events.jsonl")" \
+  "refused/the client runs under a Claude Code session"
+code="$(pr "$dr3")"
+eq "  the owner's browser: resolved (board-serve's own board resolve --by child)" "$code/$(df "$dr3" '.status + "|" + .resolved_by')" "200/answered_in_pane|local"
 # board-serve started from a session (fleet-up run in one, say): its own `board answer` child is not
 # refused for that ancestor; board-serve checked the identity and its client itself
 PORT2="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"

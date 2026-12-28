@@ -1782,6 +1782,15 @@ keys and the installed app. It is a possible future alert channel, not part of t
   mode is, since it runs under that session (answer on the board or in your own terminal). This is best effort against mistakes and a session acting on a
   peer's say-so, not a security boundary: a process of your user can detach from its session
   (`setsid`) (docs/contract.md, "Who may run `board answer`").
+- **Nor marks, closes or takes for you.** The same rule covers the other commands that speak for
+  you or can hide a decision: `board mark` (only the operator, marking an answered decision relayed
+  or stale), `board resolve --by` (never under a session; a session closes its own ask with
+  `--from`), `board ticket take|release|comment|transition|assign --by` (only the operator's take
+  of a take request you approved on the board; a session uses `--session` on its own take) and
+  `board advise digest|sent|relay` (the operator's own session only). A refusal exits 4, writes
+  nothing and raises a high `guard:impersonation:<cmd>:<id>` alert; board-serve refuses a loopback
+  client under a session on the resolve and ticket routes too (docs/contract.md, "Who may act for
+  someone else").
 - **Self-hosted board.** `board-serve` binds to 127.0.0.1. Remote access goes only through the
   tunnel listener, and only with a verified Cloudflare Access token (see
   [Two channels](#two-channels-self-hosted-and-artifact-recommended-both)).
@@ -2020,7 +2029,7 @@ scripts/setup-dev.sh   # points git at .githooks/ (core.hooksPath) and checks th
 |---|---|
 | `docs/contract.md` | Binding data contract: local files, db collections, lifecycle stages & gates, relay formats, degraded mode |
 | `hooks/board-hook.sh` | Lifecycle hook: writes `state/<session_id>.json`, appends `events.jsonl`, always exits 0 |
-| `bin/board` | CLI: `ls`, `snapshot`, `ask`, `task new/stage/ls/show/set/dep/pr`, `decisions`, `answer`, `mark`, `resolve`, `limit`, `resources`, `pomodoro`, `schedule`, `press`, `notify`, `mute`, `unmute`, `notify-level`, `notify-presence`, `rc`, `session`, `away`, `consensus`, `advise`, `discuss`, `message`, `apikey`, `guard`, `doctor`. Exit codes: 2 = usage (also `answer --option` mismatch), 3 = press refused, 4 = answer / vote / note refused (not this session), 5 = press partial (keys sent, Enter not pressed), 6 = refused by the secret guard, 7 = press refused (prompt off screen), 9 = answer refused (the committee already decided it) |
+| `bin/board` | CLI: `ls`, `snapshot`, `ask`, `task new/stage/ls/show/set/dep/pr`, `decisions`, `answer`, `mark`, `resolve`, `limit`, `resources`, `pomodoro`, `schedule`, `press`, `notify`, `mute`, `unmute`, `notify-level`, `notify-presence`, `rc`, `session`, `away`, `consensus`, `advise`, `discuss`, `message`, `apikey`, `guard`, `doctor`. Exit codes: 2 = usage (also `answer --option` mismatch), 3 = press refused, 4 = answer / vote / note / mark / resolve / ticket / advise refused (not this session, or an agent session not entitled to it), 5 = press partial (keys sent, Enter not pressed), 6 = refused by the secret guard, 7 = press refused (prompt off screen), 9 = answer refused (the committee already decided it) |
 | `bin/board-collect` | Zero-token collector: snapshot, diff, runs `board-notify` each loop; `--baseline` on first install |
 | `bin/board-notify`, `lib/notify.py` | Alerting: `send`, `ack`, `tick`, `test`, `status`, `gate`. Adapters (slack, desktop, email, line, sns, webhook), levels, escalation, ack, quiet hours, dedupe |
 | `lib/prefs.py` | Notification controls: mutes, min levels, presence (`board mute`, `notify-level`, `notify-presence`) and the delivery rule `lib/notify.py` applies |

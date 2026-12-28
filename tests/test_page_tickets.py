@@ -28,6 +28,9 @@ import tempfile
 import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+# `board ticket ... --by` refuses under an agent session (lib/committee.py act_guard): the committee's
+# test mode (a board home under /tmp, a registry of its own) keeps this runnable from one.
+os.environ.setdefault("BOARD_COMMITTEE_TEST", "1")
 sys.path.insert(0, os.path.join(REPO, "lib"))
 PAGE = "file://" + os.path.join(REPO, "artifact", "board.html")
 VERBOSE = "-v" in sys.argv[1:]

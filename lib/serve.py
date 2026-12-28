@@ -29,7 +29,8 @@ listeners (docs/contract.md, "Local adapter API"):
                                        {"noted": true}: owners only, an owner's call (or an FYI) seen,
                                        no decision (lib/owner_call.py note)
   POST /api/decisions/<id>/resolve     {"confirm": "resolve", "note": "..."}  (approvers only: a
-                                       board ask answered in the session; `board resolve --in-pane`)
+                                       board ask answered in the session; `board resolve --in-pane`;
+                                       loopback: 403 agent_session for a client under an agent session)
   POST /api/messages                   {"to": "CODE"|"triage"|"all", "body": "...", "attachments"?:
                                        ["u-...", ...]}  (screened by the secret guard: a secret request
                                        is stored "held", never relayed; "triage": BOARD routes it; an
@@ -127,9 +128,11 @@ listeners (docs/contract.md, "Local adapter API"):
                                        tracker call; cached, redacted
   POST /api/tickets/take               {"ref", "session", "comment"?, "transition"?, "assign"?}
                                        (approvers only): task + link + a ticket relay, then the
-                                       tracker's take writes; 409 already_taken
+                                       tracker's take writes; 409 already_taken; loopback: 403
+                                       agent_session for a client under an agent session
   POST /api/tickets/<ref>/comment|transition|assign|release   {"text"}|{"to"}|{"who"}|{}
-                                       (approvers only; comments carry "(via agent-switchboard)")
+                                       (approvers only; comments carry "(via agent-switchboard)";
+                                       loopback: 403 agent_session as for take)
 
 --check prints the resolved settings and exits. --watch serves nothing: it prints one line per
 item the local-mode operator must relay (see prompts/board-operator.md, "Local mode").
@@ -1310,6 +1313,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
         ev.update(kw)
         append_event(self.server.home, ev)
 
+    def refuse_agent_client(self, ident, via, action, detail, **kw):
+        """A write that speaks for an approver (resolve, ticket take and writes; the answer and noted
+        routes check the same inline): on the loopback listener, refused (403 agent_session, audited)
+        when the client process runs under a Claude Code session, found through /proc/net/tcp (best
+        effort, not a security boundary; `board resolve --by` and `board ticket ... --by` refuse it
+        from an agent session too). A client that can't be told is allowed (the owner's browser,
+        normally) and audited (peer_unresolved)."""
+        if via != "loopback" or self.client_address[0] not in LOOPBACK_PEERS:
+            return
+        agent = committee.agent_peer(self.server.home, int(self.client_address[1]), int(self.server.server_address[1]))
+        if agent:
+            self.audit(ident, via, action, result="refused", reason="the client runs under a Claude Code session", **kw)
+            raise Refused(403, "agent_session", detail)
+        if agent is None:
+            self.audit(ident, via, action, result="peer_unresolved", **kw)
+
     # -- methods
     def not_allowed(self):
         if not self.framed():
@@ -1700,6 +1719,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         from tickets import writes  # noqa: WPS433
         ref, session = body.get("ref"), body.get("session")
         c, tr, asg = body.get("comment"), body.get("transition", True), body.get("assign", True)
+        self.refuse_agent_client(ident, via, "ticket-take", "a Claude Code session may not take a ticket for an "
+                                 "approver; an approver does, on the board", ref=self._audit_str(ref))
 
         def run():
             writes.checked(ident, "take", ref, via, self.server.home)
@@ -1717,6 +1738,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         approvers only, checked (and a refusal audited) before anything is sent or written."""
         from tickets import writes  # noqa: WPS433
         ref = urllib.parse.unquote(raw_ref)[:tickets.REF_MAX + 1]
+        self.refuse_agent_client(ident, via, "ticket-" + op, "a Claude Code session may not write a ticket for an "
+                                 "approver; an approver does, on the board", ref=self._audit_str(ref))
 
         def run():
             writes.checked(ident, op, ref, via, self.server.home)
@@ -2491,6 +2514,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         step, through `board resolve ID --in-pane --by <approver>` (the note by a 0600 file)."""
         if not DEC_ID_RE.fullmatch(did):
             raise Refused(400, "bad_id", "invalid decision id")
+        self.refuse_agent_client(ident, via, "resolve", "a Claude Code session may not close a decision for an "
+                                 "approver; it closes only its own ask, with board resolve --from", id=did)
         by = self.approver(ident, via, "resolve", what="mark a question answered in the session", id=did)
         if body.get("confirm") != "resolve":
             raise Refused(400, "confirm_required", "confirm it: {\"confirm\": \"resolve\"}")
