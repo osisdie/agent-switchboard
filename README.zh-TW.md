@@ -1030,7 +1030,7 @@ Anthropic 相容端點的 Claude Code session（*服務台*，例如 `ASK`），
   由 BOARD 照服務台出現之前的方式轉送。沒有用量資料或資料太舊時，照樣交給服務台。低於水位 5 個百分點才切到
   Claude，回到水位就切回來，不會來回跳。預設是本機模型。CLI：`board askers route local|ample [--5h N]
   [--7d M] --by WHO`、`board askers route status`（跟 `board dnd` 一樣，CLI 不檢查擁有者：能在這台機器上
-  執行的人就受信任）。
+  執行的人就受信任；但在 agent session 底下會被拒絕，exit 4，`board askers away` 也一樣）。
 - **你不在時**（不在模式），提問者不會卡在等你。個人選單的「你不在時，提問者的請求」：**Session**
   （預設）：派工不建立「要不要轉送？」卡片，照原本流程由 BOARD 轉給 session，各 session 依不在／共識
   規則處理（紅線仍等你回來）；你離開時還沒決定的卡片也同樣交給 session。單純提問照常回答。
@@ -1366,7 +1366,10 @@ board resume --account API               # 只處理這個 session
 在看板上，這種 session 會顯示 **切換帳號：等待繼續**，並算成需要你處理；擁有者可以在詳情裡按
 **用這個帳號繼續**，或在橫幅上按 **全部用這個帳號繼續**，兩者都有確認步驟。operator session 停在對話框時，
 「Operator 離線」和「operator watch」橫幅也會說明。session 停在對話框超過 10 分鐘時會送一則 `warn` 告警
-（`account_switch.alert_minutes`）。比對樣式在 `fleet.yaml` 的 `account_switch`。詳見
+（`account_switch.alert_minutes`；設成 `0` 就不發告警，看板仍會顯示）。比對樣式在 `fleet.yaml` 的
+`account_switch`。比對樣式認不出的對話框（例如新版 Claude Code 改了文字或順序）看板完全看不到：
+session 看起來像閒置，也不會告警，請直接到 session 裡回答，再調整比對樣式（`board resume --account --scan`
+會列出每個 pane 被判讀成什麼）。詳見
 [docs/contract.md](docs/contract.md) 的「Continue after an account switch」。
 
 <a id="two-channels-self-hosted-and-artifact-recommended-both"></a>
@@ -1568,10 +1571,13 @@ Artifact 頁面無法提供同層的檔案，所以只有以 `data:` URI 內嵌�
   `board advise digest|sent|relay`（只有 operator 自己的 session）；session 也不能用 `board message send`
   以你的名義發訊息（session 用 `board message reply` 回覆）。session 也不能用 ack 把這些告警消掉：
   `board ack` 碰到 `guard:*` 告警只有你能做，任何 mute 也擋不住被拒絕的冒用告警（連 `--include-urgent` 也不行；每小時最多嘗試 6 次，每次嘗試穿過 mute 都會計入，包括重試，以及之後被
-  min level 或 presence 擋下的）。`board ticket done --from` 必須是 session 自己的代號。被拒絕時
+  min level 或 presence 擋下的）。`board ticket done --from` 必須是 session 自己的代號。你自己的設定
+  也一樣：session 執行 `board mute|unmute|notify-level|notify-presence` 時記錄的是那個 session（`--by`
+  必須是它自己的代號，沒寫就自動填上；寫你或別人的會被拒絕），`board remind add|rm|ack|snooze`、
+  `board askers route|away` 和 `board bg suggest` 在任何 session 底下（包括 operator）都會被拒絕。被拒絕時
   exit 4、不寫入任何東西，並發出 `guard:impersonation:<cmd>:<id>` 告警；board-serve 上所有代表你的路由
   （resolve、工單、訊息、不在、勿擾、Remote Control、resume、session 動作、確認告警、asker 路由、通知設定、
-  presence、提醒）也會拒絕在
+  presence、提醒、bg suggest）也會拒絕在
   session 底下執行的 loopback client，所以 session 無法改用 curl 繞過 CLI（docs/contract.md，「Who may act
   for someone else」）。
 - **自架看板。**`board-serve` 綁定在 127.0.0.1。遠端存取只能經過 tunnel 監聽器，而且必須帶著經過驗證的

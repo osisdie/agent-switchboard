@@ -1177,7 +1177,8 @@ the thread itself. It also answers while you are on do-not-disturb or compute is
   the local model. While the Claude route is in effect askers skip the desk entirely, so their work
   requests get no "forward?" card either: the operator routes them, as before the desk existed. CLI:
   `board askers route local|ample [--5h N] [--7d M] --by WHO`, `board askers route status` (like
-  `board dnd`, the CLI has no owner check: whoever runs it on this machine is trusted).
+  `board dnd`, the CLI has no owner check: whoever runs it on this machine is trusted; but under an
+  agent session it is refused, exit 4, as `board askers away` is).
 - **While you are away** (owner-away mode), askers are never blocked on you. Profile menu, "While
   you're away, askers' requests": **Sessions** (default): a work request skips your "forward?" card
   and goes the usual way (BOARD routes it, the sessions handle it under the away and consensus
@@ -1559,8 +1560,11 @@ On the board such a session shows **Account switch: waiting to continue** and co
 you; the owner gets **Continue on this account** in its details and **Continue all on this
 account** in a banner, both with a confirm step. When the operator session is on the dialog, the
 "Operator offline" and "operator watch" banners say so. One `warn` alert goes out when sessions
-stay on the dialog for 10 minutes (`account_switch.alert_minutes`). Patterns: `fleet.yaml
-account_switch`. Details: [docs/contract.md](docs/contract.md), "Continue after an account
+stay on the dialog for 10 minutes (`account_switch.alert_minutes`; `0` turns the alert off, the
+board still shows them). Patterns: `fleet.yaml account_switch`. A dialog the patterns do not match (a
+newer Claude Code that words it differently) is not seen at all: the session looks
+idle and nothing alerts, so answer it in the session itself, and adjust the patterns
+(`board resume --account --scan` shows what each pane reads as). Details: [docs/contract.md](docs/contract.md), "Continue after an account
 switch".
 
 ## Two channels: self-hosted and Artifact (recommended: both)
@@ -1791,10 +1795,15 @@ keys and the installed app. It is a possible future alert channel, not part of t
   speak as you from a session (a session answers with `board message reply`). A session cannot ack
   those alerts away either: `board ack` of a `guard:*` alert is yours only, and no mute holds a
   refusal's alert (not even `--include-urgent`; at most 6 attempts an hour, every attempt to pass a
-  mute counted, retries and ones min level or presence then holds included). `board ticket done --from` must be the session's own code. A refusal exits 4, writes nothing and raises a
+  mute counted, retries and ones min level or presence then holds included). `board ticket done --from` must be the session's own code. Your
+  own controls are yours too: `board mute|unmute|notify-level|notify-presence` from a session
+  records that session (`--by` its own code, filled in when left out; `--by` you or anyone else is
+  refused), and `board remind add|rm|ack|snooze`, `board askers route|away` and `board bg suggest`
+  are refused under any session, the operator included. A refusal exits 4, writes nothing and raises a
   `guard:impersonation:<cmd>:<id>` alert; board-serve refuses a loopback client under a session on
   every route that acts for you (resolve, tickets, messages, away, do not disturb, Remote
-  Control, resume, session actions, alert ack, asker route, notifications, presence, reminders), so a session cannot go round the CLI with curl
+  Control, resume, session actions, alert ack, asker route, notifications, presence, reminders, bg
+  suggest), so a session cannot go round the CLI with curl
   (docs/contract.md, "Who may act for someone else").
 - **Self-hosted board.** `board-serve` binds to 127.0.0.1. Remote access goes only through the
   tunnel listener, and only with a verified Cloudflare Access token (see

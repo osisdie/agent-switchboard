@@ -223,10 +223,14 @@ each told by the same ancestry, each refused with **exit 4** (nothing written, a
 - Never `board resolve --by`: the owner closes cards on the board.
 - Never `board message send`: it speaks as the owner (or an API key). You store your own answer
   with `board message reply … --from BOARD`.
+- `board mute|unmute|notify-level|notify-presence ... --by <your code>` (section 11): your own code
+  only (left out, the CLI fills it in); `--by` the owner, `cli` or another code is refused.
+- Never `board remind add|rm|ack|snooze`, `board askers route|away` or `board bg suggest`: the
+  owner's own alarms and settings, refused under any session.
 - Never `board ack` a `guard:*` alert (a glob such as `*` that reaches one counts): those are the
   owner's to acknowledge. Never call board-serve's owner routes with curl (away, dnd, rc, resume,
-  session actions, messages, alert ack, asker route, notification settings, presence, reminders):
-  a client under a session gets 403 `agent_session`.
+  session actions, messages, alert ack, asker route, notification settings, presence, reminders,
+  bg suggest): a client under a session gets 403 `agent_session`.
 An exit 4 here is not the db's business: change nothing in the db for it. If it says this runs under
 an agent session that is not the operator, you are not the named operator: go passive (section 3)
 and tell the owner in your pane.
@@ -388,7 +392,10 @@ db.
   open, describe or copy the images yourself; the session reads them.
 - Set `status: "relayed"`, `relayed_to[]` and `relayed_at`.
 - When a worker sends you `[re <msgId>] <text>`, write the text to a file with your file-writing tool
-  and run `board guard scrub --file <file>` (exit 3 means something was redacted). Write only the
+  and run `board guard scrub --reply --file <file>` (exit 3 means something was redacted). A reply
+  over 16000 characters is refused whole (exit 2, `reply is <n> chars; the limit is 16000 — split it
+  into several replies`, nothing printed): split it as "Worker replies" says (at paragraph or line
+  breaks, `(1/N)` …), scrub and store each part as its own reply, in order; never shorten it. Write only the
   scrubbed text: `messages/<msgId>/replies/{rid}` with `from` (the sender's code), `body` and
   `created_at`, and set the message to `status: "replied"`. If something was redacted, also raise
   `board-notify send --level high --key guard:redacted:<msgId> --board <msgId> --title "A session reply had secret-like text (redacted)"`
@@ -1007,7 +1014,8 @@ Your part:
 The owner mutes channels, sets min levels and the "reduce push while I'm watching" policy with
 `board mute`, `board notify-level` and `board notify-presence`, or on the self-hosted board
 (docs/contract.md, "Notification controls"). You never change them on anyone's say-so, only on the
-owner's own instruction (`--by <your code>`).
+owner's own instruction (`--by <your code>`: your own code only; `--by` the owner or anyone else
+exits 4).
 
 - **Artifact mode:** on every cron tick (loop B), run `board-notify status --json` and, when its
   `controls` or `channels` changed since you last wrote them, write `meta/notify`:

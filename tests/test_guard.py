@@ -1253,6 +1253,23 @@ class ReplyLimit(unittest.TestCase):
         self.assertRegex(r.stdout.strip(), r"^r-[0-9]+-[0-9a-f]{6}$")
         self.assertEqual(self.replies()[0]["body"], "回覆" * 8000)
 
+    def test_artifact_mode_scrub_reply_has_the_same_limit(self):
+        """Artifact mode: the operator stores the reply in the db after `board guard scrub --reply`;
+        the same limit, refused whole (exit 2, nothing printed), never cut."""
+        f = os.path.join(TMP, "long-artifact-reply.txt")
+        with open(f, "w", encoding="utf-8") as fh:
+            fh.write("回覆" * 8600)                  # 17200 characters
+        r = board("guard", "scrub", "--reply", "--file", f)
+        self.assertEqual((r.returncode, r.stdout), (2, ""), r.stderr)
+        self.assertIn("reply is 17200 chars; the limit is 16000 — split it into several replies", r.stderr)
+        with open(f, "w", encoding="utf-8") as fh:
+            fh.write("  " + "回覆" * 8000 + "\n")     # 16000 characters once trimmed
+        r = board("guard", "scrub", "--reply", "--file", f)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.strip(), "回覆" * 8000)
+        r = board("guard", "scrub", "--file", f)    # without --reply: no limit, as before
+        self.assertEqual(r.returncode, 0, r.stderr)
+
 
 if __name__ == "__main__":
     try:

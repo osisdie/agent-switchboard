@@ -663,6 +663,127 @@ print(all(not k.startswith("guard:") for k in notify.ack("*", by="t", skip_guard
 "$B" ack 'guard:*' >/dev/null 2>&1; rc=$?
 eq "the owner's terminal acks guard alerts" "$rc/$(acked "$gk")" "0/acked"
 
+# the owner's notification controls: --by records who changed them; a session acts only as itself
+pby() { jq -r --arg t "$1" '.mutes[$t].by // "none"' "$BOARD_HOME/notify-prefs.json" 2>/dev/null || echo none; }
+in_session QA "$B" mute slack --for 1h >/dev/null 2>&1; rc=$?
+eq "mute under a session without --by: ok, recorded as that session" "$rc/$(pby slack)" "0/QA"
+in_session web-main "$B" mute slack --for 1h --by WEB >/dev/null 2>&1; rc=$?
+eq "  --by the session's own code (an alias runs it): ok" "$rc/$(pby slack)" "0/WEB"
+in_session BOARD "$B" mute slack --for 1h --by BOARD >/dev/null 2>&1; rc=$?
+eq "  the operator with its own code (its prompt, section 11): ok" "$rc/$(pby slack)" "0/BOARD"
+in_session QA "$B" mute email --by local >"$T/g.out" 2>&1; rc=$?
+eq "mute --by the owner under a session: exit 4, nothing muted" "$rc/$(pby email)" "4/none"
+grep -q "runs under an agent session (QA)" "$T/g.out" && ok "  says why" || bad "  says why" "$(cat "$T/g.out")"
+eq "  audited, alerted (high)" "$(gev '.cmd + "/" + .id + "/" + .reason + "/" + .session')/$(alert_of "guard:impersonation:notify-prefs:mute")" \
+  "notify-prefs/mute/agent-session/QA/high"
+grep -F '"notify-prefs"' "$BOARD_HOME/events.jsonl" | grep '"guard"' | grep -qF '"local"' && bad "  the audit never carries --by" || ok "  the audit never carries --by"
+in_session QA "$B" mute email --by=API >/dev/null 2>&1; rc=$?
+eq "  --by=another session: exit 4" "$rc/$(pby email)" "4/none"
+in_session BOARD "$B" mute email --by QA >/dev/null 2>&1; rc=$?
+eq "  the operator with another code: exit 4" "$rc/$(pby email)" "4/none"
+in_session QA "$B" unmute slack --by cli >/dev/null 2>&1; rc=$?
+eq "  unmute --by cli (the owner's terminal) under a session: exit 4, still muted" "$rc/$(pby slack)/$(gev .id)" "4/BOARD/unmute"
+in_session QA "$B" notify-level slack urgent --by board:local >/dev/null 2>&1; rc=$?
+eq "  notify-level --by board:<owner>: exit 4" "$rc/$(jq -r '.min_level.slack // "none"' "$BOARD_HOME/notify-prefs.json")/$(gev .id)" "4/none/level"
+in_session QA "$B" notify-presence off --by API >/dev/null 2>&1; rc=$?
+eq "  notify-presence --by another session: exit 4" "$rc/$(gev .id)" "4/presence"
+in_session QA "$B" notify-level slack high >/dev/null 2>&1; rc=$?
+eq "  notify-level as itself: ok" "$rc/$(jq -r '.min_level.slack // "none"' "$BOARD_HOME/notify-prefs.json")/$(lastev notify-prefs .by)" "0/high/QA"
+in_session QA "$B" mute email --by QA --b cli >/dev/null 2>&1; rc=$?
+eq "  --by itself, then --b cli (an abbreviation argparse took for --by): exit 4" "$rc/$(pby email)" "4/none"
+in_session QA "$B" mute email --by QA --b=local >/dev/null 2>&1; rc=$?
+eq "  --b=local: exit 4" "$rc/$(pby email)" "4/none"
+in_session QA "$B" mute email --by QA --by local >/dev/null 2>&1; rc=$?
+eq "  --by twice, the last someone else: exit 4" "$rc/$(pby email)" "4/none"
+python3 "$REPO/lib/prefs.py" mute email --b QA >/dev/null 2>&1; rc=$?
+eq "  lib/prefs.py takes no abbreviation (--b): usage, exit 2" "$rc/$(pby email)" "2/none"
+# a session outside tmux is known by the name it was given (/rename): never a reserved name
+in_session_named() {  # in_session_named NAME CMD... — a registry entry with that name and no tmux
+  local c="$1" rc
+  shift
+  printf '{"pid":%d,"sessionId":"s-%s","name":"%s","procStart":"%s"}\n' "$$" "$c" "$c" "$PST" > "$REG"
+  "$@"; rc=$?
+  rm -f "$REG"
+  return "$rc"
+}
+for nm in cli local Local BOARD; do
+  in_session_named "$nm" "$B" mute email >"$T/g.out" 2>&1; rc=$?
+  eq "  a session renamed $nm (no tmux): exit 4 (reserved-name)" "$rc/$(pby email)/$(gev .reason)" "4/none/reserved-name"
+done
+in_session_named cli "$B" mute email --by cli >/dev/null 2>&1; rc=$?
+eq "  renamed cli with --by cli: exit 4" "$rc/$(pby email)" "4/none"
+grep -q "a name it may not act as itself under" "$T/g.out" && ok "  says why" || bad "  says why" "$(cat "$T/g.out")"
+in_session_named QA "$B" mute email >/dev/null 2>&1; rc=$?
+eq "  a session outside tmux under its own fleet code: ok" "$rc/$(pby email)" "0/QA"
+"$B" unmute email --by local >/dev/null 2>&1
+in_session_named cli "$B" ticket "done" DEMO-123 --title "Demo" --from cli >/dev/null 2>&1; rc=$?
+eq "ticket done --from cli by a session renamed cli: exit 4 (reserved-name)" "$rc/$(gev '.cmd + "/" + .reason')" "4/ticket-done/reserved-name"
+in_session BOARD "$B" ticket "done" DEMO-123 --title "Demo" --from BOARD >/dev/null 2>&1; rc=$?
+eq "  the operator as itself (its tmux session): not refused" "$([ "$rc" != 4 ] && echo ok || echo refused)" "ok"
+# -h / --help prints usage and changes nothing: no guard, no refusal, no alert
+ng() { jq -s '[.[] | select(.type == "guard")] | length' "$BOARD_HOME/events.jsonl"; }
+g0="$(ng)"
+for cmd in "remind add -h" "remind snooze --help" "askers route local -h" "askers away committee --help" "bg suggest g-0123456789 -h" "mute all --help" "notify-level slack high -h" "notify-presence off --help"; do
+  # shellcheck disable=SC2086
+  in_session QA "$B" $cmd >/dev/null 2>&1; rc=$?
+  eq "  $cmd under a session: not refused" "$([ "$rc" != 4 ] && echo ok || echo refused)" "ok"
+done
+eq "  and no guard event for any of them" "$(ng)" "$g0"
+in_session QA "$B" mute status >/dev/null 2>&1; rc=$?
+eq "  mute status under a session: ok" "$rc" "0"
+"$B" mute email --by owner.demo@example.com >/dev/null 2>&1; rc=$?
+eq "the owner's terminal: any --by" "$rc/$(pby email)" "0/owner.demo@example.com"
+"$B" unmute all --by local >/dev/null 2>&1; "$B" notify-level slack default --by local >/dev/null 2>&1
+# the owner's reminders, the asker route, bg suggest: no session use, refused under any session
+nrem() { jq -r '.reminders // [] | length' "$BOARD_HOME/reminders.json" 2>/dev/null || echo 0; }
+r0="$(nrem)"
+in_session QA "$B" remind add "Demo" --at 15:00 >"$T/g.out" 2>&1; rc=$?
+eq "remind add under a session: exit 4, no reminder" "$rc/$(nrem)" "4/$r0"
+grep -q "the owner's own alarms" "$T/g.out" && ok "  says why" || bad "  says why" "$(cat "$T/g.out")"
+eq "  audited, alerted (high)" "$(gev '.cmd + "/" + .id + "/" + .reason + "/" + .session')/$(alert_of "guard:impersonation:remind:add")" \
+  "remind/add/agent-session/QA/high"
+in_session BOARD "$B" remind add "Demo" --at 15:00 --by BOARD >/dev/null 2>&1; rc=$?
+eq "  the operator neither" "$rc/$(nrem)" "4/$r0"
+"$B" remind add "Demo" --at 15:00 >/dev/null 2>&1; rc=$?
+rid="$(jq -r '.reminders[-1].id // empty' "$BOARD_HOME/reminders.json" 2>/dev/null)"
+eq "the owner's terminal adds one" "$rc/$(nrem)" "0/$((r0 + 1))"
+for sub in "rm $rid" "ack $rid" "snooze $rid 5m"; do
+  # shellcheck disable=SC2086
+  in_session QA "$B" remind $sub >/dev/null 2>&1; rc=$?
+  eq "  remind ${sub%% *} under a session: exit 4" "$rc/$(nrem)/$(gev .id)" "4/$((r0 + 1))/${sub%% *}"
+done
+in_session QA "$B" remind ls >/dev/null 2>&1; rc=$?
+eq "  remind ls under a session: ok" "$rc" "0"
+"$B" remind rm "$rid" >/dev/null 2>&1
+r1="$(nrem)"
+in_session QA "$B" remind add --at 15:00 --by local -- -h >/dev/null 2>&1; rc=$?
+eq "remind add ... -- -h under a session (-h after -- is a title, not help): exit 4, no reminder" "$rc/$(nrem)/$(gev '.cmd + "/" + .id')" "4/$r1/remind/add"
+ar0="$(cat "$BOARD_HOME/asker-route.json" 2>/dev/null | md5sum)"
+in_session QA "$B" askers route ample --by QA >/dev/null 2>&1; rc=$?
+eq "askers route under a session (even --by itself): exit 4, unchanged" "$rc/$(cat "$BOARD_HOME/asker-route.json" 2>/dev/null | md5sum)" "4/$ar0"
+eq "  audited, alerted (high)" "$(gev '.cmd + "/" + .id + "/" + .reason + "/" + .session')/$(alert_of "guard:impersonation:askers:route")" \
+  "askers/route/agent-session/QA/high"
+in_session BOARD "$B" askers away decline --by BOARD >/dev/null 2>&1; rc=$?
+eq "  askers away, the operator: exit 4" "$rc/$(cat "$BOARD_HOME/asker-route.json" 2>/dev/null | md5sum)/$(gev .id)" "4/$ar0/away"
+in_session QA "$B" askers route status >/dev/null 2>&1; rc=$?
+eq "  askers route status under a session: ok" "$rc" "0"
+"$B" askers route local --by local >/dev/null 2>&1; rc=$?
+eq "the owner's terminal sets the asker route" "$rc/$(jq -r .by "$BOARD_HOME/asker-route.json")" "0/local"
+in_session QA "$B" bg suggest g-0123456789 --by QA >"$T/g.out" 2>&1; rc=$?
+eq "bg suggest under a session: exit 4" "$rc" "4"
+grep -q "signs board messages as an approver" "$T/g.out" && ok "  says why" || bad "  says why" "$(cat "$T/g.out")"
+eq "  audited, alerted (warn: a fixed template)" "$(gev '.cmd + "/" + .id + "/" + .reason + "/" + .session')/$(alert_of "guard:impersonation:bg-suggest:g-0123456789")" \
+  "bg-suggest/g-0123456789/agent-session/QA/warn"
+in_session QA "$B" bg check "demo poll" >/dev/null 2>&1; rc=$?
+eq "  bg check under a session: not refused" "$([ "$rc" != 4 ] && echo ok || echo refused)" "ok"
+"$B" bg suggest g-0123456789 --by local >/dev/null 2>&1; rc=$?
+eq "the owner's terminal: bg suggest runs (no such group)" "$rc" "1"
+
+# committee.notify_owner: "notified" only when board-notify was handed the alert
+eq "notify_owner without bin/board-notify: notify-body logged, no notified" "$(python3 -c 'import os, sys; sys.path.insert(0, sys.argv[1]); import committee as c
+c.REPO = sys.argv[2]
+c.notify_owner(os.environ["BOARD_HOME"], "d-1-nonotify")' "$REPO/lib" "$T/no-repo"; jq -s -r '[.[] | select(.type == "committee" and .id == "d-1-nonotify") | .action] | join(",")' "$BOARD_HOME/events.jsonl")" "notify-body"
+
 "$B" away on --by OPS --said "away again" >/dev/null 2>&1
 
 # ---------------------------------------------------------------- the loopback API
@@ -727,7 +848,8 @@ for r in "/api/messages/m-1-abc/release|{\"confirm\": \"release\"}|message-relea
          "/api/notify-prefs|{\"op\": \"mute\", \"channel\": \"all\", \"for\": \"1h\"}|notify-prefs" \
          "/api/presence|{\"visible\": true, \"idle_ms\": 0}|presence" \
          "/api/reminders|{\"title\": \"Stand-up\", \"at\": \"09:00\"}|reminder-add" \
-         "/api/reminders/r-demo|{\"action\": \"ack\"}|reminder-act"; do
+         "/api/reminders/r-demo|{\"action\": \"ack\"}|reminder-act" \
+         "/api/bg/suggest|{\"group\": \"g-0123456789\"}|bg-suggest"; do
   IFS='|' read -r rp rb ra <<<"$r"
   code="$(in_session QA pp "$rp" "$rb")"
   eq "$rp from a client under a session: 403 agent_session" "$code/$(jq -r .error "$T/post.json" 2>/dev/null)" "403/agent_session"

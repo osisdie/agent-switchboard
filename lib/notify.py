@@ -1008,7 +1008,9 @@ def decision_alert(d):
         return {"level": "info" if plain else "warn", "key": "decision:%s" % d.get("id"), "kind": "decision",
                 "escalate": not plain,
                 "title": "An asker's request waits for you: forward it to %s?" % (to or "a session"),
-                "body": "decide on the board (forward or decline)", "url": None}
+                "body": "decide on the board (forward or decline)", "url": None,
+                # an informing card is one notice, like an FYI owner's call: never repeated
+                **({"repeat": False} if plain else {})}
     if d.get("kind") == "permission":
         title = "%s asks permission" % who
         body = tool_line(d.get("tool_name"), d.get("summary"), d.get("to"))

@@ -493,7 +493,19 @@ decisions") applies: tests stand in for sessions with a registry of their own.
 `answer_guard`) guards the other commands that speak for an approver or can hide someone else's
 decision. A session acting **as itself** keeps its own path (`board resolve --from`, `board ticket
 comment|transition --session`): there the code it claims must be the session it runs in, found by
-ancestry, never only `--from` or `TMUX`.
+ancestry, never only `--from` or `TMUX`. "As itself" is never under a reserved name (`lib/committee.py`
+`reserved_self`): a session whose name is `cli`, `local`, `all`, `triage`, an id in `owners`,
+`approvers` or `release_managers`, or the operator's code (BOARD, `operator.json`'s
+`operator_session`), compared case-insensitively, is refused with reason `reserved-name` (a session
+outside tmux is known by the name it was given, which `/rename` can set to any of these). The
+operator itself is told by its tmux session, as above, and acts as itself under its own code; an
+operator not run in tmux has no tmux session to be told by, so its own code (BOARD or
+`operator_session`) is a reserved name like any other and it cannot act as itself under it (run the
+operator in tmux). Every
+`--by` a command is given is checked (a repeated `--by` too: argparse keeps the last), and `lib/prefs.py`
+takes no abbreviation (`--b` is refused as usage; `bin/board` checks it as a `--by` all the same,
+exit 4). A command with `-h` or `--help` prints its usage and changes nothing: it is not guarded
+(no refusal, no alert).
 
 | command | board-serve's child | the owner's terminal | the operator (by ancestry, as above) | a session as itself | any other agent session |
 |---|---|---|---|---|---|
@@ -505,18 +517,23 @@ ancestry, never only `--from` or `TMUX`.
 | `board advise digest\|sent\|relay --from CODE` | allowed | allowed (CODE must still be an operator code) | allowed when CODE is its own code (BOARD's tmux session with `--from BOARD`, `operator_session`'s with its own) | (none) | refused, even with `--from BOARD` |
 | `board ack KEY...` (`board-notify ack`) reaching a `guard:*` alert (an exact key, or a glob such as `*` that matches an unacked one) | allowed (the Deck's "acknowledge all", `POST /api/alerts/ack`) | allowed | refused | (none) | refused: nothing acked, not even the other keys of that call. Keys that reach no `guard:*` alert ack as before, from anyone; an ack that checked nothing skips a `guard:*` alert that appears meanwhile |
 | `board message send` (as `--by`, default `local`, or as `--api-key`) | allowed (`/api/v1` runs it with `--api-key`, after its own key check) | allowed | refused | (none: a session answers with `board message reply`) | refused (alert key `guard:impersonation:message-send:<to>`; neither the `--by` value nor the text is in it) |
-| `board ticket done REF --from CODE` | (not used) | allowed (any session's code) | only as itself, like any session | CODE is the session it runs in (by ancestry; an alias counts) | refused (alert level `warn`: low stakes, the Done tickets list only) |
+| `board ticket done REF --from CODE` | (not used) | allowed (any session's code) | only as itself (its tmux session's code) | CODE is the session it runs in (by ancestry; an alias counts), not a reserved name | refused (alert level `warn`: low stakes, the Done tickets list only) |
+| `board mute\|unmute\|notify-level\|notify-presence ... [--by WHO]` (the owner's notification controls; `mute status` is not guarded) | allowed (`POST /api/notify-prefs` runs it with `--by board:<id>`) | allowed (any `--by`; default `cli`) | only as itself, like any session (its prompt: `--by` its own code, on the owner's own word) | WHO is the session it runs in (by ancestry; an alias counts), not a reserved name; every `--by` given; no `--by`: it is filled in with that code, never the default `cli` | refused (`--by` someone else: an owner's `board:<id>`, another session, `cli`; or a session without a registry entry). `cmd` `notify-prefs`, `id` `mute`, `unmute`, `level` or `presence` |
+| `board remind add\|rm\|ack\|snooze` (the owner's own alarms; `ls` and `tick` are not guarded) | (not used: `/api/reminders` calls the library) | allowed | refused | (none: the worker protocol says a session never touches one; it tells the owner the command) | refused (`id`: the subcommand) |
+| `board askers route local\|ample`, `board askers away committee\|decline\|wait` (`route status` is not guarded) | (not used: `/api/asker-route` calls the library) | allowed | refused | (none) | refused (`cmd` `askers`, `id` `route` or `away`) |
+| `board bg suggest GROUP --by WHO` (a board message to each other member, signed WHO) | allowed (`POST /api/bg/suggest` runs it with `--by board:<id>`) | allowed | refused | (none: a session asks the other one itself; `board bg check` is not guarded) | refused (alert level `warn`: a fixed template, never stops anything; `id`: the group as typed) |
 
 `--from` of `board advise` must still be BOARD or `operator.json`'s `operator_session` (else exit 4
 as before, not an impersonation), and inside tmux the tmux session itself. A refusal of any of these
 exits 4 before anything is written, sent or printed (for a ticket: before the approver check, so no
 tracker call and no ticket audit), appends `{type: "guard", action: "impersonation", cmd, id, result:
 "refused", reason, session?}` to `events.jsonl` (`cmd`: `mark`, `resolve`, `advise`, `ack`, `ticket-take`,
-`ticket-release`, `ticket-comment`, `ticket-transition`, `ticket-assign`, `ticket-done`; `id`: the
-decision id, the advise subcommand, `guard` for an ack, or the ticket ref as typed, cut to `[A-Za-z0-9:._-]`, at most 80 characters;
-`reason`: `agent-session` or `operator-form`) and raises the high alert
-`guard:impersonation:<cmd>:<id>` (fixed text and the session code, never `--by`; `ticket-done`:
-`warn`). When the check
+`ticket-release`, `ticket-comment`, `ticket-transition`, `ticket-assign`, `ticket-done`, `notify-prefs`,
+`remind`, `askers`, `bg-suggest`; `id`: the decision id, the advise subcommand, `guard` for an ack,
+the ticket ref as typed, the subcommand, or the group as typed, cut to `[A-Za-z0-9:._-]`, at most 80 characters;
+`reason`: `agent-session`, `operator-form` or `reserved-name`) and raises the high alert
+`guard:impersonation:<cmd>:<id>` (fixed text and the session code, never `--by`; `ticket-done`
+and `bg-suggest`: `warn`). When the check
 itself fails (a crash), the command still refuses (exit 4, nothing written), logs `{type: "guard",
 action: "check-failed", cmd, id, rc|error}` and raises `guard:check-failed:<cmd>:<id>` (high).
 `board answer` keeps its own action names (`answer-impersonation`, `answer-check-failed`).
@@ -538,6 +555,7 @@ route, after the identity check and before anything is written or run:
 | `POST /api/asker-route`, `POST /api/notify-prefs` | `asker_route`, `notify-prefs` |
 | `POST /api/presence` (a session's heartbeat would hold the owner's pushes back as if the owner watched) | `presence` (`peer_unresolved` not audited: it is a heartbeat; a change of visibility is) |
 | `POST /api/reminders`, `POST /api/reminders/<id>` | `reminder-add`, `reminder-act` |
+| `POST /api/bg/suggest` (board messages signed by the approver; after the approver check) | `bg-suggest` |
 
 No session or operator reaches these routes over HTTP (the prompts, snippets, hooks, scripts and the
 CLI never do; `board-mcp` uses `/api/v1` with an API key, not these); the owner uses the page. A page driven from inside a session (a browser an agent session started) is refused
@@ -548,14 +566,14 @@ process of the same user can run the library directly (`python3 lib/tickets/cli.
 `tickets.writes` or `committee`, write `decisions/*.json`), or leave its ancestry (`setsid`). `board
 away on|off --by` is not guarded on purpose: a session the owner told in person runs it (the fleet's
 owner-away rule), so only the owner's word, not the process, says whether it may; its record carries
-who set it and the owner's words. `board mute` is not guarded either, and need not be for these
-alerts: no mute holds a refusal's alert, not even `--include-urgent` (delivery rule 1, within its
+who set it and the owner's words. `board mute` as the session itself is not refused, and need not
+be for these alerts: no mute holds a refusal's alert, not even `--include-urgent` (delivery rule 1, within its
 hourly budget), so a session that mutes every channel and then acts for someone else is still
 pushed to the owner; the alert stays open on the board and in `alerts.json` until the owner acks
 it. The other owner controls (`board notify-level`, `notify-presence`, quiet hours) still apply to
-it as to any alert of its level. Not guarded yet: the CLI `--by` of `board notify-level`,
-`notify-presence`, `board remind` and `board askers route`, and `board bg suggest --by` with `POST
-/api/bg/suggest` (a fixed template naming who keeps a duplicate background job: low stakes). Once
+it as to any alert of its level. A session may still mute or change a level as itself (the table
+above: the record names its own code): the guard is about whom the record names, not about whether
+a session may change them at all. Once
 the hour's budget is spent, a real refusal's alert in the rest of that hour is not pushed either:
 it stays on the board and in `alerts.json`, and `{type: "alert-unmuted-capped"}` is logged.
 
@@ -1128,7 +1146,7 @@ $BOARD_HOME/
 | `GET /api/chains/<id>` | one decision chain, built and masked for this viewer (see "Decision chains"). Same header and identity rules as the list. `<id>` must match `^(d|c|m)-[0-9]+-[a-z0-9]+$` or `^t-[0-9]+-[0-9a-f]{6}$` (else 400 `bad_id`), with no query (else 400 `bad_request`); no such root, or a free topic for a viewer who may not read notes → 404 `not_found`. → 200 `{root, nodes, edges, committee, notes_hidden, notes_visible, truncated}` |
 | `GET /api/releases[?history=1&before=&limit=]` | the Releases panel (see "Releases"). `X-Board: 1` and no cross-site `Sec-Fetch-Site` (else 403 `csrf`, before identity); any identity that may read the board. Without `history` → 200 `{environments, production, repos: [{repo, latest: {id, at, tag, commit, note, url, migrations, by, links: {tag, commit}, ticket_links: [{key, url}]}\|null, envs: {<env>: {id, at, tag, note, by, links: {tag}, ticket_links}}}]}` (with a `releases.repos` allowlist exactly those repos, in its order, even without records; without one every repo by name; only configured environments: other records stay on disk, hidden). With `history=1` → 200 `{items, next}`, every record newest first (each with `links` and `ticket_links` too); `before` is the cursor `<at>.<id>`, `limit` 1..100 (default 50). Through the same viewer filter as the state. A bad parameter (or `before`/`limit` without `history=1`) → 400 `bad_request`. Every link is built by the server from `fleet.yaml` templates (see "Releases: links"), `null` or absent from the list when there is none. Without `history`, each row also carries `probe` (the repo's probe entry or `null`) and `state: {latest, envs: {<env>: cell}}` (the merged cells), and the body `probes: {enabled, interval_minutes, last_run_at, running, queued, repos, cooldown_until: {<repo>: ms}, can_trigger}` (see "Releases: probes"). Read-only; the only write is `POST /api/releases/probe`, which asks for a check; local files only, never git, CI or a tracker |
 | `GET /api/bg` | background work (see "Background work"). `X-Board: 1` and no cross-site `Sec-Fetch-Site` (else 403 `csrf`, before identity); any identity that may read the board. → 200 `{bg: {items, groups, detail_visible}}`, the same as `state.bg` for this viewer: approvers get each item's `detail` and `targets` and each group's `targets`; everyone else gets neither, a label only when its `label_src` is `description` (else `""`), each group's `why_public` as `why` and its `cause` without `target`, and `private: "hidden"` on each item. Through the same viewer filter as the state. Local state only |
-| `POST /api/bg/suggest` `{group, keep?}` | approvers only, checked first (empty → 403 `no_approvers`; else 403 `not_approver`; refusals audited, `action: "bg-suggest"`); then `group` must be `g-` + 10 hex and `keep` a session code, nothing else (400 `bad_request`). Runs `board bg suggest GROUP [--keep CODE] --by board:<approver>`: a board message to each other member of the group → 200 `{group, sent: [CODE…]}`; no such group (any more) → 404 `not_found`; `keep` not one of the members → 400 `bad_keep`; the approver id cannot sign a message → 400 `bad_sender`; a message refused → 409 `message_refused` (the audit lists who was messaged before); any other failure → 500 `failed`. Never stops anything |
+| `POST /api/bg/suggest` `{group, keep?}` | approvers only, checked first (empty → 403 `no_approvers`; else 403 `not_approver`; refusals audited, `action: "bg-suggest"`); on the loopback listener a client under an agent session → 403 `agent_session`, audited, nothing sent ("Who may act for someone else"; also when `board bg suggest` itself refuses under an agent session, exit 4 with that text, never 409); then `group` must be `g-` + 10 hex and `keep` a session code, nothing else (400 `bad_request`). Runs `board bg suggest GROUP [--keep CODE] --by board:<approver>`: a board message to each other member of the group → 200 `{group, sent: [CODE…]}`; no such group (any more) → 404 `not_found`; `keep` not one of the members → 400 `bad_keep`; the approver id cannot sign a message → 400 `bad_sender`; a message refused → 409 `message_refused` (the audit lists who was messaged before); any other failure → 500 `failed`. Never stops anything |
 | `POST /api/releases/probe` `{repo?}` | ask the collector to check release state now (see "Releases: probes"). Same Host / identity / CSRF checks as every POST; approvers ∪ release managers only, checked first (empty → 403 `no_approvers`; else 403 `not_approver`; refusals audited, `action: "release-probe"`). The body is `{}` (every configured repo) or `{repo}` (`[a-z][a-z0-9_.-]{0,63}`, nothing else, else 400 `bad_request`); a repo without a configured probe → 400 `unknown_repo`; no probes configured → 409 `not_configured`. Writes `releases/probe-trigger.json` → 202 `{status: "queued", repos, skipped}`; every asked repo already queued or running → 202 `{status: "already_queued"}`; every asked repo checked in the last 5 minutes → 429 `rate_limited` with `retry_after` and `Retry-After`. Nothing from the request reaches a command, its arguments or its environment |
 | `GET /api/messages?before=&limit=&to=&q=` | the message history (the page's History view). `X-Board: 1` and no cross-site `Sec-Fetch-Site` (else 403 `csrf`, before identity); any identity that may read the board. Threads by latest activity (the latest of created_at, released_at and the replies), then id, newest first; `before` is the cursor `<last_activity_at>.<id>` of the last thread already shown (strictly older ones follow), `limit` 1..50 (default 20), `to` a session code (threads sent, relayed or routed to it, or that it replied to: the page's session filter means the same), `triage` or `all`, `q` text (at most 200 chars, case-insensitive) in the to / by / body / ticket and the replies. Each thread goes through the same viewer filter as `/api/state` before it is searched, so a search never matches text the viewer would not see. → 200 `{messages, replies, next}`; `next` is the cursor for the following page, `null` at the end. A bad parameter → 400 `bad_request`. Read-only; nothing is deleted on disk |
 | `POST /api/uploads` (raw image bytes) | one image for a message about to be sent (see "Message attachments"). Same Host / identity / CSRF checks as every POST; only `approvers` ∪ `release_managers` ∪ `askers` (else 403 `not_approver`, audited, body not read). `Content-Type` must be `image/png`, `image/jpeg`, `image/gif` or `image/webp` (else 415 `image_only`); `Content-Length` required (411), 0 → 400 `empty`, over 5 MiB → 413 `too_large` (before reading); the bytes must be one of those four formats (else 415 `not_image`; the stored type is the one the bytes show). `X-Filename`: the percent-encoded file name, display text only. Caps: 12 unsent images per uploader (429 `too_many_pending`), 64 MiB per uploader per day and 128 MiB held in all (48 MiB for an asker) (429 `quota`), 256 MiB on disk, of which askers together fill at most 192 MiB so approvers keep 64 MiB (507 `storage_full`; "askers" by `fleet.yaml` now, not when each image was uploaded). The image store's lock not free within 5 s → 503 `busy`. Stored → 201 `{id, name, size, type}`, audited (`upload`) |
@@ -1318,7 +1336,9 @@ collector, the CLI and board-serve all write it):
   follow `ALERT_DESKTOP` like every alert.
 - **CLI**: `board remind add TITLE --at T [--date D] [--lead N] [--level L] [--repeat R]
   [--no-breakthrough] [--json]`, `ls [--json]`, `rm ID`, `snooze ID [5m|1h]` (only once the lead
-  window has started), `ack ID`. Exit 0 ok, 2 a bad value, 3 no such reminder, 8 busy.
+  window has started), `ack ID`. Exit 0 ok, 2 a bad value, 3 no such reminder, 8 busy, 4 `add`,
+  `rm`, `snooze` or `ack` under an agent session, the operator included (nothing written, audited, a
+  high alert `guard:impersonation:remind:<sub>`; "Who may act for someone else").
 - **Routes** (owner only: `owners` in fleet.yaml, else `approvers`; empty → 403 `no_owners`, anyone
   else → 403 `not_owner`, audited, nothing written; reminders are never in `/api/state`, SSE or
   `/api/v1`, so other viewers see nothing, not even a count):
@@ -2712,6 +2732,9 @@ passes the file; it never quotes such text into a command, not even in a heredoc
   and before scrubbing, so a stored body may be a little longer; a board message stays at 4000).
   A longer reply is refused whole, never cut: nothing is stored, the command exits 2 and says on
   stderr `board message: reply is <n> chars; the limit is 16000 — split it into several replies`.
+  In Artifact mode the operator writes the reply to the db itself after `board guard scrub
+  --reply --file F`, which applies the same limit the same way (exit 2, the same text with `board
+  guard:`, nothing printed, never cut).
   The operator then stores it as several replies, in order, each under the limit and marked
   `(1/N)`, `(2/N)` …, split at paragraph breaks or else at line breaks, never inside a line (the
   thread shows them one after another). The local asker desk keeps its own shorter cap
@@ -2900,6 +2923,10 @@ removes a prefs floor so the config (else `info`) applies again.
   `default`), the effective floor per channel, the presence policy and who is watching now.
 - `board notify-level CHANNEL|all info|warn|high|urgent|default [--by WHO]`.
 - `board notify-presence on|off [--level warn|high|urgent] [--by WHO]`.
+- Under an agent session (mute, unmute, notify-level, notify-presence): `--by` must be the session
+  it runs in (by ancestry; an alias counts); without `--by` it is filled in with that code, never
+  the default `cli`. Anything else exits 4, nothing written, audited, a high alert
+  `guard:impersonation:notify-prefs:<sub>` ("Who may act for someone else").
 
 **Presence** (`$BOARD_HOME/presence.json`, 0600, `flock` on `presence.lock`, written by
 `board-serve` only): `{<identity>: {at, visible, interaction_at, via}}`. The page sends a
@@ -3424,7 +3451,8 @@ Stop input's strings at 1000 characters.
 **CLI:** `board bg [CODE] [--dupes] [--json] [--all]` (from `snapshot.json`; `--all` adds ended
 items); `board bg check "TEXT"` lists running items whose targets (or command fingerprint, or a
 cron's prompt) match TEXT, for a session to run before it starts a poll, watch or loop;
-`board bg suggest GROUP [--keep CODE] --by WHO` sends each other member a board message (through
+`board bg suggest GROUP [--keep CODE] --by WHO` (the owner's terminal or board-serve's child; under
+an agent session exit 4, audited, a warn alert `guard:impersonation:bg-suggest:<group>`) sends each other member a board message (through
 `lib/messages.py`, so the secret guard screens it): "[board bg] possible duplicate: KEEP also runs
 "<label>" (as KEEP described it; <why>), with what every viewer sees (a message reaches every
 board viewer and the mirror): the description label and `why_public`. If yours is the same, consider stopping yours (TaskStop <id>
@@ -4240,8 +4268,9 @@ prints `decided by committee consensus while the owner was away`, the answer and
 
 **The owner is told after the fact.** At each decision, `board-notify send --key committee:<id>
 --board <id> --no-escalate`, level `info`, or `high` for a red line or production gate (Slack, plus
-desktop and email at high; never escalating, never repeating). Logged as `{type: "committee",
-action: "notified", level}`. The advice digest stays low priority, worded for the setting.
+desktop and email at high; never escalating, never repeating), started fully detached. Logged as
+`{type: "committee", action: "notified", level}`: handed to `board-notify` in the background, not
+delivered; nothing is logged when `bin/board-notify` is missing. The advice digest stays low priority, worded for the setting.
 
 **On the board.** `/api/state` carries `away_decisions` (`{mode, red_lines}` for everyone; owners
 also get `invalid, by, at`), and each committee decision carries a compact `committee` block
@@ -4787,7 +4816,10 @@ $BOARD_HOME/asker-route-state.json  # {effective: "local"|"claude", since, why},
   page's profile menu (`POST /api/asker-route`, owners only) or `board askers route local --by WHO`,
   `board askers route ample [--5h N] [--7d M] --by WHO` (exit 2 on a bad level or option),
   `board askers route status [--json]`, under `asker-route.lock`. The CLI has no owner check (the
-  local trust model of `board dnd`: whoever runs it on this machine is trusted); the endpoint has. Switching to `local` keeps the
+  local trust model of `board dnd`: whoever runs it on this machine is trusted); the endpoint has.
+  Under an agent session, the operator included, `board askers route local|ample` and `board askers
+  away` exit 4 (nothing written, audited, a high alert `guard:impersonation:askers:route|away`;
+  "Who may act for someone else"). Switching to `local` keeps the
   levels for next time. `away_askers`: `committee` when the file is absent (or has no
   `away_askers`); a file that can't be read, or an invalid value, is `wait` (owner view:
   `away_invalid: true`) until the owner picks one. `board askers away
@@ -5166,6 +5198,16 @@ add "Operator session is waiting on an account-switch dialog".
 one `warn` alert `account:dialog` ("N sessions waiting on an account-switch dialog: CP, QA"; session
 codes only, no account data) opens, without escalation or repeats. More or fewer sessions update
 its title without sending again; it resolves when none is left, and the next episode sends again.
+`alert_minutes: 0` (or a negative number) means no alert at all: the chip, the Needs you column and
+the banner still show the sessions.
+
+**A dialog the board does not recognize.** Only the screens above count. A dialog whose text or
+layout the patterns do not match (a newer Claude Code that words or orders it differently, a
+localized build) reads as `none`: no chip, no Needs you entry, no
+banner and no alert, and `board resume --account` refuses it (`not_dialog`). Such a session looks
+idle while it waits. Answer the dialog in the session itself; to have the board see it next time,
+adjust the `account_switch` patterns in `fleet.yaml` (`board resume --account --scan` shows what
+each pane reads as).
 
 `fleet.yaml` (defaults shown; see `fleet.example.yaml`):
 ```yaml
@@ -5192,7 +5234,9 @@ account_switch:
   stable_seconds: 0.5
   alert_minutes: 10
 ```
-A number that is missing, not a number or not positive falls back to its default.
+A number that is missing, not a number or not positive falls back to its default, except
+`alert_minutes`: missing or not a number is 10, but `0` (or less) turns the alert off ("never"), as
+the Alert paragraph says; it never falls back to 10.
 The look runs every `limit_resume.scan_seconds`. A pattern that does not compile falls back to its
 default.
 

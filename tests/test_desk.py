@@ -1137,7 +1137,7 @@ class WorkRequests(unittest.TestCase):
         import notify  # noqa: WPS433
         self.assertIs(d["request"]["plain"], True)
         a = notify.decision_alert(d)
-        self.assertEqual((a["level"], a["escalate"], a["kind"]), ("info", False, "decision"))
+        self.assertEqual((a["level"], a["escalate"], a["kind"], a.get("repeat")), ("info", False, "decision", False))
         self.assertIn("forward it to API", a["title"])
         self.assertNotIn(ANN, a["title"] + a["body"])
         self.assertNotIn("versioned", a["title"] + a["body"])
@@ -1147,7 +1147,7 @@ class WorkRequests(unittest.TestCase):
         d2 = rj(os.path.join(HOME, "decisions", work["desk"]["forward_decision"] + ".json"))
         self.assertNotIn("plain", d2["request"])
         a = notify.decision_alert(d2)
-        self.assertEqual((a["level"], a["escalate"]), ("warn", True))
+        self.assertEqual((a["level"], a["escalate"], a.get("repeat", True)), ("warn", True, True))
         self.assertNotIn("review !7", a["title"] + a["body"])
 
     def test_plain_question_to_triage_gets_no_card(self):

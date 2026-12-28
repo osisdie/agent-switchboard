@@ -1848,7 +1848,7 @@ def repo_dirs(cfg):
 def gen(home, cfg):
     """Write settings.json, mcp.json, prompt.md (prompts/asker-desk.md and the repositories) and a
     fresh token into $BOARD_HOME/desk/. Returns their paths."""
-    d = desk_dir(home)
+    desk_dir(home)   # makes $BOARD_HOME/desk (0700) before the token file is written into it
     tok = secrets.token_urlsafe(32)
     fd = os.open(token_path(home) + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as fh:

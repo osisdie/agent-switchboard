@@ -216,6 +216,20 @@ def fixtures(home, pages=0):
             "decision_id": "d-1700000400-lc1", "from": "0", "participants": ["0", "web"], "option": "yes",
             "recommendation": "yes", "created_at": now - 68 * m, "updated_at": now - 65 * m,
             "stances": [{"by": "0", "stance": "recommend", "at": now - 68 * m}, {"by": "web", "stance": "agree", "note": "ok", "at": now - 65 * m}]})
+        # a message thread: an ended lower-case session replies, at length (over the timeline's 400)
+        w(os.path.join(home, "messages", "m-1700000500-lcm.json"), {
+            "id": "m-1700000500-lcm", "to": "web", "by": "local", "body": "Ended session thread?",
+            "status": "replied", "created_at": now - 50 * m})
+        w(os.path.join(home, "messages", "m-1700000500-lcm", "replies", "r-1700000501-aaaaaa.json"), {
+            "id": "r-1700000501-aaaaaa", "from": "web", "body": "Long reply. " * 40 + "TAILEND",
+            "created_at": now - 49 * m})
+        # an owner's call raised by that thread, following the ended sessions' ask: its chain shows the
+        # thread and a link up to that ask, whose chain links back down (an in-page round trip)
+        w(os.path.join(home, "decisions", "d-1700000600-oc1.json"), {
+            "id": "d-1700000600-oc1", "kind": "owner_call", "from": "BOARD", "message_id": "m-1700000500-lcm",
+            "question": "An asker's request waits for your decision", "options": ["yes", "no"],
+            "status": "answered", "answer": "yes", "answered_by": "local", "answered_at": now - 47 * m,
+            "created_at": now - 48 * m, "follows": ["d-1700000400-lc1"]})
         w(os.path.join(home, "decisions", "d-1700000300-perm1.json"), {
             "id": "d-1700000300-perm1", "kind": "permission", "from": "OPS", "tool_name": "Bash", "summary": "make deploy",
             "status": "answered", "answer": "allow", "answered_by": "local", "answered_at": now - 41 * m, "created_at": now - 42 * m})
@@ -424,9 +438,30 @@ def main():
             g = pg.evaluate(GRAPH_JS)
             check("graph: a third tab, selected", ["chain-tab-graph", "true"] in g["tabs"] and len(g["tabs"]) == 3, g["tabs"])
             check("graph: an inline SVG, not aria-hidden", g["svg"] and g["ariaHidden"] is None and g["role"] == "group", g)
+            aria = pg.evaluate("() => { const s = document.querySelector('#chain-graph svg'); return [s.getAttribute('aria-roledescription'), s.getAttribute('aria-label')]; }")
+            check("graph: a role description, and its label says the arrow keys move", aria[0] == "graph" and "arrow keys" in aria[1], aria)
             check("graph: one node per timeline entry, same order", [n["id"] for n in g["nodes"]] == entries, ([n["id"] for n in g["nodes"]], entries))
-            check("graph: every node is a focusable button with a label",
-                  all(n["tab"] == "0" and n["role"] == "button" and len(n["label"]) > 5 for n in g["nodes"]), g["nodes"][:2])
+            check("graph: every node is a button with a label; one tab stop (the first), the rest -1",
+                  all(n["role"] == "button" and len(n["label"]) > 5 for n in g["nodes"])
+                  and [n["tab"] for n in g["nodes"]] == ["0"] + ["-1"] * (len(g["nodes"]) - 1), g["nodes"][:2])
+            pg.focus("#chain-tab-graph")
+            pg.keyboard.press("Tab")
+            ids = [n["id"] for n in g["nodes"]]
+            at = lambda: pg.evaluate("() => document.activeElement.dataset.node || document.activeElement.id")  # noqa: E731
+            check("graph: Tab from the tabs reaches the first record", at() == ids[0], at())
+            pg.keyboard.press("ArrowDown")
+            pg.keyboard.press("ArrowRight")
+            check("graph: ArrowDown / ArrowRight move to the next records", at() == ids[2], (at(), ids[:3]))
+            pg.keyboard.press("ArrowUp")
+            check("  ArrowUp back one; it keeps the tab stop alone",
+                  at() == ids[1] and pg.evaluate("() => [...document.querySelectorAll('#chain-graph .chg-node[tabindex=\"0\"]')].map((g) => g.dataset.node)") == [ids[1]], at())
+            pg.keyboard.press("End")
+            check("  End: the last record", at() == ids[-1], at())
+            pg.keyboard.press("Home")
+            check("  Home: the first", at() == ids[0], at())
+            pg.keyboard.press("End")
+            pg.keyboard.press("Tab")
+            check("  Tab leaves the graph in one step", not pg.evaluate("() => !!document.activeElement.closest('#chain-graph svg')"), at())
             check("graph: lanes are participants (asker first), then BOARD and follow-ups",
                   g["heads"][:3] == ["QA", "API", "OPS"] and g["heads"][-2:] == ["BOARD", "Follow-ups"], g["heads"])
             ans = [n for n in g["nodes"] if n["id"].startswith("a:")]
@@ -659,6 +694,30 @@ def main():
             g = pg.evaluate(GRAPH_JS)
             check("  and as graph lanes and labels", g["heads"][:2] == ["web", "0"]
                   and any(n["label"].split(" · ")[1] == "0" for n in g["nodes"] if n["id"].startswith("st:")), (g["heads"], [n["label"] for n in g["nodes"]]))
+            v = go(pg, base + "/?chain=m-1700000500-lcm", 1800)
+            tl = pg.evaluate("""() => { const li = document.querySelector('#chain-tl li[data-type="reply"]');
+              if (!li) return null;
+              const t = li.querySelector('.txt'), b = li.querySelector('.ch-more');
+              return { who: li.querySelector('.code-chip').textContent, text: t.textContent, title: t.title, more: !!b }; }""")
+            check("an ended lower-case session's reply in a thread keeps its code", tl and tl["who"] == "web" and "someone" not in v["body"], (tl, v["body"][:300]))
+            check("  a reply over 400 characters: cut with an ellipsis, the whole text in its title and a Show more",
+                  tl and tl["text"].endswith("…") and "TAILEND" not in tl["text"] and tl["title"].endswith("TAILEND") and tl["more"], tl)
+            pg.click('#chain-tl li[data-type="reply"] .ch-more')
+            full = pg.evaluate("""() => document.querySelector('#chain-tl li[data-type="reply"] .txt').textContent""")
+            check("  Show more shows all of it", full.endswith("TAILEND") and "…" not in full, full[-40:])
+            # in the page, no reload: the owner's call shows the same thread; open it there, go up to
+            # the ask it follows and back down: the reply is cut again ("Show more" belongs to a chain)
+            go(pg, base + "/?chain=d-1700000600-oc1", 1800)
+            rp = '#chain-tl li[data-type="reply"]'
+            pg.click(rp + " .ch-more")
+            opened = pg.evaluate("(s) => document.querySelector(s + ' .txt').textContent", rp)
+            pg.click('#chain-tl .ch-go:text("d-1700000400-lc1")')
+            pg.wait_for_function("() => document.getElementById('chain-id').textContent === 'd-1700000400-lc1' && !!document.querySelector('#chain-tl .ch-go')", timeout=8000)
+            pg.click('#chain-tl .ch-go:text("d-1700000600-oc1")')
+            pg.wait_for_function("(s) => document.getElementById('chain-id').textContent === 'd-1700000600-oc1' && !!document.querySelector(s + ' .txt')", arg=rp, timeout=8000)
+            again = pg.evaluate("(s) => document.querySelector(s + ' .txt').textContent", rp)
+            check("  another chain opened in between (in the page): back to the cut text",
+                  opened.endswith("TAILEND") and again.endswith("…"), (opened[-20:], again[-20:]))
             v = go(pg, base + "/?d=d-1700000000-done1", 1800)
             pg.click("#chain-close")
             pg.evaluate("() => { const d = document.getElementById('dec-history'); d.hidden = false; d.open = true; }")
@@ -726,8 +785,9 @@ def main():
             pg.click("#dlog-more")
             pg.wait_for_timeout(800)
             lg = pg.evaluate(LOG_JS)
-            check("live log: Load more follows the next cursor", "before=" in asked[-1] and len(lg["ids"]) == 32 and lg["ids"][:25] == first
-                  and len(set(lg["ids"])) == 32 and not lg["more"], (asked[-1:], len(lg["ids"])))
+            # 33 records: the fixtures' decisions (the owner's call d-1700000600-oc1 included) and consensus
+            check("live log: Load more follows the next cursor", "before=" in asked[-1] and len(lg["ids"]) == 33 and lg["ids"][:25] == first
+                  and len(set(lg["ids"])) == 33 and not lg["more"], (asked[-1:], len(lg["ids"])))
             check("live log: focus stays in the list after the last page", pg.evaluate("() => !!document.activeElement.closest('#dec-history-list')"))
             pg.select_option("#dlog-bar select[data-f=kind]", "all")
             pg.wait_for_timeout(800)
