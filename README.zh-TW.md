@@ -1567,7 +1567,8 @@ Artifact 頁面無法提供同層的檔案，所以只有以 `data:` URI 內嵌�
   operator 接手你在看板上核准的 take request；session 用 `--session` 處理自己接手的工單），以及
   `board advise digest|sent|relay`（只有 operator 自己的 session）；session 也不能用 `board message send`
   以你的名義發訊息（session 用 `board message reply` 回覆）。session 也不能用 ack 把這些告警消掉：
-  `board ack` 碰到 `guard:*` 告警只有你能做，任何 mute 也擋不住被拒絕的冒用告警（連 `--include-urgent` 也不行；每小時最多 6 次）。`board ticket done --from` 必須是 session 自己的代號。被拒絕時
+  `board ack` 碰到 `guard:*` 告警只有你能做，任何 mute 也擋不住被拒絕的冒用告警（連 `--include-urgent` 也不行；每小時最多嘗試 6 次，每次嘗試穿過 mute 都會計入，包括重試，以及之後被
+  min level 或 presence 擋下的）。`board ticket done --from` 必須是 session 自己的代號。被拒絕時
   exit 4、不寫入任何東西，並發出 `guard:impersonation:<cmd>:<id>` 告警；board-serve 上所有代表你的路由
   （resolve、工單、訊息、不在、勿擾、Remote Control、resume、session 動作、確認告警、asker 路由、通知設定、
   presence、提醒）也會拒絕在

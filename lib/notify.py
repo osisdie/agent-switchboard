@@ -43,7 +43,8 @@ below_min_level or owner_present. When every routed channel is held, the level c
 escalation step or repeat. Urgent breaks through mutes unless a mute says include_urgent. A refused
 impersonation's alert (guard:impersonation:|check-failed:|answer-*, warn or high, not escalating or
 repeating: unmutable_guard) passes every mute, include_urgent too, at most UNMUTABLE_MAX (6) times an
-hour (guard-unmuted.json); past that, and for any other guard:* key, the usual mute rule.
+hour (guard-unmuted.json). Every attempt to pass a mute counts: one that min level or presence then
+holds, and a retry, too. Past that, and for any other guard:* key, the usual mute rule.
 
 A send never raises: every adapter failure is caught, logged and reported in the result.
 """
@@ -728,7 +729,7 @@ GUARD_PREFIX = "guard:"     # the board's own guard alerts (lib/committee.py): a
 # secret guard's guard:held* / guard:redacted:* follow the usual mute rule.
 UNMUTABLE_PREFIXES = ("guard:impersonation:", "guard:check-failed:", "guard:answer-")
 UNMUTABLE_LEVELS = ("warn", "high")     # what committee.py raises: high (ticket done: warn)
-UNMUTABLE_MAX = 6                       # unmuted sends per rolling hour, all keys together
+UNMUTABLE_MAX = 6                       # attempts to pass a mute per rolling hour, all keys together
 UNMUTABLE_WINDOW_MS = 3600000
 UNMUTABLE_FILE = "guard-unmuted.json"   # {"at": [ms, ...]} in $BOARD_HOME
 
@@ -742,8 +743,9 @@ def unmutable_guard(key, e):
 
 
 def _unmuted_take(now):
-    """Take one of the UNMUTABLE_MAX unmuted sends of the last hour (all keys together), recorded
-    in $BOARD_HOME/guard-unmuted.json. False when the budget is spent: the usual mute rule then."""
+    """Take one of the UNMUTABLE_MAX attempts of the last hour to pass a mute (all keys together),
+    recorded in $BOARD_HOME/guard-unmuted.json. Every attempt counts, also one that min level or
+    presence then holds, and a retry. False when the budget is spent: the usual mute rule then."""
     path = os.path.join(home(), UNMUTABLE_FILE)
     try:
         d = read_json(path)

@@ -27,7 +27,8 @@ Urgent is the top level, so it always passes 2 and 3: only "mute ... --include-u
 A breakthrough send (an owner's reminder, lib/reminders.py) passes rule 1 the same way at any
 level; rules 2 and 3 apply to it as to any alert of its level. A refused impersonation's alert
 (lib/notify.py unmutable_guard: guard:impersonation:|check-failed:|answer-*, warn or high, not
-escalating or repeating; at most 6 an hour) passes rule 1, include_urgent too; 2 and 3 apply.
+escalating or repeating; at most 6 attempts an hour, each counted even when 2 or 3 then holds it,
+and a retry too) passes rule 1, include_urgent too; 2 and 3 apply.
 """
 import argparse
 import datetime as dt

@@ -555,7 +555,9 @@ pushed to the owner; the alert stays open on the board and in `alerts.json` unti
 it. The other owner controls (`board notify-level`, `notify-presence`, quiet hours) still apply to
 it as to any alert of its level. Not guarded yet: the CLI `--by` of `board notify-level`,
 `notify-presence`, `board remind` and `board askers route`, and `board bg suggest --by` with `POST
-/api/bg/suggest` (a fixed template naming who keeps a duplicate background job: low stakes).
+/api/bg/suggest` (a fixed template naming who keeps a duplicate background job: low stakes). Once
+the hour's budget is spent, a real refusal's alert in the rest of that hour is not pushed either:
+it stays on the board and in `alerts.json`, and `{type: "alert-unmuted-capped"}` is logged.
 
 ### Session outcomes: settling a pane prompt from the session's own report
 
@@ -2927,8 +2929,9 @@ channel of every delivery: first sends, escalation re-sends, repeats and retries
    every mute, `include_urgent` too, so a session cannot hide its own refusal by muting the
    channels first: only a key starting `guard:impersonation:`, `guard:check-failed:` or
    `guard:answer-`, at `warn` or `high`, neither escalating nor repeating (as the guard raises it),
-   and at most 6 such unmuted sends an hour for all keys together (`$BOARD_HOME/guard-unmuted.json`;
-   past that, `{type: "alert-unmuted-capped"}` and the usual rule). Any other `guard:*` key (the
+   and at most 6 attempts an hour for all keys together (`$BOARD_HOME/guard-unmuted.json`; every
+   attempt to pass a mute counts, also one that triage or presence then holds, and a retry; past
+   that, `{type: "alert-unmuted-capped"}` and the usual rule). Any other `guard:*` key (the
    secret guard's `guard:held*`, `guard:redacted:*`), an urgent or escalating one a session sends
    itself, follows the usual rule.
 2. **Triage:** the level must reach the stricter of the `all` floor and the channel's own floor,
