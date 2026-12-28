@@ -716,9 +716,9 @@ grep -q "a name it may not act as itself under" "$T/g.out" && ok "  says why" ||
 in_session_named QA "$B" mute email >/dev/null 2>&1; rc=$?
 eq "  a session outside tmux under its own fleet code: ok" "$rc/$(pby email)" "0/QA"
 "$B" unmute email --by local >/dev/null 2>&1
-in_session_named cli "$B" ticket done DEMO-123 --title "Demo" --from cli >/dev/null 2>&1; rc=$?
+in_session_named cli "$B" ticket "done" DEMO-123 --title "Demo" --from cli >/dev/null 2>&1; rc=$?
 eq "ticket done --from cli by a session renamed cli: exit 4 (reserved-name)" "$rc/$(gev '.cmd + "/" + .reason')" "4/ticket-done/reserved-name"
-in_session BOARD "$B" ticket done DEMO-123 --title "Demo" --from BOARD >/dev/null 2>&1; rc=$?
+in_session BOARD "$B" ticket "done" DEMO-123 --title "Demo" --from BOARD >/dev/null 2>&1; rc=$?
 eq "  the operator as itself (its tmux session): not refused" "$([ "$rc" != 4 ] && echo ok || echo refused)" "ok"
 # -h / --help prints usage and changes nothing: no guard, no refusal, no alert
 ng() { jq -s '[.[] | select(.type == "guard")] | length' "$BOARD_HOME/events.jsonl"; }
