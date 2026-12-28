@@ -1787,8 +1787,8 @@ keys and the installed app. It is a possible future alert channel, not part of t
   or stale), `board resolve --by` (never under a session; a session closes its own ask with
   `--from`), `board ticket take|release|comment|transition|assign --by` (only the operator's take
   of a take request you approved on the board; a session uses `--session` on its own take) and
-  `board advise digest|sent|relay` (the operator's own session only). A session cannot silence
-  those alerts either: `board ack` of a `guard:*` alert is yours only. `board ticket done --from`
+  `board advise digest|sent|relay` (the operator's own session only). A session cannot ack
+  those alerts away either: `board ack` of a `guard:*` alert is yours only. `board ticket done --from`
   must be the session's own code. A refusal exits 4, writes nothing and raises a
   `guard:impersonation:<cmd>:<id>` alert; board-serve refuses a loopback client under a session on
   every route that acts for you (resolve, tickets, held messages, away, do not disturb, Remote

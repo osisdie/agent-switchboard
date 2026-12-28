@@ -16,8 +16,9 @@ listeners (docs/contract.md, "Local adapter API"):
 
 On the local listener, the writes that speak for an approver or the owner (answer, noted, resolve,
 ticket take and writes, held message release/decline, away, away-decisions loosening, dnd, rc,
-resume, session actions, alert ack) refuse a client that runs under a Claude Code session (403
-agent_session, audited; a client that can't be told is allowed, audited peer_unresolved).
+resume, session actions, alert ack, a new message, asker route, notification settings, presence,
+reminders) refuse a client that runs under a Claude Code session (403 agent_session, audited; a
+client that can't be told is allowed, audited peer_unresolved, except the presence heartbeat).
 
   GET  /                               the board page, in local mode
   GET  /api/state                      the board state (sessions, decisions, tasks, resources,
@@ -1318,21 +1319,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
         ev.update(kw)
         append_event(self.server.home, ev)
 
-    def refuse_agent_client(self, ident, via, action, detail, **kw):
+    def refuse_agent_client(self, ident, via, action, detail, quiet=False, **kw):
         """A write that speaks for an approver or the owner (resolve, ticket take and writes, held
-        message release/decline, away, dnd, rc, resume, session actions, alert ack; the answer and
+        message release/decline, away, dnd, rc, resume, session actions, alert ack, a new message,
+        asker route, notification settings, presence, reminder writes; the answer and
         noted routes check the same inline): on the loopback listener, refused (403 agent_session, audited)
         when the client process runs under a Claude Code session, found through /proc/net/tcp (best
         effort, not a security boundary; `board resolve --by` and `board ticket ... --by` refuse it
         from an agent session too). A client that can't be told is allowed (the owner's browser,
-        normally) and audited (peer_unresolved)."""
+        normally) and audited (peer_unresolved), except when quiet (the presence heartbeat, which
+        audits only a change)."""
         if via != "loopback" or self.client_address[0] not in LOOPBACK_PEERS:
             return
         agent = committee.agent_peer(self.server.home, int(self.client_address[1]), int(self.server.server_address[1]))
         if agent:
             self.audit(ident, via, action, result="refused", reason="the client runs under a Claude Code session", **kw)
             raise Refused(403, "agent_session", detail)
-        if agent is None:
+        if agent is None and not quiet:
             self.audit(ident, via, action, result="peer_unresolved", **kw)
 
     # -- methods
@@ -1600,6 +1603,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if by is None:
             self.audit(ident, via, "reminder-" + action, result="refused", reason="not an owner")
             raise Refused(403, "not_owner", "reminders belong to the board's owner")
+        if action != "read":
+            self.refuse_agent_client(ident, via, "reminder-" + action, "a Claude Code session may not add, ack, snooze "
+                                     "or delete the owner's reminders; the owner does that on the board")
         return by
 
     def reminders_get(self, ident, via):
@@ -2414,6 +2420,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if match_id(ident, sorted(messagers(cfg))) is None:
             self.audit(ident, via, "message", result="refused", reason="not an approver or asker")
             raise Refused(403, "not_approver", "only approvers, release managers and askers send messages")
+        self.refuse_agent_client(ident, via, "message", "a Claude Code session may not send a board message as the "
+                                 "owner; a session messages another with board msg", to=to)
         asker = match_id(ident, askers(cfg)) if asker_only(cfg, ident) else None
         if asker is not None and to == "all":
             # an asker interrupts no one wholesale: "triage" lets BOARD pick the sessions
@@ -2648,6 +2656,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                        away_askers=str(away_askers)[:40] if away_askers is not None else None,
                        result="refused", reason="not an owner")
             raise Refused(403, "not_owner", "only the board's owner chooses who answers askers")
+        self.refuse_agent_client(ident, via, "asker_route", "a Claude Code session may not choose who answers askers "
+                                 "for the owner; the owner does that on the board")
         if mode is not None and mode not in asker_route.MODES:
             raise Refused(400, "bad_mode", "mode must be \"local\" or \"claude_when_ample\"")
         if away_askers is not None and away_askers not in asker_route.AWAY_MODES:
@@ -2821,6 +2831,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             argv = ["notify-presence", "on" if reduce else "off"] + (["--level", level] if level else [])
         kw = {"op": op, "channel": target} if op != "presence" else {"op": op}
         by = self.owner(ident, via, "notify-prefs", **kw)
+        self.refuse_agent_client(ident, via, "notify-prefs", "a Claude Code session may not change the owner's "
+                                 "notification settings; the owner does that on the board or in their own terminal", **kw)
         with self.server.write_lock:
             rc, out, err = self.board(*(argv + ["--by", "board:%s" % by]))
             if rc != 0:
@@ -2850,6 +2862,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             # only the owner's presence may hold back the owner's pushes: anyone else's heartbeat is
             # ignored (not stored, not counted, not audited), with no error the page would repeat
             return self.send_empty(204)
+        # a session's heartbeat would hold back the owner's pushes as if the owner were watching
+        self.refuse_agent_client(ident, via, "presence", "a Claude Code session may not report the owner as watching "
+                                 "the board", quiet=True)
         now = now_ms()
         seen = now - max(0, idle) if idle is not None else None
         changed = prefs.record_presence(self.server.home, by, visible, seen, via, now)

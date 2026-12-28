@@ -697,6 +697,12 @@ rm -f "$BOARD_HOME/alerts.json"; reset_calls; nosnap
 res '{"mem":"high"}' true; "$N" tick >/dev/null 2>&1; rm -f "$BOARD_HOME/alerts.json"
 python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import notify; print(",".join(sorted(notify.baseline())))' "$REPO/lib" >"$T/base"
 eq "baseline acks res:* conditions" "$(cat "$T/base")" "res:idle-teammates:CP,res:mem"
+# A refused impersonation (guard:*) is not a condition: board-collect --baseline never acks it.
+jq '. + {"guard:impersonation:mark:d1":{"level":"high","title":"t","opened_at":1,"acked_at":null,"resolved":false}}' \
+  "$BOARD_HOME/alerts.json" >"$T/a.json" && mv "$T/a.json" "$BOARD_HOME/alerts.json"
+python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import notify; print(",".join(sorted(notify.baseline())))' "$REPO/lib" >"$T/base"
+case ",$(cat "$T/base")," in *,guard:*) bad "baseline skips guard:* alerts" "$(cat "$T/base")" ;; *) ok "baseline skips guard:* alerts" ;; esac
+eq "guard alert still open after baseline" "$(alert guard:impersonation:mark:d1 .acked_at)" "null"
 rm -f "$BOARD_HOME/alerts.json" "$BOARD_HOME/snapshot.json" "$BOARD_HOME/resources.json" "$BOARD_HOME/operator.json"
 : >"$BOARD_CONFIG_DIR/fleet.yaml"
 

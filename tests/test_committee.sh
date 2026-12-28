@@ -690,6 +690,13 @@ pp() { curl -s -o "$T/post.json" -w '%{http_code}' -X POST -H 'Content-Type: app
   -H "Origin: http://127.0.0.1:$PORT" --data "$2" "http://127.0.0.1:$PORT$1"; }
 "$REPO/bin/board-notify" send --level high --key guard:impersonation:demo:route --title "A demo guard alert" >/dev/null 2>&1
 away_before="$([ -e "$BOARD_HOME/owner-away" ] && echo away || echo here)"
+owner_files() {  # what the owner's message, asker-route, notify-prefs, presence and reminder routes write
+  printf '%s/%s/%s/%s/%s' "$(find "$BOARD_HOME/messages" -maxdepth 1 -name 'm-*.json' 2>/dev/null | wc -l)" \
+    "$(cat "$BOARD_HOME/asker-route.json" 2>/dev/null | md5sum | cut -c1-8)" \
+    "$(jq -c '.mutes // {}' "$BOARD_HOME/notify-prefs.json" 2>/dev/null)" \
+    "$(jq -c 'keys' "$BOARD_HOME/presence.json" 2>/dev/null)" "$(jq -c '.reminders // . | length' "$BOARD_HOME/reminders.json" 2>/dev/null)"
+}
+owner_before="$(owner_files)"
 for r in "/api/messages/m-1-abc/release|{\"confirm\": \"release\"}|message-release" \
          "/api/messages/m-1-abc/decline|{\"confirm\": \"decline\", \"reason\": \"no\"}|message-decline" \
          "/api/sessions/API/action|{\"action\": \"compact\"}|session-action" \
@@ -697,7 +704,13 @@ for r in "/api/messages/m-1-abc/release|{\"confirm\": \"release\"}|message-relea
          "/api/resume|{\"code\": \"API\"}|resume" \
          "/api/dnd|{\"state\": \"on\"}|dnd" \
          "/api/away|{\"state\": \"off\"}|away" \
-         "/api/alerts/ack|{\"scope\": \"all\"}|alerts-ack"; do
+         "/api/alerts/ack|{\"scope\": \"all\"}|alerts-ack" \
+         "/api/messages|{\"to\": \"API\", \"body\": \"Ship it.\"}|message" \
+         "/api/asker-route|{\"mode\": \"claude_when_ample\"}|asker_route" \
+         "/api/notify-prefs|{\"op\": \"mute\", \"channel\": \"all\", \"for\": \"1h\"}|notify-prefs" \
+         "/api/presence|{\"visible\": true, \"idle_ms\": 0}|presence" \
+         "/api/reminders|{\"title\": \"Stand-up\", \"at\": \"09:00\"}|reminder-add" \
+         "/api/reminders/r-demo|{\"action\": \"ack\"}|reminder-act"; do
   IFS='|' read -r rp rb ra <<<"$r"
   code="$(in_session QA pp "$rp" "$rb")"
   eq "$rp from a client under a session: 403 agent_session" "$code/$(jq -r .error "$T/post.json" 2>/dev/null)" "403/agent_session"
@@ -707,6 +720,11 @@ done
 eq "  nothing changed (owner-away, do not disturb, the guard alert)" \
   "$([ -e "$BOARD_HOME/owner-away" ] && echo away || echo here)/$([ -e "$BOARD_HOME/owner-dnd" ] && echo dnd || echo none)/$(jq -r '."guard:impersonation:demo:route".acked_at // "open"' "$BOARD_HOME/alerts.json")" \
   "$away_before/none/open"
+eq "  nor a message, the asker route, a mute, presence or a reminder" "$(owner_files)" "$owner_before"
+code="$(pp /api/presence '{"visible": true, "idle_ms": 0}')"
+eq "  the owner's browser: presence recorded" "$code/$(jq -r 'has("local")' "$BOARD_HOME/presence.json" 2>/dev/null)" "200/true"
+code="$(pp /api/reminders '{"title": "Stand-up", "at": "09:00"}')"
+eq "  the owner's browser: reminder added" "$code" "201"
 code="$(pp /api/dnd '{"state": "on"}')"
 eq "  the owner's browser: dnd on" "$code/$([ -e "$BOARD_HOME/owner-dnd" ] && echo dnd || echo none)" "200/dnd"
 pp /api/dnd '{"state": "off"}' >/dev/null

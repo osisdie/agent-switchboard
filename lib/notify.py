@@ -1342,7 +1342,8 @@ def _sync_jams(data, now):
 def baseline(now=None, cfg=None):
     """Treat every condition open right now as already known: open alerts for them (as tick()
     would) and ack them with acked_by="baseline", without delivering anything. Only conditions
-    that appear later alert. Creates alerts.json even when nothing is open, so the collector
+    that appear later alert. Never acks a guard:* alert (a refused impersonation is not a
+    condition to baseline; only the owner acks it). Creates alerts.json even when nothing is open, so the collector
     knows the baseline was taken. Returns the keys acked. Never raises."""
     try:
         now = now if now is not None else now_ms()
@@ -1358,6 +1359,8 @@ def baseline(now=None, cfg=None):
             _sync_resources(st.data, snap, now)
             _sync_jams(st.data, now)
             for key, e in st.data.items():
+                if key.startswith(GUARD_PREFIX):
+                    continue  # a refused impersonation stays open: only the owner acks it
                 if not e.get("acked_at") and not e.get("resolved"):
                     e["acked_at"] = now
                     e["acked_by"] = "baseline"

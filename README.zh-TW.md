@@ -1565,7 +1565,7 @@ Artifact 頁面無法提供同層的檔案，所以只有以 `data:` URI 內嵌�
   （只有 operator 能把已回答的決策標成 relayed 或 stale）、`board resolve --by`（session 底下一律不行；
   session 用 `--from` 關閉自己的 ask）、`board ticket take|release|comment|transition|assign --by`（只有
   operator 接手你在看板上核准的 take request；session 用 `--session` 處理自己接手的工單），以及
-  `board advise digest|sent|relay`（只有 operator 自己的 session）。session 也不能把這些告警消音：
+  `board advise digest|sent|relay`（只有 operator 自己的 session）。session 也不能用 ack 把這些告警消掉：
   `board ack` 碰到 `guard:*` 告警只有你能做。`board ticket done --from` 必須是 session 自己的代號。被拒絕時
   exit 4、不寫入任何東西，並發出 `guard:impersonation:<cmd>:<id>` 告警；board-serve 上所有代表你的路由
   （resolve、工單、被擋下的訊息、不在、勿擾、Remote Control、resume、session 動作、確認告警）也會拒絕在
