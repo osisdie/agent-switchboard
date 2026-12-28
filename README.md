@@ -1559,8 +1559,11 @@ On the board such a session shows **Account switch: waiting to continue** and co
 you; the owner gets **Continue on this account** in its details and **Continue all on this
 account** in a banner, both with a confirm step. When the operator session is on the dialog, the
 "Operator offline" and "operator watch" banners say so. One `warn` alert goes out when sessions
-stay on the dialog for 10 minutes (`account_switch.alert_minutes`). Patterns: `fleet.yaml
-account_switch`. Details: [docs/contract.md](docs/contract.md), "Continue after an account
+stay on the dialog for 10 minutes (`account_switch.alert_minutes`; `0` turns the alert off, the
+board still shows them). Patterns: `fleet.yaml account_switch`. A dialog the patterns do not match (a
+newer Claude Code that words it differently) is not seen at all: the session looks
+idle and nothing alerts, so answer it in the session itself, and adjust the patterns
+(`board resume --account --scan` shows what each pane reads as). Details: [docs/contract.md](docs/contract.md), "Continue after an account
 switch".
 
 ## Two channels: self-hosted and Artifact (recommended: both)

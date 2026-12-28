@@ -45,6 +45,24 @@ except ImportError:
 passed = failed = 0
 
 
+def until(pg, js, arg=None, timeout=8000):
+    """Wait for a page state instead of a fixed pause (a loaded machine is slow, never wrong); on a
+    timeout the check that follows reports what it saw."""
+    try:
+        pg.wait_for_function(js, arg=arg, timeout=timeout)
+        return True
+    except Exception:  # noqa: BLE001 - playwright's TimeoutError; the next check fails with detail
+        return False
+
+
+# the focus is in this card (an <article> id), and the card is on screen
+ON_CARD = """(id) => { const a = document.activeElement, c = a && a.closest('article'); if (!c || c.id !== id) return false;
+  const r = c.getBoundingClientRect(); return r.top < innerHeight && r.bottom > 0; }"""
+ON_LABEL = """(l) => { const a = document.activeElement, c = a && a.closest('article'); if (!c || c.getAttribute('aria-label') !== l) return false;
+  const r = c.getBoundingClientRect(); return r.top < innerHeight && r.bottom > 0; }"""
+DECK_IS = "(t) => document.getElementById('deck').getAttribute('data-deck-theme') === t"
+
+
 def check(name, cond, detail=None):
     global passed, failed
     if cond:
@@ -250,30 +268,32 @@ def main():
             print("HITL press: jump to the longest wait, cycle within 5 s:")
             pg.focus("#deck-grid .dkey.hitl")
             pg.keyboard.press("Enter")
-            pg.wait_for_timeout(700)
+            until(pg, ON_CARD, "dec-d-7-demo")
             a = pg.evaluate(ACTIVE_JS)
             check("Enter scrolls to the longest-waiting decision and focuses its answer field",
                   a["card"] == "dec-d-7-demo" and a["id"] == "ans-d-7-demo" and a["visible"] and "linked" in a["cls"], a)
             pg.click("#deck-grid .dkey.hitl")
-            pg.wait_for_timeout(700)
+            until(pg, ON_CARD, "dec-d-6-demo")
             a = pg.evaluate(ACTIVE_JS)
             check("a second press within 5 s: the next one", a["card"] == "dec-d-6-demo" and a["visible"], a)
             pg.click("#deck-grid .dkey.hitl")
-            pg.wait_for_timeout(700)
+            until(pg, ON_CARD, "dec-d-2-demo")
             check("  and the next", pg.evaluate(ACTIVE_JS)["card"] == "dec-d-2-demo")
-            pg.wait_for_timeout(5200)
+            # past the page's own 5 s window (its clock, from after that press), not a fixed pause
+            t0 = pg.evaluate("() => Date.now()")
+            until(pg, "(t0) => Date.now() - t0 > 5100", t0, timeout=15000)
             pg.click("#deck-grid .dkey.hitl")
-            pg.wait_for_timeout(700)
+            until(pg, ON_CARD, "dec-d-7-demo")
             check("after 5 s it starts over at the longest wait", pg.evaluate(ACTIVE_JS)["card"] == "dec-d-7-demo")
             pg.click("#deck-grid [data-deck=s4] .dkey")
-            pg.wait_for_timeout(700)
+            until(pg, ON_LABEL, "Session DOCS")
             a = pg.evaluate(ACTIVE_JS)
             check("a session key without a decision opens its card", a["label"] == "Session DOCS" and a["expanded"] == "true" and a["visible"], a)
             pg.click("#deck-grid [data-deck=s1] .dkey")
-            pg.wait_for_timeout(700)
+            until(pg, ON_CARD, "dec-d-1-demo")
             check("a waiting session key opens the decision of the prompt it shows", pg.evaluate(ACTIVE_JS)["card"] == "dec-d-1-demo")
             pg.click("#deck-grid [data-deck=s2] .dkey")
-            pg.wait_for_timeout(700)
+            until(pg, ON_CARD, "dec-d-2-demo")
             check("  else its oldest pending decision", pg.evaluate(ACTIVE_JS)["card"] == "dec-d-2-demo")
 
             print("confirm step (demo):")
@@ -361,7 +381,7 @@ def main():
             print("deck theme: its own, dark by default:")
             pg = new_page("try { localStorage.setItem('switchboard.theme', 'light'); } catch (e) {}", color_scheme="light")
             pg.goto(PAGE + "?demo=1")
-            pg.wait_for_timeout(500)
+            until(pg, "() => document.getElementById('deck').hasAttribute('data-deck-theme') && !!document.querySelector('#deck-grid .dkey')")
             t = pg.evaluate(THEME_JS)
             check("light page: the deck is dark (surround, header, keys)", t["page"] == "light" and t["deck"] == "dark" and t["stored"] is None
                   and dark(t["surround"]) and dark(t["grid"]) and dark(t["face"]) and light(t["head"]) and light(t["ink"])
@@ -388,7 +408,7 @@ def main():
             pg.keyboard.press("Escape")
             check("  Escape closes the tooltip", pg.evaluate("() => document.getElementById('deck-theme-pop').hidden"))
             pg.keyboard.press("Enter")
-            pg.wait_for_timeout(100)
+            until(pg, DECK_IS, "light")
             t = pg.evaluate(THEME_JS)
             check("the toggle makes it light, stored", t["deck"] == "light" and t["stored"] == "light" and t["page"] == "light" and light(t["face"]) and light(t["surround"])
                   and dark(t["ink"]) and dark(t["head"]) and t["label"] == "Deck theme: light. Switch to dark" and t["text"].endswith("Light"), t)
@@ -401,18 +421,18 @@ def main():
             blink, peaks = blink_peaks(pg, ink)
             check("  light faces, at the blink: the waiting colour's \"!\" and the labels >= 4.5:1", all(v >= 4.5 for v in peaks.values()), (blink, peaks))
             pg.reload()
-            pg.wait_for_timeout(500)
+            until(pg, "() => !!document.querySelector('#deck-grid .dkey') && document.getElementById('deck-theme').innerText.trim().endsWith('Light')")
             t = pg.evaluate(THEME_JS)
             check("still light after a reload", t["deck"] == "light" and t["text"].endswith("Light") and t["page"] == "light", t)
             pg.click("#acct-btn")
             pg.click("input[name=sb-theme][value=dark]", force=True)
-            pg.wait_for_timeout(100)
+            until(pg, "() => document.documentElement.getAttribute('data-theme') === 'dark'")
             t = pg.evaluate(THEME_JS)
             check("the page theme toggle leaves the deck alone", t["page"] == "dark" and t["deck"] == "light" and t["stored"] == "light"
                   and light(t["face"]) and light(t["surround"]) and dark(t["pageBg"]), t)
             pg.keyboard.press("Escape")
             pg.click("#deck-theme")
-            pg.wait_for_timeout(100)
+            until(pg, DECK_IS, "dark")
             t = pg.evaluate(THEME_JS)
             check("  and the deck toggle leaves the page alone", t["deck"] == "dark" and t["page"] == "dark"
                   and pg.evaluate("() => localStorage.getItem('switchboard.theme')") == "dark" and dark(t["face"]), t)
@@ -426,18 +446,18 @@ def main():
 
             pg = new_page(color_scheme="dark")
             pg.goto(PAGE + "?demo=1")
-            pg.wait_for_timeout(500)
+            until(pg, "() => document.getElementById('deck').hasAttribute('data-deck-theme') && !!document.querySelector('#deck-grid .dkey')")
             t = pg.evaluate(THEME_JS)
             check("system theme, dark: the deck is dark, keys as before", t["page"] is None and t["deck"] == "dark" and t["face"] == "rgb(34, 44, 56)" and dark(t["surround"]), t)
             pg.close()
 
             pg = new_page("Object.defineProperty(window, 'localStorage', { configurable: true, get() { throw new Error('blocked'); } });", color_scheme="light")
             pg.goto(PAGE + "?demo=1")
-            pg.wait_for_timeout(500)
+            until(pg, "() => document.querySelectorAll('#deck-grid .dkey').length >= 17")
             t = pg.evaluate(THEME_JS)
             check("storage blocked: dark", t["deck"] == "dark" and t["stored"] == "blocked" and dark(t["face"]) and len(pg.evaluate(KEYS_JS)) == 17, t)
             pg.click("#deck-theme")
-            pg.wait_for_timeout(100)
+            until(pg, DECK_IS, "light")
             check("  the toggle still works for this page view", pg.evaluate(THEME_JS)["deck"] == "light")
             pg.close()
             pg = new_page("try { localStorage.setItem('switchboard.deckTheme', '<b>purple</b>'); } catch (e) {}")

@@ -432,8 +432,27 @@ def main():
             check("graph: a third tab, selected", ["chain-tab-graph", "true"] in g["tabs"] and len(g["tabs"]) == 3, g["tabs"])
             check("graph: an inline SVG, not aria-hidden", g["svg"] and g["ariaHidden"] is None and g["role"] == "group", g)
             check("graph: one node per timeline entry, same order", [n["id"] for n in g["nodes"]] == entries, ([n["id"] for n in g["nodes"]], entries))
-            check("graph: every node is a focusable button with a label",
-                  all(n["tab"] == "0" and n["role"] == "button" and len(n["label"]) > 5 for n in g["nodes"]), g["nodes"][:2])
+            check("graph: every node is a button with a label; one tab stop (the first), the rest -1",
+                  all(n["role"] == "button" and len(n["label"]) > 5 for n in g["nodes"])
+                  and [n["tab"] for n in g["nodes"]] == ["0"] + ["-1"] * (len(g["nodes"]) - 1), g["nodes"][:2])
+            pg.focus("#chain-tab-graph")
+            pg.keyboard.press("Tab")
+            ids = [n["id"] for n in g["nodes"]]
+            at = lambda: pg.evaluate("() => document.activeElement.dataset.node || document.activeElement.id")  # noqa: E731
+            check("graph: Tab from the tabs reaches the first record", at() == ids[0], at())
+            pg.keyboard.press("ArrowDown")
+            pg.keyboard.press("ArrowRight")
+            check("graph: ArrowDown / ArrowRight move to the next records", at() == ids[2], (at(), ids[:3]))
+            pg.keyboard.press("ArrowUp")
+            check("  ArrowUp back one; it keeps the tab stop alone",
+                  at() == ids[1] and pg.evaluate("() => [...document.querySelectorAll('#chain-graph .chg-node[tabindex=\"0\"]')].map((g) => g.dataset.node)") == [ids[1]], at())
+            pg.keyboard.press("End")
+            check("  End: the last record", at() == ids[-1], at())
+            pg.keyboard.press("Home")
+            check("  Home: the first", at() == ids[0], at())
+            pg.keyboard.press("End")
+            pg.keyboard.press("Tab")
+            check("  Tab leaves the graph in one step", not pg.evaluate("() => !!document.activeElement.closest('#chain-graph svg')"), at())
             check("graph: lanes are participants (asker first), then BOARD and follow-ups",
                   g["heads"][:3] == ["QA", "API", "OPS"] and g["heads"][-2:] == ["BOARD", "Follow-ups"], g["heads"])
             ans = [n for n in g["nodes"] if n["id"].startswith("a:")]

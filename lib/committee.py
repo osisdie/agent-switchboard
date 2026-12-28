@@ -930,12 +930,17 @@ def notify_owner(home, did):
     cmd = [os.path.join(REPO, "bin", "board-notify"), "send", "--level", "high" if red else "info",
            "--key", "committee:%s" % did, "--board", did, "--kind", "committee", "--no-escalate",
            "--title", title, "--body", body]
+    # fully detached, as lib/notify.py spawn_detached (not imported: notify imports this module): a
+    # shell backgrounds board-notify and exits at once, so it is re-parented to init and nothing here
+    # is left running unreaped (a dropped Popen of a live child is a zombie and a ResourceWarning)
     try:
-        subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         start_new_session=True)
+        p = subprocess.Popen(["/bin/sh", "-c", '"$@" </dev/null >/dev/null 2>&1 &', "sh"] + cmd,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             start_new_session=True)
+        p.wait(timeout=3)
         log_event(home, {"ts": now_ms(), "type": "committee", "action": "notified", "id": did,
                          "level": "high" if red else "info"})
-    except OSError:
+    except (OSError, subprocess.SubprocessError):
         pass
 
 

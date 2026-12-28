@@ -8807,7 +8807,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   // answers) and informal discussion notes look different, and a note never counts as a stance.
   // Non-modal: the board stays usable behind it.
   const CHAIN_RE = /^(?:[dcm]-[0-9]+-[a-z0-9]+|t-[0-9]+-[0-9a-f]{6})$/;
-  const CH = { id: null, data: null, state: 'idle', tab: 'timeline', filter: 'all', why: '', seq: 0, from: null, hl: null, codes: null, open: new Set() };
+  const CH = { id: null, data: null, state: 'idle', tab: 'timeline', filter: 'all', why: '', seq: 0, from: null, fromOffice: false, gnode: null, hl: null, codes: null, open: new Set() };
   const NOTE_KIND = { propose: 'proposal', comment: 'comment', support: 'support', concern: 'concern', question: 'question', link: 'link' };
   const CH_ROLE = { asker: 'asking session', recommender: 'recommender', asked: 'was asked' };
   const CH_STANCE = { recommend: 'recommends', agree: 'agrees', object: 'objects', silent: 'no stance yet', not_asked: 'not asked (discussion only)' };
@@ -8838,8 +8838,11 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     const o = opts || {};
     if (!CHAIN_RE.test(str(id))) return Promise.resolve(null);
     const ae = document.activeElement;
-    if (!$('#chain').contains(ae)) CH.from = ae && ae !== document.body ? ae : null;
-    Object.assign(CH, { id, state: 'loading', data: null, tab: 'timeline', filter: 'all', why: '', hl: null });
+    if (!$('#chain').contains(ae)) {
+      CH.from = ae && ae !== document.body ? ae : null;
+      CH.fromOffice = !!(CH.from && CH.from.closest && CH.from.closest('#office'));
+    }
+    Object.assign(CH, { id, state: 'loading', data: null, tab: 'timeline', filter: 'all', why: '', hl: null, gnode: null });
     const seq = ++CH.seq;
     if (!o.gone) { showChainBox(); renderChain(); }
     return chainFetch(id).then((r) => {
@@ -8856,10 +8859,21 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     const d = $('#chain');
     CH.seq++;
     if (typeof d.close === 'function') d.close(); else d.removeAttribute('open');
-    const back = CH.from;
+    const back = CH.from, office = CH.fromOffice;
     CH.from = null;
+    CH.fromOffice = false;
     if (opts && opts.keep) return;
-    if (back && document.contains(back) && typeof back.focus === 'function') back.focus({ preventScroll: true });
+    let to = back && document.contains(back) && typeof back.focus === 'function' ? back : null;
+    // Opened from the office: the section folded meanwhile (or the link went with a render while the
+    // office was not drawn) goes to the room's tab stop, else the section heading; never <body>.
+    if (office && !(to && ofShown(to))) to = ofRoomTarget() || ofHead();
+    if (!to) return;
+    to.focus({ preventScroll: true });
+    // the office scrolled out of view: bring the focused element back on screen
+    if (office) {
+      const r = to.getBoundingClientRect();
+      if (r.bottom < 0 || r.top > window.innerHeight) to.scrollIntoView({ block: 'nearest' });
+    }
   }
   $('#chain-close').addEventListener('click', () => closeChain());
   $('#chain').addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); closeChain(); } });
@@ -9114,7 +9128,9 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
      lighter. Lanes are keyed by session code, or by the opaque per-chain `lane` board-serve gives a
      person (never the masked label: two approvers both shown as "approver" stay two lanes). At most
      CHG_MAX_LANES columns: the rest share "Others". Each node is a button: Enter, Space or a click
-     shows it in the timeline, which stays the full text version. */
+     shows it in the timeline, which stays the full text version. The graph is one tab stop (roving
+     tabindex): the arrow keys move to the next or previous record, Home and End to the first and
+     last, Page Up and Page Down ten at a time; the record last moved to keeps the stop. */
   const CHG_MAX_LANES = 7;
   const CHG = { colW: 92, left: 64, head: 40, rowH: 30, r: 8 };
   const CHG_FOLLOW = new Set(['task', 'gate', 'ticket', 'pr', 'release', 'link']);
@@ -9225,7 +9241,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     });
     svg.append(lanes);
     const edges = svgEl('g', { class: 'chg-edges' }), dots = svgEl('g', { class: 'chg-nodes' });
-    const cap = h('p', { class: 'chg-cap', id: 'chain-graph-cap', text: tr('Focus or point at a record to read it here; Enter or a click shows it in the timeline.') });
+    const cap = h('p', { class: 'chg-cap', id: 'chain-graph-cap', text: tr('Focus or point at a record to read it here (the arrow keys move between records); Enter or a click shows it in the timeline.') });
     m.rows.forEach((row, i) => {
       const y = cy(i), a = m.col(row.lane), b = m.col(row.other), n = row.n, e = row.e;
       edges.append(svgEl('text', { class: 'chg-time', x: 6, y: y + 4 }, n.at ? hhmm(ts(n.at)) : '—'));
@@ -9236,22 +9252,43 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       }
       const name = m.who(row.lane);
       const label = [n.at ? hhmm(ts(n.at)) : '', name, e.verb, e.text ? clip(e.text, 160) : '', e.sub ? clip(e.sub, 120) : ''].filter(Boolean).join(' · ');
-      const g = svgEl('g', { class: 'chg-node ' + e.cls, tabindex: '0', role: 'button', 'aria-label': label, 'data-node': str(n.id), 'data-lane': m.handle.get(row.lane) || row.lane, transform: 'translate(' + cx(a) + ' ' + y + ')' },
+      const g = svgEl('g', { class: 'chg-node ' + e.cls, tabindex: '-1', role: 'button', 'aria-label': label, 'data-node': str(n.id), 'data-lane': m.handle.get(row.lane) || row.lane, transform: 'translate(' + cx(a) + ' ' + y + ')' },
         svgEl('circle', { class: 'chg-ring', r: r + 4 }), svgEl('circle', { class: 'chg-dot', r }),
         svgEl('text', { class: 'chg-ico', 'text-anchor': 'middle', y: 4, 'aria-hidden': 'true' }, e.ico));
       const show = () => { cap.textContent = label; };
       g.addEventListener('focus', show);
       g.addEventListener('mouseenter', show);
       g.addEventListener('click', () => chainShowInTimeline(str(n.id)));
-      g.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); chainShowInTimeline(str(n.id)); } });
+      g.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); chainShowInTimeline(str(n.id)); return; }
+        const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1, PageDown: 10, PageUp: -10 }[ev.key];
+        const all = [...dots.children];
+        const to = ev.key === 'Home' ? 0 : ev.key === 'End' ? all.length - 1 : step ? Math.max(0, Math.min(all.length - 1, i + step)) : null;
+        if (to == null) return;
+        ev.preventDefault();
+        chgRove(all, to, true);
+      });
+      g.addEventListener('focus', () => chgRove([...dots.children], i, false));
       dots.append(g);
     });
+    // one tab stop: the record last moved to (CH.gnode) when it is still drawn, else the first
+    const all = [...dots.children], at = all.findIndex((x) => x.dataset.node === CH.gnode);
+    chgRove(all, at >= 0 ? at : 0, false);
     svg.append(edges, dots);
     box.append(h('div', { class: 'chg-wrap' }, svg), cap,
       h('p', { class: 'chg-key' }, h('span', { class: 'k formal', text: tr('formal record') }), ' ', h('span', { class: 'k informal', text: tr('discussion note (not a vote)') }), ' ',
         h('span', { class: 'k record', text: tr('other record') })));
     if (m.others.length) box.append(h('p', { class: 'ch-note', text: tr('{n} more participants share the "Others" column: {who}', { n: m.others.length, who: m.others.map((k) => m.who(k)).join(', ') }) }));
     return box;
+  }
+  // the graph's roving tab stop: node I of ALL takes it (focused when FOCUS), the others leave it
+  function chgRove(all, i, focus) {
+    const g = all[i];
+    if (!g) return;
+    for (const x of all) if (x !== g && x.getAttribute('tabindex') !== '-1') x.setAttribute('tabindex', '-1');
+    if (g.getAttribute('tabindex') !== '0') g.setAttribute('tabindex', '0');
+    CH.gnode = g.dataset.node;
+    if (focus) g.focus();
   }
   // Enter on a graph node: the timeline, every record shown, scrolled to that entry and highlighted.
   function chainShowInTimeline(nid) {
@@ -12440,7 +12477,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       "Discussed messages": "有討論的訊息",
       "Discussion topics": "討論主題",
       "Everything": "全部（含權限提示）",
-      "Focus or point at a record to read it here; Enter or a click shows it in the timeline.": "把焦點移到紀錄上或指向它，內容會顯示在這裡；按 Enter 或點一下會在時間軸上顯示。",
+      "Focus or point at a record to read it here (the arrow keys move between records); Enter or a click shows it in the timeline.": "把焦點移到紀錄上或指向它，內容會顯示在這裡（用方向鍵在紀錄之間移動）；按 Enter 或點一下會在時間軸上顯示。",
       "Follow-ups": "後續",
       "Graph": "關係圖",
       "Keyword": "關鍵字",

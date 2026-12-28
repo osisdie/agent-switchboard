@@ -396,6 +396,28 @@ def main():
         pg.keyboard.press("Escape")
         until(pg, CHAIN_OFF)
         check("  Escape: back on that link", pg.evaluate("() => document.activeElement.getAttribute('href')") == "?demo=1&chain=d-6-demo")
+        # the office scrolled out of view while the chain was open: Escape brings that link back on screen
+        pg.click('#of-meet a[href="?demo=1&chain=d-6-demo"]')
+        until(pg, CHAIN_ON, "d-6-demo")
+        pg.evaluate("() => window.scrollTo(0, 0)")
+        pg.focus("#chain-close")
+        pg.keyboard.press("Escape")
+        until(pg, CHAIN_OFF)
+        r = pg.evaluate("""() => { const a = document.activeElement, b = a.getBoundingClientRect();
+          return [a.getAttribute('href'), b.bottom > 0 && b.top < innerHeight]; }""")
+        check("  the office out of view: Escape focuses that link and brings it on screen", r == ["?demo=1&chain=d-6-demo", True], r)
+        # the office folded while the chain was open: the section heading, never <body>
+        pg.evaluate("() => document.getElementById('office').scrollIntoView({ block: 'start' })")
+        pg.click('#of-meet a[href="?demo=1&chain=d-6-demo"]')
+        until(pg, CHAIN_ON, "d-6-demo")
+        pg.evaluate("() => document.querySelector('#office .sec-fold').click()")
+        until(pg, "() => document.getElementById('office').classList.contains('sec-folded')")
+        pg.focus("#chain-close")
+        pg.keyboard.press("Escape")
+        until(pg, CHAIN_OFF)
+        check("  the office folded: Escape focuses the Office heading", pg.evaluate("() => document.activeElement.id") == "h-office", pg.evaluate("() => document.activeElement.outerHTML.slice(0, 80)"))
+        pg.evaluate("() => document.querySelector('#office .sec-fold').click()")
+        until(pg, "() => !document.getElementById('office').classList.contains('sec-folded') && document.querySelectorAll('#of-meet a').length > 0")
         pg.evaluate("() => document.getElementById('office').scrollIntoView({ block: 'start' })")
         until(pg, "() => document.querySelectorAll('#of-talk g').length === 1")
 

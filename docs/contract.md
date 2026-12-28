@@ -5185,6 +5185,16 @@ add "Operator session is waiting on an account-switch dialog".
 one `warn` alert `account:dialog` ("N sessions waiting on an account-switch dialog: CP, QA"; session
 codes only, no account data) opens, without escalation or repeats. More or fewer sessions update
 its title without sending again; it resolves when none is left, and the next episode sends again.
+`alert_minutes: 0` (or a negative number) means no alert at all: the chip, the Needs you column and
+the banner still show the sessions.
+
+**A dialog the board does not recognize.** Only the screens above count. A dialog whose text or
+layout the patterns do not match (a newer Claude Code that words or orders it differently, a
+localized build) reads as `none`: no chip, no Needs you entry, no
+banner and no alert, and `board resume --account` refuses it (`not_dialog`). Such a session looks
+idle while it waits. Answer the dialog in the session itself; to have the board see it next time,
+adjust the `account_switch` patterns in `fleet.yaml` (`board resume --account --scan` shows what
+each pane reads as).
 
 `fleet.yaml` (defaults shown; see `fleet.example.yaml`):
 ```yaml
@@ -5211,7 +5221,9 @@ account_switch:
   stable_seconds: 0.5
   alert_minutes: 10
 ```
-A number that is missing, not a number or not positive falls back to its default.
+A number that is missing, not a number or not positive falls back to its default, except
+`alert_minutes`: missing or not a number is 10, but `0` (or less) turns the alert off ("never"), as
+the Alert paragraph says; it never falls back to 10.
 The look runs every `limit_resume.scan_seconds`. A pattern that does not compile falls back to its
 default.
 

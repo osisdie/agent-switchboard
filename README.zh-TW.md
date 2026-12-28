@@ -1366,7 +1366,10 @@ board resume --account API               # 只處理這個 session
 在看板上，這種 session 會顯示 **切換帳號：等待繼續**，並算成需要你處理；擁有者可以在詳情裡按
 **用這個帳號繼續**，或在橫幅上按 **全部用這個帳號繼續**，兩者都有確認步驟。operator session 停在對話框時，
 「Operator 離線」和「operator watch」橫幅也會說明。session 停在對話框超過 10 分鐘時會送一則 `warn` 告警
-（`account_switch.alert_minutes`）。比對樣式在 `fleet.yaml` 的 `account_switch`。詳見
+（`account_switch.alert_minutes`；設成 `0` 就不發告警，看板仍會顯示）。比對樣式在 `fleet.yaml` 的
+`account_switch`。比對樣式認不出的對話框（例如新版 Claude Code 改了文字或順序）看板完全看不到：
+session 看起來像閒置，也不會告警，請直接到 session 裡回答，再調整比對樣式（`board resume --account --scan`
+會列出每個 pane 被判讀成什麼）。詳見
 [docs/contract.md](docs/contract.md) 的「Continue after an account switch」。
 
 <a id="two-channels-self-hosted-and-artifact-recommended-both"></a>
