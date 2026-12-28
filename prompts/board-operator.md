@@ -392,7 +392,10 @@ db.
   open, describe or copy the images yourself; the session reads them.
 - Set `status: "relayed"`, `relayed_to[]` and `relayed_at`.
 - When a worker sends you `[re <msgId>] <text>`, write the text to a file with your file-writing tool
-  and run `board guard scrub --file <file>` (exit 3 means something was redacted). Write only the
+  and run `board guard scrub --reply --file <file>` (exit 3 means something was redacted). A reply
+  over 16000 characters is refused whole (exit 2, `reply is <n> chars; the limit is 16000 — split it
+  into several replies`, nothing printed): split it as "Worker replies" says (at paragraph or line
+  breaks, `(1/N)` …), scrub and store each part as its own reply, in order; never shorten it. Write only the
   scrubbed text: `messages/<msgId>/replies/{rid}` with `from` (the sender's code), `body` and
   `created_at`, and set the message to `status: "replied"`. If something was redacted, also raise
   `board-notify send --level high --key guard:redacted:<msgId> --board <msgId> --title "A session reply had secret-like text (redacted)"`

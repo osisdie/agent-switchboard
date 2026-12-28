@@ -216,6 +216,13 @@ def fixtures(home, pages=0):
             "decision_id": "d-1700000400-lc1", "from": "0", "participants": ["0", "web"], "option": "yes",
             "recommendation": "yes", "created_at": now - 68 * m, "updated_at": now - 65 * m,
             "stances": [{"by": "0", "stance": "recommend", "at": now - 68 * m}, {"by": "web", "stance": "agree", "note": "ok", "at": now - 65 * m}]})
+        # a message thread: an ended lower-case session replies, at length (over the timeline's 400)
+        w(os.path.join(home, "messages", "m-1700000500-lcm.json"), {
+            "id": "m-1700000500-lcm", "to": "web", "by": "local", "body": "Ended session thread?",
+            "status": "replied", "created_at": now - 50 * m})
+        w(os.path.join(home, "messages", "m-1700000500-lcm", "replies", "r-1700000501-aaaaaa.json"), {
+            "id": "r-1700000501-aaaaaa", "from": "web", "body": "Long reply. " * 40 + "TAILEND",
+            "created_at": now - 49 * m})
         w(os.path.join(home, "decisions", "d-1700000300-perm1.json"), {
             "id": "d-1700000300-perm1", "kind": "permission", "from": "OPS", "tool_name": "Bash", "summary": "make deploy",
             "status": "answered", "answer": "allow", "answered_by": "local", "answered_at": now - 41 * m, "created_at": now - 42 * m})
@@ -659,6 +666,17 @@ def main():
             g = pg.evaluate(GRAPH_JS)
             check("  and as graph lanes and labels", g["heads"][:2] == ["web", "0"]
                   and any(n["label"].split(" · ")[1] == "0" for n in g["nodes"] if n["id"].startswith("st:")), (g["heads"], [n["label"] for n in g["nodes"]]))
+            v = go(pg, base + "/?chain=m-1700000500-lcm", 1800)
+            tl = pg.evaluate("""() => { const li = document.querySelector('#chain-tl li[data-type="reply"]');
+              if (!li) return null;
+              const t = li.querySelector('.txt'), b = li.querySelector('.ch-more');
+              return { who: li.querySelector('.code-chip').textContent, text: t.textContent, title: t.title, more: !!b }; }""")
+            check("an ended lower-case session's reply in a thread keeps its code", tl and tl["who"] == "web" and "someone" not in v["body"], (tl, v["body"][:300]))
+            check("  a reply over 400 characters: cut with an ellipsis, the whole text in its title and a Show more",
+                  tl and tl["text"].endswith("…") and "TAILEND" not in tl["text"] and tl["title"].endswith("TAILEND") and tl["more"], tl)
+            pg.click('#chain-tl li[data-type="reply"] .ch-more')
+            full = pg.evaluate("""() => document.querySelector('#chain-tl li[data-type="reply"] .txt').textContent""")
+            check("  Show more shows all of it", full.endswith("TAILEND") and "…" not in full, full[-40:])
             v = go(pg, base + "/?d=d-1700000000-done1", 1800)
             pg.click("#chain-close")
             pg.evaluate("() => { const d = document.getElementById('dec-history'); d.hidden = false; d.open = true; }")

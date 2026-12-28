@@ -2720,6 +2720,9 @@ passes the file; it never quotes such text into a command, not even in a heredoc
   and before scrubbing, so a stored body may be a little longer; a board message stays at 4000).
   A longer reply is refused whole, never cut: nothing is stored, the command exits 2 and says on
   stderr `board message: reply is <n> chars; the limit is 16000 — split it into several replies`.
+  In Artifact mode the operator writes the reply to the db itself after `board guard scrub
+  --reply --file F`, which applies the same limit the same way (exit 2, the same text with `board
+  guard:`, nothing printed, never cut).
   The operator then stores it as several replies, in order, each under the limit and marked
   `(1/N)`, `(2/N)` …, split at paragraph breaks or else at line breaks, never inside a line (the
   thread shows them one after another). The local asker desk keeps its own shorter cap

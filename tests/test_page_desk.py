@@ -272,6 +272,8 @@ def main():
                 check("owner %s: each bounced forward card says why" % lang,
                       got["badtarget"] == L[lang]["bad_target"] and got["notapprover"] == L[lang]["not_approver"]
                       and got["notarget"] == L[lang]["no_target"], got)
+                rr = page.evaluate("() => document.querySelectorAll('#dec-d-1-badtarget .resolve-row, #dec-d-1-notarget .resolve-row').length")
+                check("owner %s: a forward card offers no 'Mark answered in session' (board resolve refuses it)" % lang, rr == 0, rr)
                 ctx.close()
             # the owner forwarded one (newest, so it is among the threads shown at first)
             now = int(time.time() * 1000) + 5000

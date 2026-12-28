@@ -755,6 +755,7 @@ ol.ch-tl { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; min
 .ch-ev .ico { display: inline-block; width: 1.3em; text-align: center; }
 .ch-ev .sub { grid-column: 2; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
 .ch-ev .txt { display: block; margin-top: 2px; white-space: pre-wrap; }
+.ch-ev .ch-more { min-height: 28px; padding: 2px 8px; margin-top: 4px; }
 .ch-ev.formal { border-left: 3px solid var(--cord); background: var(--panel); box-shadow: inset 0 0 0 1px var(--rule); }
 .ch-ev.formal .verb { color: var(--cord); font-weight: 700; }
 .ch-ev.informal { margin-left: 18px; border-left: 3px dashed var(--muted); background: var(--paper); color: var(--muted); }
@@ -3413,8 +3414,9 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
 
     let tip = null;
     // "Mark answered in session": approvers on the self-hosted board, a board ask only, with a confirm step.
-    // Never an owner's call: board code settles it (`board resolve` refuses it); the owner marks it noted.
-    const canResolve = plainAsk && d.kind !== 'owner_call' && !busy && canAnswer() && isLocal() && appr !== false && typeof adapter.resolveDecision === 'function';
+    // A board ask (kind question) only, as `board resolve` accepts: never an owner's call (the owner
+    // marks it noted) nor a desk_forward or ticket take card (board code settles those).
+    const canResolve = plainAsk && d.kind === 'question' && !busy && canAnswer() && isLocal() && appr !== false && typeof adapter.resolveDecision === 'function';
     // "Noted, no decision" on an owner's call: the owner only, with a confirm step.
     const canNoted = d.kind === 'owner_call' && !busy && canNote();
     if (canNoted && conf === NOTED) {
@@ -8805,7 +8807,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   // answers) and informal discussion notes look different, and a note never counts as a stance.
   // Non-modal: the board stays usable behind it.
   const CHAIN_RE = /^(?:[dcm]-[0-9]+-[a-z0-9]+|t-[0-9]+-[0-9a-f]{6})$/;
-  const CH = { id: null, data: null, state: 'idle', tab: 'timeline', filter: 'all', why: '', seq: 0, from: null, hl: null, codes: null };
+  const CH = { id: null, data: null, state: 'idle', tab: 'timeline', filter: 'all', why: '', seq: 0, from: null, hl: null, codes: null, open: new Set() };
   const NOTE_KIND = { propose: 'proposal', comment: 'comment', support: 'support', concern: 'concern', question: 'question', link: 'link' };
   const CH_ROLE = { asker: 'asking session', recommender: 'recommender', asked: 'was asked' };
   const CH_STANCE = { recommend: 'recommends', agree: 'agrees', object: 'objects', silent: 'no stance yet', not_asked: 'not asked (discussion only)' };
@@ -8951,8 +8953,9 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   /* rendering */
   // The session codes of one chain: every s:<CODE> edge end, the committee rows and participants,
   // the root's participants, and who made a record only a session makes (a stance, a vote, a note,
-  // a consensus item, a topic). An ended session ("web", tmux's "0") is still a code here.
-  const CH_SESSION_TYPES = new Set(['stance', 'vote', 'note', 'consensus', 'topic']);
+  // a consensus item, a topic, a reply in a message thread: `board message reply --from CODE`). An
+  // ended session ("web", tmux's "0") is still a code here.
+  const CH_SESSION_TYPES = new Set(['stance', 'vote', 'note', 'consensus', 'topic', 'reply']);
   function chainCodes(c) {
     const out = new Set(), put = (v) => { v = str(v).trim(); if (v) out.add(v); };
     for (const e of objs(c && c.edges)) for (const end of [e.from, e.to]) if (str(end).startsWith('s:')) put(str(end).slice(2));
@@ -9008,8 +9011,8 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     if (t === 'vote') return ev('formal', n.vote === 'object' ? '✖' : '✔', tr(n.vote === 'object' ? 'formally votes object' : 'formally votes agree'), { text: str(n.reason) ? tr('reason: {text}', { text: str(n.reason) }) : '', sub: n.latest === false ? tr('changed later') : '' });
     if (t === 'consensus') return ev('record', '◆', tr('proposed by consensus'), { text: str(n.proposal), sub: trMap(CONS_LABEL, str(n.status)) });
     if (t === 'note') return ev('informal', '✎', tr('Discussion · {kind}', { kind: trMap(NOTE_KIND, str(n.note_kind)) }), { text: str(n.text), sub: [tr('discussion, not a vote'), objs([]).concat((n.refs || []).map(str)).join(' · ')].filter(Boolean).join(' · ') });
-    if (t === 'message') return ev('record', '✉', tr('message'), { text: str(n.body).slice(0, 400), sub: n.ticket && typeof n.ticket === 'object' ? str(n.ticket.key) : '' });
-    if (t === 'reply') return ev('record', '↩', tr('replied'), { text: str(n.body).slice(0, 400) });
+    if (t === 'message') return ev('record', '✉', tr('message'), { text: str(n.body), clip: CH_CLIP, sub: n.ticket && typeof n.ticket === 'object' ? str(n.ticket.key) : '' });
+    if (t === 'reply') return ev('record', '↩', tr('replied'), { text: str(n.body), clip: CH_CLIP });
     if (t === 'topic') return ev('record', '#', tr('opened a topic'), { text: str(n.title) });
     if (t === 'task') return ev('record', '↳', tr('task'), { who: n.by || null, text: str(n.title), sub: str(n.status) });
     if (t === 'gate') return ev('record', '↳', tr('{stage} gate', { stage: stageName(n.stage || n.gate) }), { who: null, text: str(n.task_title), sub: n.status ? trMap(GATE_LABEL, str(n.status)) : '' });
@@ -9018,6 +9021,24 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     if (t === 'release') return ev('record', '↳', tr('release tag {tag}', { tag: str(n.tag) }), { who: null, text: [str(n.repo), str(n.env)].filter(Boolean).join(' · '), url: safeUrl(n.url) });
     if (t === 'link') return ev('record', n.dir === 'up' ? '↑' : '↓', tr(n.dir === 'up' ? 'follows from' : 'led to'), { who: null, go: str(n.target), text: str(n.title) });
     return null;
+  }
+  // A message or reply longer than CH_CLIP characters shows its first CH_CLIP and "…"; the whole
+  // text is its title and one "Show more" away (kept open across re-renders, by node id).
+  const CH_CLIP = 400;
+  function chainText(e, id) {
+    const chars = Array.from(e.text);
+    if (!e.clip || chars.length <= e.clip) return h('span', { class: 'txt', text: e.text });
+    const open = CH.open.has(id);
+    const span = h('span', { class: 'txt', title: e.text, text: open ? e.text : chars.slice(0, e.clip).join('') + '…' });
+    const b = h('button', { type: 'button', class: 'btn linkish ch-more', 'aria-expanded': open ? 'true' : 'false', text: tr(open ? 'Show less' : 'Show more') });
+    b.onclick = () => {
+      const now = !CH.open.has(id);
+      if (now) CH.open.add(id); else CH.open.delete(id);
+      span.textContent = now ? e.text : chars.slice(0, e.clip).join('') + '…';
+      b.setAttribute('aria-expanded', now ? 'true' : 'false');
+      b.textContent = tr(now ? 'Show less' : 'Show more');
+    };
+    return [span, b];
   }
   function chainTimeline(c) {
     const box = h('div', { class: 'ch-tab', id: 'chain-tl', role: 'tabpanel', 'aria-labelledby': 'chain-tab-timeline' });
@@ -9040,7 +9061,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
         e.url ? h('a', { class: 'verb', href: e.url, target: e.url.startsWith('#') ? null : '_blank', rel: 'noopener noreferrer', text: e.verb })
           : h('span', { class: 'verb', text: e.verb }),
         e.go ? [' ', h('button', { type: 'button', class: 'ch-go', onclick: () => openChain(e.go, { focus: true }) }, e.go)] : null,
-        e.text ? h('span', { class: 'txt', text: e.text }) : null);
+        e.text ? chainText(e, str(n.id)) : null);
       ol.append(h('li', { class: 'ch-ev ' + e.cls + (CH.hl && CH.hl === str(n.id) ? ' ch-hl' : ''), dataset: { type: str(n.type), node: str(n.id) } },
         h('span', { class: 'when' }, n.at ? timeEl(n.at) : '—'), what,
         e.sub ? h('span', { class: 'sub', text: e.sub }) : null));

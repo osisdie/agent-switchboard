@@ -15,6 +15,10 @@ CLI (for bin/board and the operator). TEXT is `--file PATH`, nothing for stdin, 
 literally: "-" is the text "-");
 untrusted text should always come by file or stdin, never inside a shell argument:
   guard.py scrub [TEXT...]         print the scrubbed text; exit 0 unchanged, 3 something redacted
+  guard.py scrub --reply [TEXT...] the same for a session's reply the operator stores in the
+                                   Artifact db: longer than messages.MAX_REPLY (16000) characters
+                                   once trimmed is refused whole (exit 2, nothing printed), never
+                                   cut, as `board message reply` refuses it
   guard.py scrub-json              JSON on stdin -> the same JSON with every string scrubbed (ids,
                                    hashes and urls without the entropy rules); same exit codes
   guard.py scrub-out               stdin -> stdout for a command's output: JSON stays JSON (each
@@ -590,7 +594,15 @@ def main(argv):
         return 0 if len(argv) >= 2 else 2
     cmd, args = argv[1], argv[2:]
     if cmd == "scrub":
-        raw = _text(args)
+        as_reply = args[:1] == ["--reply"]
+        raw = _text(args[1:] if as_reply else args)
+        if as_reply:
+            import messages  # noqa: PLC0415 - lib/messages.py imports this module
+            n = len(raw.strip())
+            if n > messages.MAX_REPLY:   # refused whole, never cut: the asker would see only the start
+                sys.stderr.write("board guard: reply is %d chars; the limit is %d — split it into several replies\n"
+                                 % (n, messages.MAX_REPLY))
+                return 2
         out = scrub(raw)
         sys.stdout.write(out)
         return 3 if out != raw else 0
