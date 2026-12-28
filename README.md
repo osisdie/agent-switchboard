@@ -1791,10 +1791,15 @@ keys and the installed app. It is a possible future alert channel, not part of t
   speak as you from a session (a session answers with `board message reply`). A session cannot ack
   those alerts away either: `board ack` of a `guard:*` alert is yours only, and no mute holds a
   refusal's alert (not even `--include-urgent`; at most 6 attempts an hour, every attempt to pass a
-  mute counted, retries and ones min level or presence then holds included). `board ticket done --from` must be the session's own code. A refusal exits 4, writes nothing and raises a
+  mute counted, retries and ones min level or presence then holds included). `board ticket done --from` must be the session's own code. Your
+  own controls are yours too: `board mute|unmute|notify-level|notify-presence` from a session
+  records that session (`--by` its own code, filled in when left out; `--by` you or anyone else is
+  refused), and `board remind add|rm|ack|snooze`, `board askers route|away` and `board bg suggest`
+  are refused under any session, the operator included. A refusal exits 4, writes nothing and raises a
   `guard:impersonation:<cmd>:<id>` alert; board-serve refuses a loopback client under a session on
   every route that acts for you (resolve, tickets, messages, away, do not disturb, Remote
-  Control, resume, session actions, alert ack, asker route, notifications, presence, reminders), so a session cannot go round the CLI with curl
+  Control, resume, session actions, alert ack, asker route, notifications, presence, reminders, bg
+  suggest), so a session cannot go round the CLI with curl
   (docs/contract.md, "Who may act for someone else").
 - **Self-hosted board.** `board-serve` binds to 127.0.0.1. Remote access goes only through the
   tunnel listener, and only with a verified Cloudflare Access token (see

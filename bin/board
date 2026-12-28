@@ -78,6 +78,9 @@
 #   board notify-presence on|off [--level warn|high|urgent] [--by WHO]
 #                                              hold push below LEVEL while an approver watches
 #                                              the board (default on, high)
+#                                              (mute, unmute, notify-level, notify-presence under
+#                                              an agent session: --by is that session's own code,
+#                                              filled in when left out; anyone else exit 4)
 #   board away on --by WHO --said "owner's words"|--said-file PATH [--replace]
 #   board away off --by WHO [--said "..."|--said-file PATH]     owner-away mode ($BOARD_HOME/owner-away)
 #   board away status [--quiet|--json]         exit 0 when the owner is away, 1 when not
@@ -95,6 +98,8 @@
 #   board askers away committee|decline|wait --by WHO
 #                                              askers' requests while the owner is away: sessions
 #                                              take them (default), a canned decline, or wait
+#                                              (route local|ample and away: exit 4 under an agent
+#                                              session, the operator included)
 #   board consensus propose --from CODE --to A,B[,..] [--ref REF] "proposal"|--file PATH
 #   board consensus vote ID agree|object --from CODE [--note T|--note-file PATH]
 #   board consensus ls [--all] | show ID [--markdown]
@@ -180,6 +185,7 @@
 #   board remind ls [--json] | rm ID | snooze ID [5m] | ack ID
 #                                              the owner's reminders (lib/reminders.py): a notice at
 #                                              T - lead and at T, through mutes unless --no-breakthrough
+#                                              (add, rm, snooze, ack: exit 4 under an agent session)
 #   board ticket get REF [--refresh] [--json] | doctor [--json] | show REF [--json]
 #   board ticket take REF --session CODE --by WHO [--comment-file F|--no-comment] [--no-transition] [--no-assign]
 #   board ticket release REF --by WHO
@@ -206,7 +212,8 @@
 #   board bg check "TEXT"                      before starting a poll/watch/loop: who already runs it
 #   board bg suggest GROUP [--keep CODE] --by WHO
 #                                              a board message to the other members of a possible
-#                                              duplicate: consider stopping yours (never stops anything)
+#                                              duplicate: consider stopping yours (never stops anything;
+#                                              exit 4 under an agent session)
 #   board mirror state                         the board state as an anonymous Artifact viewer may
 #                                              see it (no private card text, no ticket text, no
 #                                              account, no one's email): the only source for the
@@ -225,8 +232,9 @@
 #             3 press refused: screen/state mismatch (no keys sent),
 #             4 refused: not authorized (answer: not an approver, or under an agent session that is
 #             not the operator relaying with --answer-file; mark, resolve --by, ticket --by,
-#             advise digest|sent|relay, ack of a guard:* alert, ticket done --from: under an agent
-#             session not entitled to it (docs/contract.md,
+#             advise digest|sent|relay, ack of a guard:* alert, ticket done --from, mute|unmute|
+#             notify-level|notify-presence --by someone else, remind add|rm|ack|snooze, askers
+#             route|away, bg suggest: under an agent session not entitled to it (docs/contract.md,
 #             "Who may act for someone else"); press: no approver's answer;
 #             consensus: not a participant, or --from is not this tmux session;
 #             discuss: --from is not the session this runs in),
@@ -507,7 +515,10 @@ sub_usage() {  # sub_usage COMMAND [SUBCOMMAND]
         echo "  local time. Urgent alerts (production gate, usage limit, anything escalated to urgent)"
         echo "  still break through unless the mute has --include-urgent. Held sends are logged in"
         echo "  events.jsonl (alert-suppressed); nothing is replayed when the mute ends. unmute all"
-        echo "  removes every mute. Stored in \$BOARD_HOME/notify-prefs.json." ;;
+        echo "  removes every mute. Stored in \$BOARD_HOME/notify-prefs.json."
+        echo "  --by records who changed it (default: cli). Under an agent session (mute, unmute, notify-level,"
+        echo "  notify-presence) --by must be that session's own code, and is filled in with it when left out;"
+        echo "  --by anyone else: exit 4, nothing changed, audited, a high alert" ;;
     unmute) sub_usage mute ;;
     "mute status") echo "usage: board mute status [--json]   (mutes, min levels, presence policy, who is watching)" ;;
     notify-level) echo "usage: board notify-level CHANNEL|all info|warn|high|urgent|default [--by WHO]"
@@ -955,14 +966,20 @@ answer_guard() {
 # ACT_GUARD_REASON and ACT_GUARD_SESSION set (committee.py has already audited it and raised the
 # high alert guard:impersonation:CMD:TARGET; the caller says why and exits 4, nothing written). The
 # check itself failing: exit 4 here, its own event and alert. Never passes --by on.
-ACT_GUARD_REASON="" ACT_GUARD_SESSION=""
+# On success ACT_GUARD_VIA is how it was allowed (board-serve, terminal, operator, self) and
+# ACT_GUARD_SESSION the session found (operator, self).
+ACT_GUARD_REASON="" ACT_GUARD_SESSION="" ACT_GUARD_VIA=""
 act_guard() {
   local cmd="$1" target="$2" opf="$3" out rc
   shift 3
   local args=(act-guard "$cmd" "$target" --parent "$PPID")
   [ "$opf" = 1 ] && args+=(--operator-form)
   out="$(python3 "$REPO/lib/committee.py" "${args[@]}" "$@" 2>/dev/null)"; rc=$?
-  [ "$rc" = 0 ] && return 0
+  if [ "$rc" = 0 ]; then
+    ACT_GUARD_VIA="${out%% *}" ACT_GUARD_SESSION=""
+    [ "$out" != "$ACT_GUARD_VIA" ] && ACT_GUARD_SESSION="${out#* }"
+    return 0
+  fi
   if [ "$rc" != 4 ]; then
     log_event "$(jq -cn --arg c "$cmd" --arg id "$target" --argjson rc "$rc" --argjson now "$(now_ms)" \
       '{ts: $now, type: "guard", action: "check-failed", cmd: $c, id: $id, result: "refused", rc: $rc}')"
@@ -976,6 +993,46 @@ act_guard() {
   [ "$out" != "$ACT_GUARD_REASON" ] && ACT_GUARD_SESSION="${out#* }"
   [ -n "$ACT_GUARD_REASON" ] || ACT_GUARD_REASON="unknown"
   return 4
+}
+
+# owner_control_guard CMD TARGET WHAT [--level warn] — the owner's own controls (board remind
+# add|rm|ack|snooze, askers route|away, bg suggest) have no session use: refused under any agent
+# session, the operator included (exit 4, nothing written, audited, an alert
+# guard:impersonation:CMD:TARGET). WHAT ends the refusal line. The owner's terminal and
+# board-serve's child run them as before.
+owner_control_guard() {
+  local cmd="$1" target what="$3"
+  target="$(printf '%s' "$2" | tr -c 'A-Za-z0-9:._-' '_' | cut -c1-80)"
+  shift 3
+  act_guard "$cmd" "$target" 0 "$@" && return 0
+  echo "board $cmd: refused — this runs under an agent session (${ACT_GUARD_SESSION:-unregistered}); $what; nothing changed" >&2
+  exit 4
+}
+
+# prefs_by_guard SUB ARGS... — board mute|unmute|notify-level|notify-presence record who changed
+# the owner's notification controls (--by, default cli: the owner's terminal). Under an agent
+# session --by must be the session it runs in (by ancestry; an alias counts), as the operator's
+# prompt has it (--by its own code); left out, it is filled in with that code. --by someone else (an
+# owner's board:<id>, another session, cli), or a session without a registry entry: exit 4, nothing
+# changed, audited, a high alert guard:impersonation:notify-prefs:SUB. Sets PREFS_ARGS.
+PREFS_ARGS=()
+prefs_by_guard() {
+  local sub="$1" name="$2" a prev="" by="" has=0
+  shift 2
+  for a in "$@"; do
+    [ "$prev" = "--by" ] && { by="$a"; has=1; }
+    case "$a" in --by=*) by="${a#--by=}"; has=1 ;; esac
+    prev="$a"
+  done
+  [ "$has" = 1 ] && [ -z "$by" ] && by="-"
+  if ! act_guard notify-prefs "$sub" 0 --self-by "$by"; then
+    echo "board $name: refused — this runs under an agent session (${ACT_GUARD_SESSION:-unregistered}); a session changes the owner's notification settings only on the owner's own word, as itself (--by its own code, or no --by); nothing changed" >&2
+    exit 4
+  fi
+  PREFS_ARGS=("$@")
+  if [ "$has" = 0 ] && [ "$ACT_GUARD_VIA" = self ] && [ -n "$ACT_GUARD_SESSION" ]; then
+    PREFS_ARGS+=(--by "$ACT_GUARD_SESSION")
+  fi
 }
 
 cmd_answer() {
@@ -3580,7 +3637,8 @@ cmd_mute() {
     status) shift; exec python3 "$PREFS" mute-status "$@" ;;
     "") sub_usage mute >&2; exit 2 ;;
   esac
-  exec python3 "$PREFS" mute "$@"
+  prefs_by_guard mute mute "$@"
+  exec python3 "$PREFS" mute "${PREFS_ARGS[@]}"
 }
 
 # ---------------------------------------------------------------- doctor
@@ -3749,9 +3807,12 @@ case "$sub" in
   ack) [ $# -gt 0 ] || { sub_usage ack >&2; exit 2; }; exec "$REPO/bin/board-notify" ack "$@" ;;
   doctor) cmd_doctor "$@" ;;
   mute) cmd_mute "$@" ;;
-  unmute) [ $# -gt 0 ] || { sub_usage mute >&2; exit 2; }; exec python3 "$PREFS" unmute "$@" ;;
-  notify-level) [ $# -gt 0 ] || { sub_usage notify-level >&2; exit 2; }; exec python3 "$PREFS" level "$@" ;;
-  notify-presence) [ $# -gt 0 ] || { sub_usage notify-presence >&2; exit 2; }; exec python3 "$PREFS" presence "$@" ;;
+  unmute) [ $# -gt 0 ] || { sub_usage mute >&2; exit 2; }; prefs_by_guard unmute unmute "$@"
+          exec python3 "$PREFS" unmute "${PREFS_ARGS[@]}" ;;
+  notify-level) [ $# -gt 0 ] || { sub_usage notify-level >&2; exit 2; }; prefs_by_guard level notify-level "$@"
+                exec python3 "$PREFS" level "${PREFS_ARGS[@]}" ;;
+  notify-presence) [ $# -gt 0 ] || { sub_usage notify-presence >&2; exit 2; }; prefs_by_guard presence notify-presence "$@"
+                   exec python3 "$PREFS" presence "${PREFS_ARGS[@]}" ;;
   away) guarded cmd_away "$@" ;;
   consensus) guarded cmd_consensus "$@" ;;
   advise) cmd_advise "$@" ;;
@@ -3767,6 +3828,10 @@ case "$sub" in
   message) exec python3 "$REPO/lib/messages.py" "$@" ;;
   dnd) exec python3 "$REPO/lib/availability.py" "$@" ;;
   askers) case "${1:-}" in route|away) ;; *) echo "usage: board askers route local|ample|status ... | board askers away committee|decline|wait --by WHO" >&2; exit 2 ;; esac
+          case "$1:${2:-}" in
+            route:local|route:ample|away:committee|away:decline|away:wait)
+              owner_control_guard askers "$1" "who answers askers is the owner's setting (the board, or the owner's own terminal)" ;;
+          esac
           exec python3 "$REPO/lib/asker_route.py" "$@" ;;
   # create/request/rotate/scopes print a new key once: never through `guarded` (it would redact it).
   apikey)
@@ -3777,8 +3842,11 @@ case "$sub" in
   ticket) guarded python3 "$REPO/lib/tickets/cli.py" "$@" ;;
   release) [ $# -gt 0 ] || { python3 "$REPO/lib/releases.py" --help; exit 2; }; guarded python3 "$REPO/lib/releases.py" "$@" ;;
   # check TEXT is free text: only a leading -h/--help asks for help (lib/bgwork.py)
-  bg) guarded python3 "$REPO/lib/bgwork.py" "$@" ;;
-  remind) [ $# -gt 0 ] || { python3 "$REPO/lib/reminders.py" --help; exit 2; }; exec python3 "$REPO/lib/reminders.py" "$@" ;;
+  bg) [ "${1:-}" = suggest ] && owner_control_guard bg-suggest "${2:-}" "board bg suggest signs board messages as an approver; to ask a session about a duplicate, ask it yourself" --level warn
+      guarded python3 "$REPO/lib/bgwork.py" "$@" ;;
+  remind) [ $# -gt 0 ] || { python3 "$REPO/lib/reminders.py" --help; exit 2; }
+          case "$1" in add|rm|ack|snooze) owner_control_guard remind "$1" "reminders are the owner's own alarms: tell the owner the command to run" ;; esac
+          exec python3 "$REPO/lib/reminders.py" "$@" ;;
   guard) [ $# -gt 0 ] || { python3 "$GUARD" --help; exit 2; }; exec python3 "$GUARD" "$@" ;;
   # JSON on stdin -> the same with other people's emails replaced by role labels (lib/pii.py), for
   # anything the operator mirrors to the Artifact db

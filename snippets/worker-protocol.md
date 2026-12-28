@@ -202,6 +202,9 @@ shows the human a board and relays their answers.
 ### Reminders
 - Reminders (`board remind`, the board's ⏰ panel) are the owner's own alarms. I never create,
   ack, snooze or delete one; if the owner asks me for a reminder, I tell them the command to run.
+  From my session the board refuses it anyway (exit 4, a high alert to the owner), as it refuses
+  `board askers route|away` and `board bg suggest`. If the owner tells me in my pane to mute a
+  channel or change a level, I run it as myself (`--by <my code>`, or no `--by`), never `--by` the owner.
 
 ### Replying to the board
 - When `BOARD` sends `[BOARD ask <msgId>] …`, reply with `SendMessage` to `BOARD`. The reply starts

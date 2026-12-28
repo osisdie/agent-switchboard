@@ -1568,10 +1568,13 @@ Artifact 頁面無法提供同層的檔案，所以只有以 `data:` URI 內嵌�
   `board advise digest|sent|relay`（只有 operator 自己的 session）；session 也不能用 `board message send`
   以你的名義發訊息（session 用 `board message reply` 回覆）。session 也不能用 ack 把這些告警消掉：
   `board ack` 碰到 `guard:*` 告警只有你能做，任何 mute 也擋不住被拒絕的冒用告警（連 `--include-urgent` 也不行；每小時最多嘗試 6 次，每次嘗試穿過 mute 都會計入，包括重試，以及之後被
-  min level 或 presence 擋下的）。`board ticket done --from` 必須是 session 自己的代號。被拒絕時
+  min level 或 presence 擋下的）。`board ticket done --from` 必須是 session 自己的代號。你自己的設定
+  也一樣：session 執行 `board mute|unmute|notify-level|notify-presence` 時記錄的是那個 session（`--by`
+  必須是它自己的代號，沒寫就自動填上；寫你或別人的會被拒絕），`board remind add|rm|ack|snooze`、
+  `board askers route|away` 和 `board bg suggest` 在任何 session 底下（包括 operator）都會被拒絕。被拒絕時
   exit 4、不寫入任何東西，並發出 `guard:impersonation:<cmd>:<id>` 告警；board-serve 上所有代表你的路由
   （resolve、工單、訊息、不在、勿擾、Remote Control、resume、session 動作、確認告警、asker 路由、通知設定、
-  presence、提醒）也會拒絕在
+  presence、提醒、bg suggest）也會拒絕在
   session 底下執行的 loopback client，所以 session 無法改用 curl 繞過 CLI（docs/contract.md，「Who may act
   for someone else」）。
 - **自架看板。**`board-serve` 綁定在 127.0.0.1。遠端存取只能經過 tunnel 監聽器，而且必須帶著經過驗證的

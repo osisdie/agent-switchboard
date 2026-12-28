@@ -60,7 +60,8 @@ CLI (through `board away decisions ...` and `board advise relay ...`):
   committee.py answer-guard [--parent PID] [--relay]
                                        may `board answer` run here: exit 0 (board-serve, the owner's
                                        terminal, the operator's relay), 4 under any other session
-  committee.py act-guard CMD TARGET [--parent PID] [--operator-form] [--operator-as CODE] [--board ID]
+  committee.py act-guard CMD TARGET [--parent PID] [--operator-form] [--operator-as CODE] [--self-by WHO]
+                         [--level warn|high] [--board ID]
                                        may a command that acts for someone else run here (the same
                                        rule; the operator only in OPERATOR_FORM): exit 0, or 4 audited
                                        and alerted (guard:impersonation:CMD:TARGET)
@@ -439,7 +440,7 @@ def is_operator(home, code):
     return canon(m, code) in {canon(m, c) for c in operator_codes(home)}
 
 
-def act_guard(home, parent=None, operator_form=False, operator_as=None):
+def act_guard(home, parent=None, operator_form=False, operator_as=None, self_by=None):
     """May a command that acts for someone else (an approver's --by, a decision mark, the operator's
     own digest and relay commands) run here? -> (allowed, via, session).
 
@@ -453,14 +454,21 @@ def act_guard(home, parent=None, operator_form=False, operator_as=None):
     at PARENT: a PARENT above the session, a tmux shell or server, would hide it; and never this
     python itself), so it covers bin/board, its caller and everything above. Refused:
     "operator-form" (the operator, another form or another operator's code), "agent-session" (any
-    other session, or a Claude Code ancestor without a registry entry). Best effort, like
-    agent_ancestor: not a security boundary."""
+    other session, or a Claude Code ancestor without a registry entry). SELF_BY (a command whose
+    --by records who changed an owner's control): when given, the caller may act as itself, any
+    session the operator included: allowed ("self") when SELF_BY names the session found by
+    ancestry (an alias counts), or is "" (no --by: the caller fills in its own code); never only
+    what it claims. Best effort, like agent_ancestor: not a security boundary."""
     if parent is not None and _is_board_serve(parent, home):
         return True, "board-serve", None
     start = os.getppid()
     if not agent_ancestor(home, start=start):
         return True, "terminal", None
     found = caller_session(home, start=start)
+    if self_by is not None and isinstance(found, str) and CODE_RE.fullmatch(found):
+        m, _codes = canon_map()
+        if self_by == "" or canon(m, found) == canon(m, self_by):
+            return True, "self", found
     tmux = caller_tmux(home, start=start)
     if tmux and is_operator(home, tmux):
         m, _codes = canon_map()
@@ -484,7 +492,11 @@ GUARD_TITLES = {"mark": "A session tried to mark a decision",
                 "advise": "A session tried to run the operator's advice command",
                 "ack": "A session tried to acknowledge the board's guard alerts",
                 "ticket-done": "A session tried to report a done ticket as another session",
-                "message-send": "A session tried to send a board message as the owner"}
+                "message-send": "A session tried to send a board message as the owner",
+                "notify-prefs": "A session tried to change the owner's notification settings as someone else",
+                "remind": "A session tried to change the owner's reminders",
+                "askers": "A session tried to change who answers askers",
+                "bg-suggest": "A session tried to send background-work suggestions as an approver"}
 
 
 def guard_key_part(v):
@@ -1148,15 +1160,16 @@ def main(argv):
         return 0 if ok else 4
     if cmd == "act-guard":
         # committee.py act-guard CMD TARGET [--parent PID] [--operator-form] [--operator-as CODE]
-        # [--board ID]: bin/board's mark, resolve --by and advise digest|sent|relay (exit 0: "VIA
+        # [--self-by WHO] [--level warn|high] [--board ID]: bin/board's mark, resolve --by, advise
+        # digest|sent|relay, the owner's controls (mute, remind, askers, bg suggest) (exit 0: "VIA
         # [SESSION]"; exit 4: "REASON [SESSION]", audited and alerted here). TARGET names what was
         # refused (a decision id, a subcommand), never an identity.
         if len(rest) < 2:
             sys.stderr.write("usage: committee.py act-guard CMD TARGET [--parent PID] [--operator-form] "
-                             "[--operator-as CODE] [--board ID]\n")
+                             "[--operator-as CODE] [--self-by WHO] [--level warn|high] [--board ID]\n")
             return 2
         what, target, rest = rest[0], rest[1], rest[2:]
-        parent, op_form, op_as, board, i = None, False, None, None, 0
+        parent, op_form, op_as, board, self_by, level, i = None, False, None, None, None, "high", 0
         while i < len(rest):
             if rest[i] == "--parent" and i + 1 < len(rest) and rest[i + 1].isdigit():
                 parent = int(rest[i + 1])
@@ -1164,22 +1177,27 @@ def main(argv):
             elif rest[i] == "--operator-form":
                 op_form = True
                 i += 1
-            elif rest[i] in ("--operator-as", "--board") and i + 1 < len(rest):
+            elif rest[i] in ("--operator-as", "--board", "--self-by") and i + 1 < len(rest):
                 if rest[i] == "--operator-as":
                     op_as = rest[i + 1]
+                elif rest[i] == "--self-by":
+                    self_by = rest[i + 1]
                 else:
                     board = rest[i + 1]
                 i += 2
+            elif rest[i] == "--level" and i + 1 < len(rest) and rest[i + 1] in ("warn", "high"):
+                level = rest[i + 1]
+                i += 2
             else:
                 sys.stderr.write("usage: committee.py act-guard CMD TARGET [--parent PID] [--operator-form] "
-                                 "[--operator-as CODE] [--board ID]\n")
+                                 "[--operator-as CODE] [--self-by WHO] [--level warn|high] [--board ID]\n")
                 return 2
-        ok, via, found = act_guard(home, parent, op_form, op_as)
+        ok, via, found = act_guard(home, parent, op_form, op_as, self_by)
         if ok:
             found = found if isinstance(found, str) and CODE_RE.fullmatch(found) else ""
             print(("%s %s" % (via, found)).strip())
             return 0
-        sess = refuse_impersonation(home, what, target, via, found, board=board)
+        sess = refuse_impersonation(home, what, target, via, found, board=board, level=level)
         print(("%s %s" % (via, sess)).strip())
         return 4
     if cmd == "_decide":

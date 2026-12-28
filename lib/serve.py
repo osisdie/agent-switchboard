@@ -17,7 +17,7 @@ listeners (docs/contract.md, "Local adapter API"):
 On the local listener, the writes that speak for an approver or the owner (answer, noted, resolve,
 ticket take and writes, held message release/decline, away, away-decisions loosening, dnd, rc,
 resume, session actions, alert ack, a new message, asker route, notification settings, presence,
-reminders) refuse a client that runs under a Claude Code session (403 agent_session, audited; a
+reminders, bg suggest) refuse a client that runs under a Claude Code session (403 agent_session, audited; a
 client that can't be told is allowed, audited peer_unresolved, except the presence heartbeat).
 
   GET  /                               the board page, in local mode
@@ -107,7 +107,8 @@ client that can't be told is allowed, audited peer_unresolved, except the presen
                                        redacted command/prompt (`detail`) and targets for approvers only)
   POST /api/bg/suggest {group, keep?}  approvers only: `board bg suggest GROUP --keep CODE --by board:<id>`,
                                        a board message to each other member of a possible duplicate
-                                       (never stops anything)
+                                       (never stops anything); a loopback client under an agent
+                                       session: 403 agent_session
   POST /api/releases/probe {repo?}     ask for a release check now (lib/release_probe.py): approvers
                                        and release managers; the collector runs the operator's
                                        fleet.yaml commands; 5-minute cooldown per repo (429)
@@ -1322,7 +1323,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def refuse_agent_client(self, ident, via, action, detail, quiet=False, **kw):
         """A write that speaks for an approver or the owner (resolve, ticket take and writes, held
         message release/decline, away, dnd, rc, resume, session actions, alert ack, a new message,
-        asker route, notification settings, presence, reminder writes; the answer and
+        asker route, notification settings, presence, reminder writes, bg suggest; the answer and
         noted routes check the same inline): on the loopback listener, refused (403 agent_session, audited)
         when the client process runs under a Claude Code session, found through /proc/net/tcp (best
         effort, not a security boundary; `board resolve --by` and `board ticket ... --by` refuse it
@@ -1511,6 +1512,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         gid, keep = body.get("group"), body.get("keep")
         by = self.approver(ident, via, "bg-suggest", what="suggest who keeps background work",
                            group=self._audit_str(gid))
+        self.refuse_agent_client(ident, via, "bg-suggest", "a Claude Code session may not send board messages as an "
+                                 "approver; the owner presses Suggest on the board", group=self._audit_str(gid))
         if set(body) - {"group", "keep"} or not (isinstance(gid, str) and bgwork.GROUP_RE.fullmatch(gid)) \
                 or (keep is not None and not (isinstance(keep, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_./-]{0,128}", keep))):
             self.audit(ident, via, "bg-suggest", group=self._audit_str(gid), result="refused", reason="bad_request")
