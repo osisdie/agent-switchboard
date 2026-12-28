@@ -35,6 +35,10 @@ os.makedirs(CONF)
 SESS = os.path.join(TMP, "claude-sessions")   # the Claude Code session registry (pid -> session)
 os.makedirs(SESS)
 os.environ["CLAUDE_SESSIONS_DIR"] = SESS
+# `board ticket ... --by` refuses under an agent session (lib/committee.py act_guard): the committee's
+# test mode (a board home under /tmp, the registry above) keeps this runnable from one.
+os.environ.setdefault("BOARD_COMMITTEE_TEST", "1")
+os.environ["ALERT_DESKTOP"] = "0"   # the guard's alerts: never a real desktop toast
 
 SENT = "".join(["tracker", "token", "sentinel", "value"])   # pieces: never a literal secret
 TOKEN_ENV = "EXAMPLE_TRACKER_TOKEN"
@@ -331,18 +335,40 @@ class TakeTests(Base):
         self.assertEqual([(r["op"], r["value"]) for r in rows], [("comment", "demo note\n\n(via agent-switchboard)")])
 
 
+REGISTERED = [None]
+
+
 def register_me(code, proc_start=None):
     """Make this test process look like session CODE's registered Claude process: `board ticket
     ... --session` walks up from itself and finds it (as `board resolve --from` does)."""
     import actions
     for f in glob.glob(os.path.join(SESS, "*.json")):
         os.remove(f)
+    REGISTERED[0] = code
     if code is None:
         return
     st = actions._proc_stat(os.getpid())
     with open(os.path.join(SESS, "%d.json" % os.getpid()), "w", encoding="utf-8") as fh:
         json.dump({"pid": os.getpid(), "sessionId": "s-test", "name": code, "tmux": "%s:@1.%%1" % code,
                    "procStart": st[1] if proc_start is None else proc_start}, fh)
+
+
+def as_owner(*args, stdin=None):
+    """board ... from the owner's terminal: this process unregistered for the call (an approver's
+    --by is refused under a session), registered again afterwards."""
+    code = REGISTERED[0]
+    register_me(None)
+    try:
+        return board(*args, stdin=stdin)
+    finally:
+        register_me(code)
+
+
+def alerts():
+    try:
+        return jread(os.path.join(HOME, "alerts.json"))
+    except (OSError, ValueError):
+        return {}
 
 
 class SessionPathTests(Base):
@@ -353,8 +379,8 @@ class SessionPathTests(Base):
         register_me(None)
 
     def take(self, session="API"):
-        rc, _, err = board("ticket", "take", "WEB-1", "--session", session, "--by", "local", "--no-comment",
-                           "--no-transition", "--no-assign")
+        rc, _, err = as_owner("ticket", "take", "WEB-1", "--session", session, "--by", "local", "--no-comment",
+                              "--no-transition", "--no-assign")
         self.assertEqual(rc, 0, err)
 
     def note(self, text="Build is green; opening the PR next."):
@@ -419,7 +445,7 @@ class SessionPathTests(Base):
     def test_released_take_ends_it(self):
         self.take("API")
         register_me("API")
-        board("ticket", "release", "WEB-1", "--by", "local")
+        as_owner("ticket", "release", "WEB-1", "--by", "local")
         rc, _, err = board("ticket", "transition", "WEB-1", "--session", "API")
         self.assertEqual(rc, 4, err)
         self.assertIn("not_your_ticket", err)
@@ -435,6 +461,152 @@ class SessionPathTests(Base):
         self.assertNotIn("Login button", out)
         rc, _, _ = board("task", "ls", "--viewer")
         self.assertEqual(rc, 2)
+
+
+class GuardTests(Base):
+    """`board ticket take|release|comment|transition|assign --by` speak for an approver: under an
+    agent session refused (exit 4, nothing sent or written, audited, a high alert, never the --by
+    value), except the operator's take of a take request an approver approved on the board."""
+
+    def tearDown(self):
+        register_me(None)
+
+    def guard_events(self):
+        return events(type="guard", action="impersonation")
+
+    def request(self, ref="tracker:WEB-1", session="API", by="local", status="answered", answer="approve"):
+        os.makedirs(os.path.join(HOME, "decisions"), exist_ok=True)
+        did = "d-1700000000000-%06x" % (len(files("decisions")) + 1)
+        with open(os.path.join(HOME, "decisions", did + ".json"), "w", encoding="utf-8") as fh:
+            json.dump({"id": did, "kind": "ticket_take_request", "from": "api", "status": status, "answer": answer,
+                       "answered_by": by, "request": {"ref": ref, "session": session, "key_name": "demo"}}, fh)
+        return did
+
+    def test_agent_session_refused_everywhere(self):
+        write_fleet(self.tr.port, approvers="[owner@example.com]")
+        cf = os.path.join(TMP, "g-note.txt")
+        with open(cf, "w") as fh:
+            fh.write("hi")
+        n = self.tr.count()
+        register_me("API")
+        for argv in (("take", "WEB-1", "--session", "API", "--by", "owner@example.com"),
+                     ("release", "WEB-1", "--by", "owner@example.com"),
+                     ("comment", "WEB-1", "--by", "owner@example.com", "--file", cf),
+                     ("transition", "WEB-1", "done", "--by", "owner@example.com"),
+                     ("assign", "WEB-1", "Alex Example", "--by", "owner@example.com")):
+            rc, _, err = board("ticket", *argv)
+            self.assertEqual(rc, 4, (argv, err))
+            self.assertIn("runs under an agent session (API)", err)
+            ev = self.guard_events()[-1]
+            self.assertEqual((ev["cmd"], ev["id"], ev["reason"], ev["session"]),
+                             ("ticket-" + argv[0], "WEB-1", "agent-session", "API"))
+            self.assertEqual(alerts()["guard:impersonation:ticket-%s:WEB-1" % argv[0]]["level"], "high")
+        self.assertNothingWritten()
+        self.assertEqual((self.tr.count(), self.tr.writes), (n, []), "nothing reached the tracker")
+        self.assertEqual(events(type="ticket"), [], "refused before the approver check: no ticket audit")
+        with open(os.path.join(HOME, "events.jsonl"), encoding="utf-8") as fh:
+            self.assertNotIn("owner@example.com", fh.read(), "the audit never carries --by")
+        self.assertNotIn("owner@example.com", json.dumps(alerts()), "the alert never carries --by")
+        register_me(None)
+        rc, _, err = board("ticket", "take", "WEB-1", "--session", "API", "--by", "owner@example.com", "--no-comment")
+        self.assertEqual(rc, 0, "the owner's terminal: " + err)
+
+    def test_operator_takes_an_approved_request_only(self):
+        register_me("BOARD")
+        rc, _, err = board("ticket", "take", "tracker:WEB-1", "--session", "API", "--by", "local", "--no-comment")
+        self.assertEqual(rc, 4, err)
+        self.assertIn("take request an approver approved", err)
+        self.assertEqual(self.guard_events()[-1]["reason"], "operator-form")
+        self.request(status="pending", answer=None)
+        self.request(answer="decline")
+        self.request(session="WEB")
+        self.request(by="someone@example.com")
+        rc, _, err = board("ticket", "take", "tracker:WEB-1", "--session", "API", "--by", "local", "--no-comment")
+        self.assertEqual(rc, 4, "pending, declined, another session or approver: not this take: " + err)
+        self.assertNothingWritten()
+        self.request()
+        rc, _, err = board("ticket", "take", "WEB-1", "--session", "API", "--by", "local", "--no-comment")
+        self.assertEqual(rc, 4, "the ref as the request stored it (provider:KEY), as the prompt says: " + err)
+        cf = os.path.join(TMP, "op-note.txt")
+        with open(cf, "w") as fh:
+            fh.write("my own words")
+        rc, _, err = board("ticket", "take", "tracker:WEB-1", "--session", "API", "--by", "local", "--comment-file", cf)
+        self.assertEqual((rc, self.guard_events()[-1]["reason"]), (4, "operator-form"), "never its own comment: " + err)
+        rc, out, err = board("ticket", "take", "tracker:WEB-1", "--session", "API", "--by", "LOCAL", "--no-comment")
+        self.assertEqual(rc, 0, err)
+        self.assertTrue(out.startswith("taken tracker:WEB-1 task "), out)
+        for argv in (("release", "WEB-1", "--by", "local"), ("transition", "WEB-1", "done", "--by", "local"),
+                     ("assign", "WEB-1", "Alex Example", "--by", "local")):
+            rc, _, err = board("ticket", *argv)
+            self.assertEqual((rc, self.guard_events()[-1]["reason"]), (4, "operator-form"), (argv, err))
+        self.assertEqual(jread(files("tickets/links")[0])["status"], "active")
+
+    def test_session_own_take_still_works(self):
+        as_owner("ticket", "take", "WEB-1", "--session", "API", "--by", "local", "--no-comment",
+                 "--no-transition", "--no-assign")
+        register_me("API")
+        rc, _, err = board("ticket", "transition", "WEB-1", "--session", "API")
+        self.assertEqual(rc, 0, err)
+        rc, _, err = board("ticket", "transition", "WEB-1", "--session", "WEB")
+        self.assertEqual(rc, 4, err)
+        self.assertIn("not_this_session", err)
+        self.assertEqual(self.guard_events(), [], "the --session path is checked by its own rule")
+
+    def test_done_from_is_this_session(self):
+        """`board ticket done --from CODE` under an agent session: CODE must be that session."""
+        done = os.path.join(HOME, "tickets", "done.jsonl")
+        register_me("API")
+        rc, _, err = board("ticket", "done", "WEB-1", "--title", "Login fixed", "--from", "WEB")
+        self.assertEqual(rc, 4, err)
+        self.assertIn("--from must be the session this runs in (API)", err)
+        self.assertFalse(os.path.exists(done), "nothing recorded")
+        ev = self.guard_events()[-1]
+        self.assertEqual((ev["cmd"], ev["id"], ev["reason"], ev["session"]), ("ticket-done", "WEB-1", "agent-session", "API"))
+        self.assertEqual(alerts()["guard:impersonation:ticket-done:WEB-1"]["level"], "warn")
+        rc, out, err = board("ticket", "done", "WEB-1", "--title", "Login fixed", "--from", "API")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("done WEB-1 recorded", out)
+        register_me(None)
+        rc, out, err = board("ticket", "done", "WEB-2", "--title", "Second", "--from", "WEB")
+        self.assertEqual(rc, 0, "the owner's terminal names any session: " + err)
+
+    def test_handed_parent_never_hides_the_session(self):
+        """A pid handed in (BOARD_CLI_PARENT, gone: bin/board no longer passes one) never moves the
+        walk above the session: cli.py run directly with this test's parent (above the registered
+        test process) or an unrelated pid is still refused."""
+        register_me("API")
+        other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        try:
+            for pid in (os.getppid(), other.pid):
+                env = dict(os.environ, BOARD_CLI_PARENT=str(pid))
+                for argv in (("take", "WEB-1", "--session", "API", "--by", "local", "--no-comment"),
+                             ("done", "WEB-1", "--title", "Login fixed", "--from", "WEB")):
+                    p = subprocess.run([sys.executable, os.path.join(REPO, "lib", "tickets", "cli.py")] + list(argv),
+                                       capture_output=True, text=True, env=env, timeout=60)
+                    self.assertEqual(p.returncode, 4, (pid, argv, p.stderr))
+        finally:
+            other.kill()
+            other.wait()
+        self.assertNothingWritten()
+        self.assertFalse(os.path.exists(os.path.join(HOME, "tickets", "done.jsonl")))
+
+    def test_check_failure_refuses(self):
+        """The guard itself failing (here: act_guard raises) refuses too, said as such, with its own
+        event and alert (guard:check-failed:...), never an impersonation."""
+        register_me("API")
+        p = subprocess.run([sys.executable, "-c", "import runpy, sys; sys.path.insert(0, sys.argv[1]); import committee; "
+                            "committee.act_guard = lambda *a, **k: 1 / 0; sys.argv = sys.argv[2:]; "
+                            "runpy.run_path(sys.argv[0], run_name='__main__')",
+                            os.path.join(REPO, "lib"), os.path.join(REPO, "lib", "tickets", "cli.py"),
+                            "comment", "WEB-1", "--by", "local", "--file", os.devnull],
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.returncode, 4, p.stderr)
+        self.assertIn("the guard check failed (ZeroDivisionError)", p.stderr)
+        (ev,) = events(type="guard", action="check-failed")
+        self.assertEqual((ev["cmd"], ev["id"]), ("ticket-comment", "WEB-1"))
+        self.assertEqual(alerts()["guard:check-failed:ticket-comment:WEB-1"]["level"], "high")
+        self.assertEqual(self.guard_events(), [])
+        self.assertEqual(self.tr.writes, [])
 
 
 class PageSyncTests(unittest.TestCase):
@@ -582,6 +754,27 @@ class RouteTests(Base):
         self.assertEqual((st, r["error"]), (409, "not_taken"))
         st, r = self.post("/api/tickets/take", {"ref": "WEB-1", "session": "NOPE"})
         self.assertEqual((st, r["error"]), (400, "unknown_session"))
+
+    def test_agent_client_refused(self):
+        """On the loopback listener, a client under an agent session may not take or write a ticket
+        for an approver (403 agent_session, audited, nothing sent or written)."""
+        n = self.tr.count()
+        register_me("API")
+        try:
+            st, out = self.post("/api/tickets/take", {"ref": "WEB-1", "session": "API"})
+            self.assertEqual((st, out["error"]), (403, "agent_session"))
+            for op, body in (("comment", {"text": "hi"}), ("transition", {"to": "done"}),
+                             ("assign", {"who": "Alex Example"}), ("release", {})):
+                st, out = self.post("/api/tickets/WEB-1/" + op, body)
+                self.assertEqual((st, out["error"]), (403, "agent_session"), op)
+        finally:
+            register_me(None)
+        self.assertNothingWritten()
+        self.assertEqual((self.tr.count(), self.tr.writes), (n, []))
+        self.assertEqual(sorted(e["action"] for e in events(type="serve", result="refused")),
+                         ["ticket-assign", "ticket-comment", "ticket-release", "ticket-take", "ticket-transition"])
+        st, out = self.post("/api/tickets/take", {"ref": "WEB-1", "session": "API", "comment": False})
+        self.assertEqual(st, 200, "the owner's browser: %s" % out)
 
     def test_state_hides_ticket_text_from_viewers(self):
         """Q3: a take puts the tracker's title in the task, the session's `task` and the relay

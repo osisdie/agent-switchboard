@@ -23,11 +23,15 @@
 #                                              as noted, a thread note says so; WHO must be an
 #                                              owner; refused under a Claude Code session (exit 4)
 #   board mark ID relayed|stale|timeout|unauthorized [--reason CODE]
-#                                              set a decision's status
+#                                              set a decision's status (under an agent session:
+#                                              only the operator, relayed|stale on an answered
+#                                              decision; anyone else exit 4)
 #   board resolve ID --in-pane --from CODE|--by WHO [--note-file F]
 #                                              close a board ask that was answered in the pane
 #                                              (status answered_in_pane): the asking session
-#                                              itself, or an approver
+#                                              itself, or an approver (--by: never under an agent
+#                                              session, exit 4; board-serve's child and the
+#                                              owner's terminal only)
 #   board task new --owner CODE "title"|--title-file PATH [--stage S] [--ticket TRACKER:KEY [--ticket-url URL]]
 #                                              create a task, print its id
 #   board task stage ID STAGE [--artifact key=ref]... move a task to a stage
@@ -61,7 +65,9 @@
 #                                              answer an AskUserQuestion picker (pane question)
 #                                              with the approver's recorded answer, same checks
 #   board notify "text"                        send a Slack message (SLACK_WEBHOOK_URL)
-#   board ack [--by WHO] KEY [KEY...]          acknowledge alerts (board-notify ack; glob ok)
+#   board ack [--by WHO] KEY [KEY...]          acknowledge alerts (board-notify ack; glob ok);
+#                                              one that reaches a guard:* alert: exit 4 under an
+#                                              agent session (nothing acked)
 #   board mute CHANNEL|all [--for 1h|--until HH:MM|ISO] [--include-urgent] [--by WHO]
 #   board unmute CHANNEL|all [--by WHO]
 #   board mute status [--json]                 pause push channels (urgent breaks through
@@ -99,6 +105,8 @@
 #   board advise ls [--all] [--json] | show ID [--json]
 #   board advise digest --from BOARD [CODE] [--json] | sent --from BOARD DIGEST_ID...
 #   board advise relay --from BOARD [ID] [--json] | decided [--json]
+#                                              (digest, sent, relay: the operator only, found by
+#                                              process ancestry; anyone else exit 4)
 #                                              committee advice on a pending board ask while the
 #                                              owner is away; BOARD batches a low-priority digest.
 #                                              Once the owner opts in (`board away decisions
@@ -136,6 +144,8 @@
 #                                              highlight moved and re-checked before each Enter
 #                                              (fleet.yaml account_switch); nothing sent otherwise
 #   board message send --to CODE|triage|all [--by WHO] [--attach IMAGE]... "text"|-
+#                                              the owner (refused under an agent session, exit 4:
+#                                              a session answers with board message reply):
 #                                              create a board message (screened by the secret
 #                                              guard: a secret request is held, not relayed;
 #                                              triage: BOARD routes it; askers: never all;
@@ -177,9 +187,12 @@
 #   board ticket comment REF --session CODE --file F | transition REF --session CODE
 #                                              the session's own taken ticket (from inside it)
 #                                              tracker tickets (fleet.yaml tickets.trackers; REF is
-#                                              KEY or tracker:KEY); writes and take: approvers only
+#                                              KEY or tracker:KEY); writes and take: approvers only;
+#                                              --by under an agent session: exit 4, except the
+#                                              operator's take of an approved take request
 #   board ticket done REF --title T --from CODE [--url URL] [--note N] | done --list [--limit N] [--json]
 #                                              a finished ticket for the board's Done tickets list
+#                                              (under an agent session --from is that session)
 #   board release REPO TAG --from CODE [--commit SHA] [--note N] [--url URL] [--migrations N]
 #   board release env REPO ENV TAG --from CODE [--note N] | --list [--history [--limit N]] [--json]
 #                                              what a repo released and what runs in each
@@ -211,7 +224,10 @@
 #             option to `away status`; `answer --option N` whose label is not ANSWER),
 #             3 press refused: screen/state mismatch (no keys sent),
 #             4 refused: not authorized (answer: not an approver, or under an agent session that is
-#             not the operator relaying with --answer-file; press: no approver's answer;
+#             not the operator relaying with --answer-file; mark, resolve --by, ticket --by,
+#             advise digest|sent|relay, ack of a guard:* alert, ticket done --from: under an agent
+#             session not entitled to it (docs/contract.md,
+#             "Who may act for someone else"); press: no approver's answer;
 #             consensus: not a participant, or --from is not this tmux session;
 #             discuss: --from is not the session this runs in),
 #             5 press stopped part-way (free text: some keys sent, Enter not pressed),
@@ -394,7 +410,11 @@ sub_usage() {  # sub_usage COMMAND [SUBCOMMAND]
         echo "  anything else (e.g. \"request changes\") records the gate as rejected." ;;
     mark) echo "usage: board mark ID relayed|stale|timeout|unauthorized [--reason CODE]"
         echo "  CODE (why an answer was not delivered, shown on the board): screen, partial, partial_box, moved_on,"
-        echo "  timeout, not_approver, unknown_session, operator, config" ;;
+        echo "  timeout, not_approver, unknown_session, operator, config"
+        echo "  Under an agent session: only the operator (BOARD or operator.json's operator_session, by process"
+        echo "  ancestry), and only relayed or stale on a decision that is answered; anyone else: exit 4, nothing"
+        echo "  changed, audited, a high alert (guard:impersonation:mark:ID). board-serve's child and the owner's"
+        echo "  terminal: any mark." ;;
     resolve) echo "usage: board resolve ID --in-pane --from CODE|--by WHO [--note-file F]"
         echo "  close a board ask (kind question, not a gate) that was answered in the session's pane or"
         echo "  another session: status answered_in_pane (final). A pane question (an AskUserQuestion"
@@ -402,8 +422,11 @@ sub_usage() {  # sub_usage COMMAND [SUBCOMMAND]
         echo "  asking session itself: must equal the ask's from, and this command must run inside that"
         echo "  session (its registered Claude process is an ancestor; fails closed). This guards against"
         echo "  honest mistakes, not a security boundary (same-user trust); where it cannot tell (no /proc,"
-        echo "  a sandbox with its own pid namespace) it refuses: use --by;"
-        echo "  --by: an approver. Exit 4 for anyone else. The note (one file, <= 500 chars) goes"
+        echo "  a sandbox with its own pid namespace) it refuses: then the owner closes it with --by, on the board or"
+        echo "  in the owner's own terminal;"
+        echo "  --by: an approver, from the owner's terminal or the board (board-serve's child); never under an"
+        echo "  agent session, the operator included (exit 4, nothing changed, audited without --by, a high alert"
+        echo "  guard:impersonation:resolve:ID). Exit 4 for anyone else. The note (one file, <= 500 chars) goes"
         echo "  through the secret guard: scrubbed, and refused (exit 6) when it asks for a secret value." ;;
     press) echo "usage: board press CODE allow|deny --expect TOOL_USE_ID [--allow-truncated]"
         echo "       board press CODE answer --expect TOOL_USE_ID"
@@ -469,7 +492,9 @@ sub_usage() {  # sub_usage COMMAND [SUBCOMMAND]
         echo "  last 7 days. --json the board view, --mirror the meta/pomodoro document for the Artifact." ;;
     ack) echo "usage: board ack [--by WHO] KEY [KEY...]"
         echo "  stop escalation of open alerts (board-notify ack). KEY may be a glob: 'session:API:*'"
-        echo "  ('*' = every open alert). --by is recorded as acked_by (default: cli)." ;;
+        echo "  ('*' = every open alert). --by is recorded as acked_by (default: cli)."
+        echo "  A call that reaches a guard:* alert (the board's own guard alerts) is refused under an agent"
+        echo "  session, the operator included: exit 4, nothing acked, audited, a high alert" ;;
     notify) echo "usage: board notify [--link ID|root] \"text\""
         echo "  post to SLACK_WEBHOOK_URL (env or <config dir>/.env); silent no-op when unset"
         echo "  --link appends the board link (BOARD_PUBLIC_URL / fleet.yaml board_url) that opens"
@@ -608,7 +633,7 @@ sub_usage() {  # sub_usage COMMAND [SUBCOMMAND]
         echo "  was printed and not recorded as sent is not due again until that digest expires (30 min)." ;;
     "advise ls") echo "usage: board advise ls [--all] [--json]   (default: open, plus frozen in the last 24 h)" ;;
     "advise show") echo "usage: board advise show ID [--json]" ;;
-    "advise digest") echo "usage: board advise digest --from BOARD [CODE] [--json]   (the operator only; one block per session: '== CODE DIGEST_ID N item(s): IDS', then the message)" ;;
+    "advise digest") echo "usage: board advise digest --from BOARD [CODE] [--json]   (the operator only, found by process ancestry under an agent session; one block per session: '== CODE DIGEST_ID N item(s): IDS', then the message)" ;;
     "advise sent") echo "usage: board advise sent --from BOARD DIGEST_ID...   (the operator only; exit 1: not printed in the last 30 minutes)" ;;
     "advise relay") echo "usage: board advise relay --from BOARD [ID] [--json]   (the operator only; '== ID ASKER [red-line|production-gate]', then the exact [BOARD decision] line; after sending: board mark ID relayed)" ;;
     "advise decided") echo "usage: board advise decided [--json]   (committee decisions of the last 7 days)" ;;
@@ -919,6 +944,38 @@ answer_guard() {
     echo "board answer: refused — this runs under an agent session (${sess:-unregistered}); only the owner answers (on the board, or in the owner's own terminal), and the operator relays Artifact answers; nothing recorded" >&2
   fi
   exit 4
+}
+
+# act_guard CMD TARGET OPERATOR_FORM [--operator-as CODE] [--board ID] — a command that acts for
+# someone else (an approver's --by, a decision mark, the operator's own advice commands) must not run
+# under an agent session that is not entitled to it (lib/committee.py act_guard, the rule of
+# answer_guard above). Allowed: board-serve's own child, no Claude Code ancestor (the owner's
+# terminal), or the operator (found by process ancestry, never by a claimed code) when
+# OPERATOR_FORM is 1 (the form the operator runs). Returns 0 when allowed; 4 when refused, with
+# ACT_GUARD_REASON and ACT_GUARD_SESSION set (committee.py has already audited it and raised the
+# high alert guard:impersonation:CMD:TARGET; the caller says why and exits 4, nothing written). The
+# check itself failing: exit 4 here, its own event and alert. Never passes --by on.
+ACT_GUARD_REASON="" ACT_GUARD_SESSION=""
+act_guard() {
+  local cmd="$1" target="$2" opf="$3" out rc
+  shift 3
+  local args=(act-guard "$cmd" "$target" --parent "$PPID")
+  [ "$opf" = 1 ] && args+=(--operator-form)
+  out="$(python3 "$REPO/lib/committee.py" "${args[@]}" "$@" 2>/dev/null)"; rc=$?
+  [ "$rc" = 0 ] && return 0
+  if [ "$rc" != 4 ]; then
+    log_event "$(jq -cn --arg c "$cmd" --arg id "$target" --argjson rc "$rc" --argjson now "$(now_ms)" \
+      '{ts: $now, type: "guard", action: "check-failed", cmd: $c, id: $id, result: "refused", rc: $rc}')"
+    "$REPO/bin/board-notify" send --level high --key "guard:check-failed:$cmd:$target" \
+      --title "The board $cmd guard check failed" \
+      --body "board $cmd refused, nothing recorded: the agent-session check could not run (exit $rc)" >/dev/null 2>&1 || true
+    echo "board $cmd: refused — the guard check failed (exit $rc); nothing recorded. Do it on the board, or try again" >&2
+    exit 4
+  fi
+  ACT_GUARD_REASON="${out%% *}" ACT_GUARD_SESSION=""
+  [ "$out" != "$ACT_GUARD_REASON" ] && ACT_GUARD_SESSION="${out#* }"
+  [ -n "$ACT_GUARD_REASON" ] || ACT_GUARD_REASON="unknown"
+  return 4
 }
 
 cmd_answer() {
@@ -1338,6 +1395,13 @@ cmd_resolve() {
   fi
   local f; f="$(dec_path "$id")"
   [ -f "$f" ] || die "no such decision: $id"
+  # --by speaks for an approver: never from an agent session (the operator included), only from
+  # board-serve's child (its Resolve button) or the owner's terminal; refused before anything is
+  # written or audited with --by. --from is checked below (this session, by ancestry).
+  if [ -n "$by" ] && ! act_guard resolve "$id" 0 --board "$id"; then
+    echo "board resolve: refused — --by speaks for an approver, and this runs under an agent session (${ACT_GUARD_SESSION:-unregistered}); a session closes only its own ask, with --from; nothing changed" >&2
+    exit 4
+  fi
   local now; now="$(now_ms)"
   audit_resolve() {  # audit_resolve RESULT [REASON]
     log_event "$(jq -cn --argjson now "$now" --arg id "$id" --arg from "$from" --arg by "$by" --arg r "$1" --arg why "${2:-}" \
@@ -1427,6 +1491,25 @@ cmd_mark() {
     case "$code" in screen|partial|partial_box|moved_on|timeout|not_approver|unknown_session|operator|config) ;; *) sub_usage mark >&2; exit 2 ;; esac
   fi
   [ -f "$(dec_path "$id")" ] || die "no such decision: $id"
+  # A mark can hide someone else's decision: under an agent session only board-serve's child and the
+  # operator, and the operator only marking relayed or stale a decision that is answered (after its
+  # relay, or giving it up; the same status again is a no-op), as prompts/board-operator.md says.
+  # A permission prompt or a pane question that board press answers is marked relayed by the press
+  # itself: the operator only gives one up (stale). A pane question relayed as a message (relay
+  # "operator") is marked relayed like any question.
+  local opf=0 cur_st pressed
+  cur_st="$(jq -r '.status // ""' "$(dec_path "$id")" 2>/dev/null)"
+  pressed="$(jq -r '(.kind == "permission") or ((.source // "") == "pane" and (.relay // "") != "operator")' "$(dec_path "$id")" 2>/dev/null)"
+  case "$st" in relayed|stale) { [ "$cur_st" = answered ] || [ "$cur_st" = "$st" ]; } && opf=1 ;; esac
+  [ "$st" = relayed ] && [ "$pressed" = true ] && opf=0
+  if ! act_guard mark "$id" "$opf" --board "$id"; then
+    if [ "$ACT_GUARD_REASON" = operator-form ]; then
+      echo "board mark: refused — the operator marks a decision relayed or stale only once it is answered (after relaying it, or giving it up), and a permission prompt or a pane question board press answers only stale; $id is ${cur_st:-unknown}; nothing changed" >&2
+    else
+      echo "board mark: refused — this runs under an agent session (${ACT_GUARD_SESSION:-unregistered}); only the owner, board-serve and the operator mark decisions; nothing changed" >&2
+    fi
+    exit 4
+  fi
   # Board code settles these itself (lib/owner_call.py, lib/desk.py): a mark would end an owner's
   # call or a forward card without its thread ever hearing back.
   case "$(jq -r '.kind // ""' "$(dec_path "$id")")" in
@@ -3150,6 +3233,16 @@ adv_operator() {
     exit 4
   fi
   self_check "$1" "$2" "" advise
+  # inside tmux or not: under an agent session, the operator's own session, by process ancestry
+  # (its registry entry's tmux session), and that same code; never a claimed one
+  if ! act_guard advise "$2" 1 --operator-as "$1"; then
+    if [ "$ACT_GUARD_REASON" = operator-form ]; then
+      echo "board advise: refused — the operator runs $2 with its own code (--from ${ACT_GUARD_SESSION:-?}); nothing printed or recorded" >&2
+    else
+      echo "board advise: refused — $2 is the operator's, and this runs under another agent session (${ACT_GUARD_SESSION:-unregistered}); nothing printed or recorded" >&2
+    fi
+    exit 4
+  fi
 }
 
 cmd_advise() {

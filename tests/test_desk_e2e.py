@@ -25,6 +25,28 @@ import tempfile
 import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+
+
+def registry_without_me(tmp):
+    """A copy of the Claude Code session registry without the entries of this process's ancestors
+    (an agent session this test may run from), so `board message send` passes the act guard in the
+    committee's test mode while the desk's entry stays. Refreshed on every call."""
+    src = os.environ.get("CLAUDE_SESSIONS_DIR") or os.path.join(os.path.expanduser("~"), ".claude", "sessions")
+    mine, pid = set(), os.getpid()
+    while pid > 1:
+        mine.add(pid)
+        try:
+            with open("/proc/%d/stat" % pid) as fh:
+                pid = int(fh.read().rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            break
+    dst = os.path.join(tmp, "sessions-without-me")
+    shutil.rmtree(dst, ignore_errors=True)
+    os.makedirs(dst)
+    for n in os.listdir(src) if os.path.isdir(src) else []:
+        if n.endswith(".json") and n[:-5].isdigit() and int(n[:-5]) not in mine:
+            shutil.copy(os.path.join(src, n), dst)
+    return dst
 VERBOSE = "-v" in sys.argv[1:]
 TOKEN = "e2e-" + os.urandom(8).hex()
 passed = failed = 0
@@ -83,8 +105,9 @@ def main():
     fake = subprocess.Popen([sys.executable, os.path.join(REPO, "tests", "fake_anthropic.py"), str(port), log, repo, TOKEN],
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
-    def run(*args, inp=None):
-        return subprocess.run(list(args), env=env, input=inp, capture_output=True, text=True, timeout=120)
+    def run(*args, inp=None, extra=None):
+        return subprocess.run(list(args), env=dict(env, **(extra or {})), input=inp, capture_output=True, text=True,
+                              timeout=120)
 
     def pane():
         return run("tmux", "capture-pane", "-p", "-t", "DESKE2E").stdout
@@ -99,7 +122,11 @@ def main():
 
     def ask(text):
         run(sys.executable, os.path.join(REPO, "lib", "desk.py"), "tick")    # the ticker's heartbeat
-        out = run(os.path.join(REPO, "bin", "board"), "message", "send", "--to", "API", "--by", "ann@example.com", inp=text)
+        # board message send refuses under an agent session (lib/committee.py act_guard): this send
+        # runs in the committee's test mode (only the registry counts) with the registry minus the
+        # sessions this test runs under, so the desk's own entry still routes the message to it
+        out = run(os.path.join(REPO, "bin", "board"), "message", "send", "--to", "API", "--by", "ann@example.com", inp=text,
+                  extra={"BOARD_COMMITTEE_TEST": "1", "CLAUDE_SESSIONS_DIR": registry_without_me(tmp)})
         return out.stdout.split()[:2]
 
     def tick_until(mid, states, secs=90):

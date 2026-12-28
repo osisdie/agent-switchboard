@@ -75,6 +75,8 @@ shows the human a board and relays their answers.
   own session: `board ticket comment <TRACKER>:<KEY> --session <CODE> --file <file>` (text written
   with my file-writing tool) and `board ticket transition <TRACKER>:<KEY> --session <CODE>`.
   **I never pass someone else's identity in `--by`**: `--by` is for the approver acting themselves.
+  From my session the board refuses it anyway (`board ticket ... --by`, `board resolve --by`,
+  `board mark`: exit 4, nothing written, a high alert to the owner).
   (`--session` keeps honest sessions apart; like `--by` and `--from` it trusts the local session
   registry, so it is not a guard against a hostile process on this machine.) The harness's own gates before the
   PR is opened (plan sign-off and so on) are covered by the take. It does **NOT** authorize:
@@ -129,7 +131,8 @@ shows the human a board and relays their answers.
 - **When I move a ticket to done in the tracker**, I also run `board ticket done <KEY> --title
   "<title>" --from <CODE>` (with `--url <https link>` and `--note "<short>"` when I have them), so
   the board's "Done tickets" list shows it. The same KEY again within 24 h is ignored, so a repeat
-  is harmless. It records only; it never closes anything on the tracker.
+  is harmless. `--from` is my own code, run from my own session (the board checks it by process
+  ancestry; another code is refused, exit 4). It records only; it never closes anything on the tracker.
 - **Before I start a poll, a watch or a loop** (a background shell, Monitor, cron or `/loop`), I run
   `board bg check '<what>'`; if another session already runs it, I ask that session instead of
   starting my own. A `[board bg] possible duplicate: …` message is information: stopping mine is my call.

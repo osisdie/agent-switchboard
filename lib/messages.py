@@ -23,6 +23,8 @@ key issued to one, may not send to "all": refused with asker_no_all, audited.
 
 CLI (bin/board message ...):
   messages.py send --to CODE|triage|all [--by WHO] [--attach IMAGE]... [TEXT|--file PATH]
+                                                          the owner's terminal or board-serve only
+                                                          (send_guard: exit 4 under an agent session);
                                                           create a message; prints its id and
                                                           status (new|held); exit 0. --attach: an
                                                           image (PNG/JPEG/GIF/WebP, lib/uploads.py)
@@ -811,6 +813,31 @@ def _discard(home, atts):
 OWNER_CALL_OPTIONS = ("I'll handle it", "Pass it to a session", "Decline (say why)")   # lib/owner_call.py OPTIONS
 
 
+def send_guard(home, to):
+    """`board message send` speaks as the owner (--by, default "local") or as an API key (--api-key):
+    under an agent session it is refused (lib/committee.py act_guard): only the owner's terminal
+    and board-serve's child (/api/v1, which checked the key) send. bin/board execs this module, so
+    its parent is bin/board's caller: board-serve, or what runs bin/board. A refusal is audited and
+    alerted (guard:impersonation:message-send:TO) without the --by value or the text; the check
+    failing refuses too. A session answers a message with `board message reply`."""
+    committee = None
+    try:
+        import committee  # noqa: PLC0415 - lib/committee.py
+        ok, via, found = committee.act_guard(home, os.getppid())
+    except Exception as exc:  # noqa: BLE001 - fail closed, said as such
+        if committee is not None:
+            committee.refuse_check_failed(home, "message-send", to, type(exc).__name__)
+        sys.stderr.write("board message: refused — the guard check failed (%s); nothing sent\n" % type(exc).__name__)
+        return False
+    if ok:
+        return True
+    sess = committee.refuse_impersonation(home, "message-send", to, via, found)
+    sys.stderr.write("board message: refused — send speaks as the owner (or an API key), and this runs under an "
+                     "agent session (%s); the owner sends on the board; a session answers with board message "
+                     "reply; nothing sent\n" % (sess or "unregistered"))
+    return False
+
+
 def main(argv):
     import argparse
     ap = argparse.ArgumentParser(prog="board message", description="board messages through the secret guard")
@@ -856,6 +883,8 @@ def main(argv):
     home = fleet.ensure_home()
     try:
         if args.cmd == "send":
+            if not send_guard(home, args.to):
+                return 4
             api = None
             if args.api_key:
                 import apikeys  # noqa: WPS433

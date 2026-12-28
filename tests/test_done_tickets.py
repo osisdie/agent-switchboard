@@ -33,6 +33,9 @@ CONF = os.path.join(TMP, "config")
 os.environ["BOARD_HOME"] = HOME
 os.environ["BOARD_CONFIG_DIR"] = CONF
 os.environ["CLAUDE_SESSIONS_DIR"] = os.path.join(TMP, "sessions")
+# `board ticket ... --by` refuses under an agent session (lib/committee.py act_guard): the committee's
+# test mode (a board home under /tmp, a registry of its own) keeps this runnable from one.
+os.environ.setdefault("BOARD_COMMITTEE_TEST", "1")
 os.environ["CLAUDE_JSON"] = os.path.join(TMP, "no-claude.json")
 os.environ["ALERT_DESKTOP"] = "0"
 for k in list(os.environ):

@@ -28,6 +28,10 @@ usage: board ticket get REF [--refresh] [--json]
   release     end an active take; the session is told.
   comment     post the file's text (scrubbed, plus the footer); transition / assign: the tracker's
               configured write. All writes: WHO must be in approvers.
+  --by        speaks for an approver: refused (exit 4, nothing sent or written, audited, a high
+              alert) when this runs under an agent session, except the operator's take of a take
+              request an approver approved on the board (its request.ref, request.session and
+              answered_by; no --comment-file). The owner runs these in a terminal, or on the board.
   --session   the session that holds an active take of the ticket, run from inside that session
               (its registered Claude process must be an ancestor of this command): a progress
               comment (footer "(via agent-switchboard, session CODE)") or the move to the tracker's
@@ -38,13 +42,15 @@ usage: board ticket get REF [--refresh] [--json]
               scrubbed and cut to 200 characters, the url must be https, without a user or
               password, at most 500 bytes; a url that is only an origin (https://host) is not
               stored (a warning, exit 0). The same KEY again within 24 h is a duplicate: nothing
-              is written, exit 0.
+              is written, exit 0. Under an agent session CODE must be that session (found by
+              process ancestry; an alias counts), else exit 4, nothing recorded, audited.
               --list: the newest first (default 20, at most 100).
 
 Exit codes: 0 ok, 1 error (upstream, auth, unconfigured, already taken, not taken; doctor: a
             tracker has problems; show: no active take), 2 usage, bad or unknown ref, ambiguous
             ref (candidates on stderr), bad value, unknown session, 3 not found, 4 not an approver
-            (--session: not this session, or it holds no active take of the ticket),
+            (--session: not this session, or it holds no active take of the ticket; --by: under
+            an agent session),
             5 rate limited (retry_after on stderr).
 """
 import json
@@ -184,11 +190,96 @@ def cmd_show(args):
     return 0 if active else 1
 
 
+class Refused(Exception):
+    """act_guard refused a `--by` write (already audited and alerted); exit 4, nothing written."""
+
+
+def operator_take(home, ref, session, by):
+    """The operator's form of `board ticket take` (prompts/board-operator.md, "Take requests from the
+    API"): an approver approved a ticket_take_request on the board, and the take names exactly its
+    request.ref, request.session and answered_by. Anything else is not the operator's to run."""
+    import glob  # noqa: PLC0415
+    want = str(by or "").strip().lower()
+    for path in glob.glob(os.path.join(home, "decisions", "*.json")):
+        try:
+            with open(path, encoding="utf-8") as fh:
+                d = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        req = d.get("request") if isinstance(d, dict) else None
+        if not isinstance(req, dict) or d.get("kind") != "ticket_take_request" or d.get("status") != "answered" \
+                or str(d.get("answer") or "").strip().lower() != "approve":
+            continue
+        if req.get("ref") == ref and req.get("session") == session and want \
+                and str(d.get("answered_by") or "").strip().lower() == want:
+            return True
+    return False
+
+
+def by_guard(action, ref, operator_form=False):
+    """A `--by` write speaks for an approver: refused under an agent session unless it is the
+    operator in its own form (lib/committee.py act_guard). Refusals are audited and alerted
+    (guard:impersonation:ticket-ACTION:REF) without the --by value; the check failing refuses too."""
+    home = fleet.ensure_home()
+    what = "ticket-" + action
+    committee = None
+    try:
+        import committee  # noqa: PLC0415 - lib/committee.py
+        ok, via, found = committee.act_guard(home, None, operator_form)
+    except Exception as exc:  # noqa: BLE001 - fail closed, said as such
+        if committee is not None:
+            committee.refuse_check_failed(home, what, ref, type(exc).__name__)
+        sys.stderr.write("board ticket: refused — the guard check failed (%s); nothing sent or written\n" % type(exc).__name__)
+        raise Refused() from None
+    if ok:
+        return
+    sess = committee.refuse_impersonation(home, what, ref, via, found)
+    if via == "operator-form":
+        sys.stderr.write("board ticket: refused — the operator runs only `board ticket take` for a take request an "
+                         "approver approved on the board (its ref, session and answered_by; no --comment-file); "
+                         "nothing sent or written\n")
+    else:
+        sys.stderr.write("board ticket: refused — --by speaks for an approver, and this runs under an agent session "
+                         "(%s); approvers act on the board; a session uses --session for its own take; nothing sent "
+                         "or written\n" % (sess or "unregistered"))
+    raise Refused()
+
+
+def from_guard(home, ref, code):
+    """`board ticket done --from CODE` under an agent session: CODE must be the session this runs in
+    (lib/committee.py caller_session, by ancestry; an alias counts as its code), never only what it
+    claims. The owner's terminal (no agent ancestor) may name any session; board-serve never runs
+    this. The walk starts at this process's parent (bin/board's subshell), never at a pid it is
+    told. Refused: audited and a warn alert (guard:impersonation:ticket-done:REF), never CODE."""
+    committee = None
+    try:
+        import committee  # noqa: PLC0415 - lib/committee.py
+        start = os.getppid()
+        if not committee.agent_ancestor(home, start=start):
+            return True
+        found = committee.caller_session(home, start=start)
+        m, _codes = committee.canon_map()
+        if found and committee.canon(m, found) == committee.canon(m, code):
+            return True
+    except Exception as exc:  # noqa: BLE001 - fail closed, said as such
+        if committee is not None:
+            committee.refuse_check_failed(home, "ticket-done", ref, type(exc).__name__)
+        sys.stderr.write("board ticket: refused — the guard check failed (%s); nothing recorded\n" % type(exc).__name__)
+        return False
+    sess = committee.refuse_impersonation(home, "ticket-done", ref, "agent-session", found, level="warn")
+    sys.stderr.write("board ticket: refused — --from must be the session this runs in (%s); a session reports only "
+                     "its own done tickets; nothing recorded\n" % (sess or "unregistered"))
+    return False
+
+
 def cmd_take(args):
     (ref,), fl, op = parse(args, flags=("--json", "--no-comment", "--no-transition", "--no-assign"),
                            opts=("--session", "--by", "--comment-file"))
     if "--session" not in op or "--by" not in op or ("--comment-file" in op and "--no-comment" in fl):
         raise Usage()
+    # the operator's form never carries its own comment text (the tracker's take.comment, or none)
+    by_guard("take", ref, "--comment-file" not in op
+             and operator_take(fleet.ensure_home(), ref, op["--session"], op["--by"]))
     text = read_file(op["--comment-file"]) if "--comment-file" in op else None
     r = writes.take(ref, op["--session"], op["--by"], via="cli", comment_text=text,
                     do_comment="--no-comment" not in fl, do_transition="--no-transition" not in fl,
@@ -206,6 +297,7 @@ def cmd_release(args):
     (ref,), _, op = parse(args, opts=("--by",))
     if "--by" not in op:
         raise Usage()
+    by_guard("release", ref)
     r = writes.release(ref, op["--by"], via="cli")
     print("released %s:%s message %s" % (r["link"]["provider"], r["link"]["key"], r["msg_id"]))
     return 0
@@ -218,11 +310,13 @@ def cmd_write(cmd, args):
         (ref,), _, op = parse(args, opts=("--by", "--file"))
         if "--by" not in op or "--file" not in op:
             raise Usage()
+        by_guard(cmd, ref)
         r = writes.comment(ref, read_file(op["--file"]), op["--by"], via="cli")
     else:
         (ref, value), _, op = parse(args, opts=("--by",), npos=2)
         if "--by" not in op:
             raise Usage()
+        by_guard(cmd, ref)
         r = getattr(writes, cmd)(ref, value, op["--by"], via="cli")
     t = r.get("ticket")
     print("ok %s%s" % (cmd, " -> %s (%s)" % (t.get("status"), t.get("status_category")) if t else ""))
@@ -282,6 +376,8 @@ def cmd_done(args):
                          "fleet.yaml has a ticket link template\n")
         op.pop("--url")
     home = fleet.ensure_home()
+    if not from_guard(home, ref, op["--from"]):
+        return 4
     if not writes.known_session(home, op["--from"]):
         sys.stderr.write("board ticket: unknown_session: --from %s is not a session on this board (fleet.yaml or the "
                          "snapshot)\n" % fleet.safe_text(op["--from"])[:64])
@@ -320,6 +416,8 @@ def main(argv):
     except Usage:
         usage(sys.stderr)
         return 2
+    except Refused:
+        return 4
     except TicketError as exc:
         return fail(exc)
 

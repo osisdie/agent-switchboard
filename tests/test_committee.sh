@@ -484,7 +484,7 @@ yes = [(["claude", "-r"], None), (["/opt/node/bin/claude.exe", "--agent-id", "x"
        (["node", "--agent-id", "x"], "/usr/lib/node_modules/@anthropic-ai/claude-code-linux-x64/bin/claude-bin")]
 print(",".join(str(c._claude_argv(a, e)) for a, e in no) + "|" + ",".join(str(c._claude_argv(a, e)) for a, e in yes))' "$REPO/lib")" \
   "False,False,False,False,False,False|True,True,True,True,True,True,True,True"
-eq "  answer_guard walks from the parent up, never itself" "$(env -u BOARD_COMMITTEE_TEST python3 -c 'import os, sys; sys.path.insert(0, sys.argv[1]); import committee as c
+eq "  answer_guard walks from its own parent up, never itself" "$(env -u BOARD_COMMITTEE_TEST python3 -c 'import os, sys; sys.path.insert(0, sys.argv[1]); import committee as c
 c._registered = lambda home, pid: None
 me = os.getpid()
 c._is_claude = lambda pid: pid == me       # this helper looks like Claude Code (a path holding "claude")
@@ -520,6 +520,149 @@ for i, name in enumerate(("tasks", "events.jsonl", "alerts.json", "messages", "a
     out.append(c.test_mode(h))
 out.append(c.test_mode(os.path.join(sys.argv[3], ".no-such-board")))
 print(",".join(map(str, out)))' "$REPO/lib" "$T" "$REPO")" "True,False,False,False,False,False,False"
+# ---------------------------------------------------------------- mark, resolve --by, advise: the act guard
+echo "act guard:"
+gev() { jq -s -r "[.[] | select(.type == \"guard\" and .action == \"impersonation\")] | last | $1" "$BOARD_HOME/events.jsonl"; }
+# board mark: hides a decision. Under a session only the operator, marking relayed or stale an answered one
+dma="$("$B" ask --from API "Mark guard, answered?")"
+"$B" answer "$dma" "Yes." --by local >/dev/null 2>&1
+dmp="$("$B" ask --from API "Mark guard, pending?")"
+in_session QA "$B" mark "$dma" relayed >"$T/g.out" 2>&1; rc=$?
+eq "mark under a session that is not the operator: exit 4, unchanged" "$rc/$(df "$dma" .status)" "4/answered"
+grep -q "runs under an agent session (QA)" "$T/g.out" && ok "  says why" || bad "  says why" "$(cat "$T/g.out")"
+eq "  audited" "$(gev '.cmd + "/" + .id + "/" + .reason + "/" + .session')" "mark/$dma/agent-session/QA"
+eq "  alerted (high)" "$(alert_of "guard:impersonation:mark:$dma")" "high"
+in_session web-main "$B" mark "$dmp" stale >/dev/null 2>&1; rc=$?
+eq "  an alias session neither (stale on a pending ask)" "$rc/$(df "$dmp" .status)" "4/pending"
+in_session BOARD "$B" mark "$dmp" stale --reason operator >"$T/g.out" 2>&1; rc=$?
+eq "the operator marking a pending ask: exit 4 (operator-form), unchanged" "$rc/$(df "$dmp" .status)/$(gev .reason)" "4/pending/operator-form"
+grep -q "only once it is answered" "$T/g.out" && ok "  says when the operator marks" || bad "  says when the operator marks" "$(cat "$T/g.out")"
+in_session BOARD "$B" mark "$dma" timeout >/dev/null 2>&1; rc=$?
+eq "  timeout is never the operator's" "$rc/$(df "$dma" .status)" "4/answered"
+in_session BOARD "$B" mark "$dma" relayed >/dev/null 2>&1; rc=$?
+eq "the operator marking an answered decision relayed: ok" "$rc/$(df "$dma" .status)" "0/relayed"
+in_session BOARD "$B" mark "$dma" relayed >/dev/null 2>&1; rc=$?
+eq "  the same mark again: a no-op, not refused" "$rc/$(df "$dma" .status)" "0/relayed"
+dms="$("$B" ask --from API "Mark guard, give up?")"
+"$B" answer "$dms" "Yes." --by local >/dev/null 2>&1
+printf '{"heartbeat_at": 1, "version": "t", "operator_session": "OPS"}\n' > "$BOARD_HOME/operator.json"
+in_session OPS "$B" mark "$dms" stale --reason operator >/dev/null 2>&1; rc=$?
+eq "  operator.json's operator_session gives a relay up (stale --reason operator)" "$rc/$(df "$dms" '.status + "|" + .status_reason')" "0/stale|operator"
+rm -f "$BOARD_HOME/operator.json"
+"$B" mark "$dmp" stale >/dev/null 2>&1; rc=$?
+eq "the owner's terminal marks any decision" "$rc/$(df "$dmp" .status)" "0/stale"
+# a permission prompt or a pane question board press answers: the press marks it relayed; the operator only gives it up
+mkdec() {  # mkdec ID JSON-EXTRA — an answered decision from API
+  jq -n --arg id "$1" --argjson x "$2" '{id: $id, from: "API", status: "answered", answer: "allow", answered_by: "local",
+    created_at: 1} + $x' > "$BOARD_HOME/decisions/$1.json"
+}
+dpm="d-$(date +%s)000-om$$"; mkdec "$dpm" '{"kind": "permission", "tool_use_id": "tu_om", "tool_name": "Bash", "summary": "ls"}'
+in_session BOARD "$B" mark "$dpm" relayed >/dev/null 2>&1; rc=$?
+eq "the operator marking a permission prompt relayed: exit 4 (operator-form)" "$rc/$(df "$dpm" .status)/$(gev .reason)" "4/answered/operator-form"
+in_session BOARD "$B" mark "$dpm" stale --reason operator >/dev/null 2>&1; rc=$?
+eq "  giving it up (stale): ok" "$rc/$(df "$dpm" .status)" "0/stale"
+dpq="d-$(date +%s)000-oq$$"; mkdec "$dpq" '{"kind": "question", "source": "pane", "relay": "press", "tool_use_id": "tu_oq", "question": "Color?", "options": ["Red"]}'
+in_session BOARD "$B" mark "$dpq" relayed >/dev/null 2>&1; rc=$?
+eq "  a pane question board press answers: relayed refused too" "$rc/$(df "$dpq" .status)" "4/answered"
+dpo="d-$(date +%s)000-oo$$"; mkdec "$dpo" '{"kind": "question", "source": "pane", "relay": "operator", "tool_use_id": "tu_oo", "question": "Color?", "options": ["Red"]}'
+in_session BOARD "$B" mark "$dpo" relayed >/dev/null 2>&1; rc=$?
+eq "  a pane question relayed as a message (relay operator): relayed ok" "$rc/$(df "$dpo" .status)" "0/relayed"
+dmf="$("$B" ask --from API "Mark guard broken?")"
+printf '#!/usr/bin/env bash\nfor a in "$@"; do [ "$a" = act-guard ] && exit 3; done\nexec %s "$@"\n' "$(command -v python3)" > "$T/pyshim/python3"
+PATH="$T/pyshim:$PATH" "$B" mark "$dmf" stale >"$T/g.out" 2>&1; rc=$?
+eq "the mark guard check failing: exit 4, unchanged" "$rc/$(df "$dmf" .status)" "4/pending"
+grep -q "the guard check failed (exit 3)" "$T/g.out" && ok "  says the check failed" || bad "  says the check failed" "$(cat "$T/g.out")"
+eq "  its own event and alert (not an impersonation)" \
+  "$(lastev guard '.action + "/" + .cmd + "/" + (.rc | tostring)')/$(alert_of "guard:check-failed:mark:$dmf")/$(alert_of "guard:impersonation:mark:$dmf")" \
+  "check-failed/mark/3/high/none"
+# board resolve --by: an approver's; a session closes only its own ask (--from, checked by ancestry)
+dr1="$("$B" ask --from API "Resolve guard?")"
+in_session QA "$B" resolve "$dr1" --in-pane --by owner.demo@example.com >"$T/g.out" 2>&1; rc=$?
+eq "resolve --by under a session: exit 4, unchanged" "$rc/$(df "$dr1" .status)" "4/pending"
+grep -q "speaks for an approver" "$T/g.out" && ok "  says why" || bad "  says why" "$(cat "$T/g.out")"
+eq "  audited, alerted (high)" "$(gev '.cmd + "/" + .id + "/" + .reason + "/" + .session')/$(alert_of "guard:impersonation:resolve:$dr1")" \
+  "resolve/$dr1/agent-session/QA/high"
+grep -F "$dr1" "$BOARD_HOME/events.jsonl" | grep -qF "owner.demo@example.com" && bad "  the audit never carries --by" || ok "  the audit never carries --by"
+jq -c --arg k "guard:impersonation:resolve:$dr1" '.[$k]' "$BOARD_HOME/alerts.json" | grep -qF "owner.demo@example.com" \
+  && bad "  the alert never carries --by" || ok "  the alert never carries --by"
+in_session BOARD "$B" resolve "$dr1" --in-pane --by local >/dev/null 2>&1; rc=$?
+eq "  the operator neither (operator-form)" "$rc/$(df "$dr1" .status)/$(gev .reason)" "4/pending/operator-form"
+in_session QA "$B" resolve "$dr1" --in-pane --from API >/dev/null 2>&1; rc=$?
+eq "  --from another session's code: exit 4" "$rc/$(df "$dr1" .status)" "4/pending"
+in_session API "$B" resolve "$dr1" --in-pane --from API >/dev/null 2>&1; rc=$?
+eq "a session closing its own ask (--from, its own code): ok" "$rc/$(df "$dr1" '.status + "|" + .resolved_via')" "0/answered_in_pane|session"
+dr2="$("$B" ask --from API "Resolve from the terminal?")"
+"$B" resolve "$dr2" --in-pane --by local >/dev/null 2>&1; rc=$?
+eq "the owner's terminal: resolve --by works" "$rc/$(df "$dr2" '.status + "|" + .resolved_by')" "0/answered_in_pane|local"
+# board advise digest|sent|relay: the operator's own, by ancestry (not just --from and $TMUX)
+dg_st="$(cat "$BOARD_HOME/advice-digest.json" 2>/dev/null)"
+in_session QA "$B" advise digest --from BOARD >"$T/g.out" 2>&1; rc=$?
+eq "advise digest --from BOARD under another session: exit 4, nothing recorded" "$rc/$(cat "$BOARD_HOME/advice-digest.json" 2>/dev/null)" "4/$dg_st"
+eq "  audited, alerted (high)" "$(gev '.cmd + "/" + .id + "/" + .reason + "/" + .session')/$(alert_of "guard:impersonation:advise:digest")" \
+  "advise/digest/agent-session/QA/high"
+in_session QA "$B" advise relay --from BOARD >/dev/null 2>&1; rc=$?
+eq "  advise relay neither" "$rc" "4"
+in_session QA "$B" advise sent --from BOARD g-000000000000 >/dev/null 2>&1; rc=$?
+eq "  advise sent neither" "$rc" "4"
+in_session QA "$B" advise digest --from QA >/dev/null 2>&1; rc=$?
+eq "  its own code is not the operator's: exit 4" "$rc" "4"
+in_session BOARD "$B" advise digest --from BOARD >/dev/null 2>&1; rc=$?
+eq "the operator's own digest: ok" "$rc" "0"
+in_session BOARD "$B" advise relay --from BOARD >/dev/null 2>&1; rc=$?
+eq "  and relay" "$rc" "0"
+printf '{"heartbeat_at": 1, "version": "t", "operator_session": "OPS"}\n' > "$BOARD_HOME/operator.json"
+in_session OPS "$B" advise digest --from BOARD >/dev/null 2>&1; rc=$?
+eq "  operator.json's operator_session with BOARD's code: exit 4 (its own code only)" "$rc/$(gev .reason)" "4/operator-form"
+in_session OPS "$B" advise digest --from OPS >/dev/null 2>&1; rc=$?
+eq "  with its own code: ok" "$rc" "0"
+rm -f "$BOARD_HOME/operator.json"
+"$B" advise relay --from BOARD >/dev/null 2>&1; rc=$?
+eq "the owner's terminal: advise relay works" "$rc" "0"
+# --parent only tells board-serve's child: a pid above the session (this script's parent, a tmux
+# shell or server) never hides it; the walk starts at the helper's own parent
+in_session QA python3 "$REPO/lib/committee.py" answer-guard --parent "$PPID" >/dev/null 2>&1; rc=$?
+eq "answer-guard --parent <an ancestor above the session>: still refused" "$rc" "4"
+in_session QA python3 "$REPO/lib/committee.py" act-guard mark "$dma" --parent "$PPID" >/dev/null 2>&1; rc=$?
+eq "act-guard --parent <an ancestor above the session>: still refused" "$rc/$(gev '.cmd + "/" + .reason')" "4/mark/agent-session"
+# board message send speaks as the owner (--by, default local) or an API key: refused under a session
+nmsg() { find "$BOARD_HOME/messages" -maxdepth 1 -name 'm-*.json' 2>/dev/null | wc -l; }
+m0="$(nmsg)"
+in_session QA "$B" message send --to API --by owner.demo@example.com "Ship it." >"$T/m.out" 2>&1; rc=$?
+eq "message send --by under a session: exit 4, no message" "$rc/$(nmsg)" "4/$m0"
+eq "  audited, alerted (high)" "$(gev '.cmd + "/" + .id + "/" + .reason + "/" + .session')/$(alert_of "guard:impersonation:message-send:API")" \
+  "message-send/API/agent-session/QA/high"
+jq -c '."guard:impersonation:message-send:API"' "$BOARD_HOME/alerts.json" | grep -qF "owner.demo@example.com" \
+  && bad "  the alert never carries the --by value" || ok "  the alert never carries the --by value"
+in_session QA "$B" message send --to API "Ship it." >/dev/null 2>&1; rc=$?
+eq "  without --by (it defaults to the owner): exit 4" "$rc/$(nmsg)" "4/$m0"
+in_session BOARD "$B" message send --to API "Ship it." >/dev/null 2>&1; rc=$?
+eq "  the operator neither" "$rc/$(nmsg)" "4/$m0"
+in_session QA python3 "$REPO/lib/messages.py" send --to API "Ship it." >/dev/null 2>&1; rc=$?
+eq "  the library run directly from a session neither" "$rc/$(nmsg)" "4/$m0"
+"$B" message send --to API "Ship it." >/dev/null 2>&1; rc=$?
+eq "the owner's terminal: message sent" "$rc/$(nmsg)" "0/$((m0 + 1))"
+# board ack of a guard:* alert: would silence a refusal's alert. Other keys: as before
+"$REPO/bin/board-notify" send --level info --key demo:ack-check --title "A demo alert" >/dev/null 2>&1
+acked() { jq -r --arg k "$1" '.[$k] | if . == null then "none" elif .acked_at then "acked" else "open" end' "$BOARD_HOME/alerts.json"; }
+gk="guard:impersonation:mark:$dma"
+in_session QA "$B" ack 'guard:*' >"$T/g.out" 2>&1; rc=$?
+eq "ack guard:* under a session: exit 4, still open" "$rc/$(acked "$gk")" "4/open"
+grep -q "reaches the board's guard alerts" "$T/g.out" && ok "  says why" || bad "  says why" "$(cat "$T/g.out")"
+eq "  audited, alerted (high)" "$(gev '.cmd + "/" + .id + "/" + .reason + "/" + .session')/$(alert_of "guard:impersonation:ack:guard")" \
+  "ack/guard/agent-session/QA/high"
+in_session QA "$B" ack '*' >/dev/null 2>&1; rc=$?
+eq "  a glob that reaches one ('*'): exit 4, nothing acked" "$rc/$(acked "$gk")/$(acked demo:ack-check)" "4/open/open"
+in_session QA "$B" ack "$gk" >/dev/null 2>&1; rc=$?
+eq "  the exact key: exit 4" "$rc/$(acked "$gk")" "4/open"
+in_session BOARD "$B" ack 'guard:impersonation:*' >/dev/null 2>&1; rc=$?
+eq "  the operator neither" "$rc/$(acked "$gk")" "4/open"
+in_session QA "$B" ack 'demo:*' >/dev/null 2>&1; rc=$?
+eq "another key under a session: acked as before" "$rc/$(acked demo:ack-check)" "0/acked"
+eq "  ack '*' with skip_guard (no guard check made) leaves guard:* alone" "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import notify
+print(all(not k.startswith("guard:") for k in notify.ack("*", by="t", skip_guard=True)))' "$REPO/lib")/$(acked "$gk")" "True/open"
+"$B" ack 'guard:*' >/dev/null 2>&1; rc=$?
+eq "the owner's terminal acks guard alerts" "$rc/$(acked "$gk")" "0/acked"
+
 "$B" away on --by OPS --said "away again" >/dev/null 2>&1
 
 # ---------------------------------------------------------------- the loopback API
@@ -549,6 +692,62 @@ eq "  audited" "$(jq -s -r --arg d "$dg4" '[.[] | select(.action == "answer" and
   "refused/the client runs under a Claude Code session"
 code="$(pa "$dg4" '{"answer": "Yes."}')"
 eq "  the owner's browser (no session among its ancestors): answered" "$code/$(df "$dg4" '.status + "|" + .answered_by')" "200/answered|local"
+pr() { curl -s -o "$T/post.json" -w '%{http_code}' -X POST -H 'Content-Type: application/json' -H 'X-Board: 1' \
+  -H "Origin: http://127.0.0.1:$PORT" --data '{"confirm": "resolve"}' "http://127.0.0.1:$PORT/api/decisions/$1/resolve"; }
+dr3="$("$B" ask --from API "Resolve on the page?")"
+code="$(in_session QA pr "$dr3")"
+eq "a resolve POST from a client under a session: 403 agent_session, untouched" "$code/$(jq -r .error "$T/post.json" 2>/dev/null)/$(df "$dr3" .status)" \
+  "403/agent_session/pending"
+eq "  audited" "$(jq -s -r --arg d "$dr3" '[.[] | select(.action == "resolve" and .id == $d)] | last | .result + "/" + .reason' "$BOARD_HOME/events.jsonl")" \
+  "refused/the client runs under a Claude Code session"
+code="$(pr "$dr3")"
+eq "  the owner's browser: resolved (board-serve's own board resolve --by child)" "$code/$(df "$dr3" '.status + "|" + .resolved_by')" "200/answered_in_pane|local"
+# the other owner's writes on the loopback listener: refused for a client under a session
+pp() { curl -s -o "$T/post.json" -w '%{http_code}' -X POST -H 'Content-Type: application/json' -H 'X-Board: 1' \
+  -H "Origin: http://127.0.0.1:$PORT" --data "$2" "http://127.0.0.1:$PORT$1"; }
+"$REPO/bin/board-notify" send --level high --key guard:impersonation:demo:route --title "A demo guard alert" >/dev/null 2>&1
+away_before="$([ -e "$BOARD_HOME/owner-away" ] && echo away || echo here)"
+owner_files() {  # what the owner's message, asker-route, notify-prefs, presence and reminder routes write
+  printf '%s/%s/%s/%s/%s' "$(find "$BOARD_HOME/messages" -maxdepth 1 -name 'm-*.json' 2>/dev/null | wc -l)" \
+    "$(cat "$BOARD_HOME/asker-route.json" 2>/dev/null | md5sum | cut -c1-8)" \
+    "$(jq -c '.mutes // {}' "$BOARD_HOME/notify-prefs.json" 2>/dev/null)" \
+    "$(jq -c 'keys' "$BOARD_HOME/presence.json" 2>/dev/null)" "$(jq -c '.reminders // . | length' "$BOARD_HOME/reminders.json" 2>/dev/null)"
+}
+owner_before="$(owner_files)"
+for r in "/api/messages/m-1-abc/release|{\"confirm\": \"release\"}|message-release" \
+         "/api/messages/m-1-abc/decline|{\"confirm\": \"decline\", \"reason\": \"no\"}|message-decline" \
+         "/api/sessions/API/action|{\"action\": \"compact\"}|session-action" \
+         "/api/rc|{\"code\": \"API\", \"state\": \"on\"}|rc" \
+         "/api/resume|{\"code\": \"API\"}|resume" \
+         "/api/dnd|{\"state\": \"on\"}|dnd" \
+         "/api/away|{\"state\": \"off\"}|away" \
+         "/api/alerts/ack|{\"scope\": \"all\"}|alerts-ack" \
+         "/api/messages|{\"to\": \"API\", \"body\": \"Ship it.\"}|message" \
+         "/api/asker-route|{\"mode\": \"claude_when_ample\"}|asker_route" \
+         "/api/notify-prefs|{\"op\": \"mute\", \"channel\": \"all\", \"for\": \"1h\"}|notify-prefs" \
+         "/api/presence|{\"visible\": true, \"idle_ms\": 0}|presence" \
+         "/api/reminders|{\"title\": \"Stand-up\", \"at\": \"09:00\"}|reminder-add" \
+         "/api/reminders/r-demo|{\"action\": \"ack\"}|reminder-act"; do
+  IFS='|' read -r rp rb ra <<<"$r"
+  code="$(in_session QA pp "$rp" "$rb")"
+  eq "$rp from a client under a session: 403 agent_session" "$code/$(jq -r .error "$T/post.json" 2>/dev/null)" "403/agent_session"
+  eq "  audited ($ra)" "$(jq -s -r --arg a "$ra" '[.[] | select(.type == "serve" and .action == $a)] | last | .result + "/" + .reason' "$BOARD_HOME/events.jsonl")" \
+    "refused/the client runs under a Claude Code session"
+done
+eq "  nothing changed (owner-away, do not disturb, the guard alert)" \
+  "$([ -e "$BOARD_HOME/owner-away" ] && echo away || echo here)/$([ -e "$BOARD_HOME/owner-dnd" ] && echo dnd || echo none)/$(jq -r '."guard:impersonation:demo:route".acked_at // "open"' "$BOARD_HOME/alerts.json")" \
+  "$away_before/none/open"
+eq "  nor a message, the asker route, a mute, presence or a reminder" "$(owner_files)" "$owner_before"
+code="$(pp /api/presence '{"visible": true, "idle_ms": 0}')"
+eq "  the owner's browser: presence recorded" "$code/$(jq -r 'has("local")' "$BOARD_HOME/presence.json" 2>/dev/null)" "200/true"
+code="$(pp /api/reminders '{"title": "Stand-up", "at": "09:00"}')"
+eq "  the owner's browser: reminder added" "$code" "201"
+code="$(pp /api/dnd '{"state": "on"}')"
+eq "  the owner's browser: dnd on" "$code/$([ -e "$BOARD_HOME/owner-dnd" ] && echo dnd || echo none)" "200/dnd"
+pp /api/dnd '{"state": "off"}' >/dev/null
+code="$(pp /api/alerts/ack '{"scope": "all"}')"
+eq "  the owner's browser acks every alert, guard:* too (board-serve's own board ack child)" \
+  "$code/$(jq -r '."guard:impersonation:demo:route".acked_at | type' "$BOARD_HOME/alerts.json")" "200/number"
 # board-serve started from a session (fleet-up run in one, say): its own `board answer` child is not
 # refused for that ancestor; board-serve checked the identity and its client itself
 PORT2="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
@@ -561,6 +760,13 @@ dg5="$("$B" ask --from API "Served from a session?")"
 code="$(curl -s -o "$T/post.json" -w '%{http_code}' -X POST -H 'Content-Type: application/json' -H 'X-Board: 1' \
   -H "Origin: http://127.0.0.1:$PORT2" --data '{"answer": "Yes."}' "http://127.0.0.1:$PORT2/api/decisions/$dg5/answer")"
 eq "board-serve under a session: the owner's browser still answers" "$code/$(df "$dg5" '.status + "|" + .answered_by')" "200/answered|local"
+# and its own `board mark ID stale --reason unknown_session` (a permission prompt with no tool_use_id)
+dgu="d-$(date +%s)000-pu$$"
+jq -n --arg id "$dgu" '{id: $id, kind: "permission", from: "API", status: "pending", created_at: 1, tool_name: "Bash",
+  summary: "ls"}' > "$BOARD_HOME/decisions/$dgu.json"
+code="$(curl -s -o "$T/post.json" -w '%{http_code}' -X POST -H 'Content-Type: application/json' -H 'X-Board: 1' \
+  -H "Origin: http://127.0.0.1:$PORT2" --data '{"answer": "allow"}' "http://127.0.0.1:$PORT2/api/decisions/$dgu/answer")"
+eq "  its own board mark child is not refused (stale, unknown_session)" "$code/$(df "$dgu" '.status + "|" + .status_reason')" "409/stale|unknown_session"
 eq "  board-serve is told by its process" "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import committee as c
 print(c._is_board_serve(int(sys.argv[2])), c._is_board_serve(int(sys.argv[3])))' "$REPO/lib" "$SRV2" "$$")" "True False"
 eq "  it recorded itself: serve.<port>.pid, 0600, {pid, procStart, port}" \
@@ -590,6 +796,13 @@ lookalike() {  # lookalike MODE DECISION — exit code of `board answer` run by 
 dg6="$("$B" ask --from API "Look-alike parent?")"
 lookalike other "$dg6"; rc=$?
 eq "a look-alike board-serve parent (argv), the real one's record names another pid: exit 4" "$rc/$(df "$dg6" .status)/$(lastev guard .reason)" "4/pending/agent-session"
+# /api/v1 runs `board message send --api-key` as board-serve's child: allowed under a session too
+mkid="$("$B" apikey create --name "guard msg" --owner local --by local --scopes write:messages --json 2>/dev/null)"
+m1="$(nmsg)"
+code="$(curl -s -o "$T/post.json" -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer $(jq -r .key <<<"$mkid")" --data '{"to": "API", "body": "From the API."}' \
+  "http://127.0.0.1:$PORT2/api/v1/messages")"
+eq "board-serve under a session: /api/v1 message send (its own child) still works" "$code/$(jq -r .status "$T/post.json")/$(nmsg)" "201/new/$((m1 + 1))"
 kill "$SRV2" 2>/dev/null; wait "$SRV2" 2>/dev/null; rm -f "$CLAUDE_SESSIONS_DIR/$SRV2.json"
 eq "  board-serve removes its record when it stops (SIGTERM)" "$([ -e "$BOARD_HOME/serve.$PORT2.pid" ] && echo kept || echo gone)" "gone"
 lookalike none "$dg6"; rc=$?

@@ -5,7 +5,8 @@ and "Usage meter"). Python stdlib only (+ pyyaml through lib/fleet.py). Costs ze
 Usage:
   notify.py send --level info|warn|high|urgent --key KEY --title T [--body B] [--url U]
                  [--board ID] [--kind KIND] [--escalate|--no-escalate] [--json]
-  notify.py ack KEY [KEY...]        stop escalation (KEY may be a glob, e.g. 'session:API:*')
+  notify.py ack KEY [KEY...]        stop escalation (KEY may be a glob, e.g. 'session:API:*'); one that
+                                    reaches a guard:* alert: exit 4 under an agent session (nothing acked)
   notify.py tick [--json]           escalation pass + snapshot discovery + usage thresholds
   notify.py test --channel slack|desktop|email|line|sns|webhook [--level L]
   notify.py status [--json]         alerts.json, which channels are enabled (never values) and
@@ -39,7 +40,11 @@ per-channel and global min levels and the presence policy. A held channel is log
 {type: "alert-suppressed", key, channel, level, reason} with reason muted:<channel|all>,
 below_min_level or owner_present. When every routed channel is held, the level counts as sent
 (status "suppressed"): nothing is replayed later, and an alert that stays open goes out at its next
-escalation step or repeat. Urgent breaks through mutes unless a mute says include_urgent.
+escalation step or repeat. Urgent breaks through mutes unless a mute says include_urgent. A refused
+impersonation's alert (guard:impersonation:|check-failed:|answer-*, warn or high, not escalating or
+repeating: unmutable_guard) passes every mute, include_urgent too, at most UNMUTABLE_MAX (6) times an
+hour (guard-unmuted.json). Every attempt to pass a mute counts: one that min level or presence then
+holds, and a retry, too. Past that, and for any other guard:* key, the usual mute rule.
 
 A send never raises: every adapter failure is caught, logged and reported in the result.
 """
@@ -634,8 +639,13 @@ def _deliver(key, e, now, env, cfg, force=False):
         return res
     routes = (cfg.get("routes") or {}).get(lvl) or []
     channels = [c for c in routes if c in ADAPTERS and enabled(c, env)]
-    channels, held = prefs.filter_channels(channels, lvl, cfg, now, approvers=cfg.get("approvers"),
+    routed = channels
+    channels, held = prefs.filter_channels(routed, lvl, cfg, now, approvers=cfg.get("approvers"),
                                            breakthrough=bool(e.get("breakthrough")))
+    if any(w.startswith("muted:") for w in held.values()) and unmutable_guard(key, e) and _unmuted_take(now):
+        # a refused impersonation passes the mutes (include_urgent too), within the hourly budget
+        channels, held = prefs.filter_channels(routed, lvl, cfg, now, approvers=cfg.get("approvers"),
+                                               breakthrough=bool(e.get("breakthrough")), unmutable=True)
     for c, why in held.items():
         log_event({"ts": now, "type": "alert-suppressed", "key": key, "channel": c, "level": lvl, "reason": why})
     if held:
@@ -713,13 +723,92 @@ def send(level, key, title, body="", url=None, kind=None, escalate=None, repeat=
                 "channels": {}}
 
 
-def ack(pattern, now=None, by="cli"):
-    """Acknowledge every unacked key matching PATTERN (exact key or glob). Returns the keys."""
+GUARD_PREFIX = "guard:"     # the board's own guard alerts (lib/committee.py): acked only by the owner
+# The refused-impersonation alerts lib/committee.py raises (and #111's board answer ones): these, and
+# only these, pass a mute, so a session cannot mute the channels first and hide its own refusal. The
+# secret guard's guard:held* / guard:redacted:* follow the usual mute rule.
+UNMUTABLE_PREFIXES = ("guard:impersonation:", "guard:check-failed:", "guard:answer-")
+UNMUTABLE_LEVELS = ("warn", "high")     # what committee.py raises: high (ticket done: warn)
+UNMUTABLE_MAX = 6                       # attempts to pass a mute per rolling hour, all keys together
+UNMUTABLE_WINDOW_MS = 3600000
+UNMUTABLE_FILE = "guard-unmuted.json"   # {"at": [ms, ...]} in $BOARD_HOME
+
+
+def unmutable_guard(key, e):
+    """May this alert pass a mute? Only a refused impersonation as committee.py raises it: a key
+    with one of UNMUTABLE_PREFIXES, at warn or high, neither escalating nor repeating. A session
+    that sends `--level urgent --key guard:x --escalate` itself gets the usual mute rule."""
+    return (key.startswith(UNMUTABLE_PREFIXES) and e.get("level") in UNMUTABLE_LEVELS
+            and not e.get("escalate") and not e.get("repeat"))
+
+
+def _unmuted_take(now):
+    """Take one of the UNMUTABLE_MAX attempts of the last hour to pass a mute (all keys together),
+    recorded in $BOARD_HOME/guard-unmuted.json. Every attempt counts, also one that min level or
+    presence then holds, and a retry. False when the budget is spent: the usual mute rule then."""
+    path = os.path.join(home(), UNMUTABLE_FILE)
+    try:
+        d = read_json(path)
+        at = [t for t in (d.get("at") if isinstance(d, dict) else None) or []
+              if isinstance(t, int) and not isinstance(t, bool) and 0 <= now - t < UNMUTABLE_WINDOW_MS]
+        if len(at) >= UNMUTABLE_MAX:
+            log_event({"ts": now, "type": "alert-unmuted-capped", "max": UNMUTABLE_MAX})
+            return False
+        write_json_atomic(path, {"at": at + [now]})
+        return True
+    except Exception:  # noqa: BLE001 - the budget can't be told: the usual mute rule
+        return False
+
+
+def _matches(key, pattern):
+    return key == pattern or fnmatch.fnmatchcase(key, pattern)
+
+
+def ack_targets(patterns):
+    """The unacked keys PATTERNS would acknowledge now (read only)."""
+    data = read_json(os.path.join(home(), "alerts.json"))
+    data = data if isinstance(data, dict) else {}
+    return sorted(k for k, e in data.items() if isinstance(e, dict) and not e.get("acked_at")
+                  and any(_matches(k, p) for p in patterns))
+
+
+def ack_guard(patterns):
+    """`board ack` of a guard:* alert (an exact key, or a glob that reaches one) would silence the
+    alert a refused impersonation raised: under an agent session it is refused (lib/committee.py
+    act_guard: the owner's terminal and board-serve's child only, never the operator). -> (allowed,
+    checked): checked False when no guard:* key is reached (then ack skips any that appears
+    meanwhile). Refusals are audited and alerted (guard:impersonation:ack:guard), never --by."""
+    if not any(k.startswith(GUARD_PREFIX) for k in ack_targets(patterns)):
+        return True, False
+    h = home()
+    committee = None
+    try:
+        import committee  # noqa: PLC0415 - lib/committee.py (it never imports this module back)
+        ok, via, found = committee.act_guard(h, os.getppid())
+    except Exception as exc:  # noqa: BLE001 - fail closed, said as such
+        if committee is not None:
+            committee.refuse_check_failed(h, "ack", "guard", type(exc).__name__)
+        sys.stderr.write("board ack: refused — the guard check failed (%s); nothing acknowledged\n" % type(exc).__name__)
+        return False, True
+    if ok:
+        return True, True
+    sess = committee.refuse_impersonation(h, "ack", "guard", via, found)
+    sys.stderr.write("board ack: refused — this reaches the board's guard alerts (guard:*), and it runs under an agent "
+                     "session (%s); only the owner acknowledges them, on the board or in a terminal; nothing "
+                     "acknowledged\n" % (sess or "unregistered"))
+    return False, True
+
+
+def ack(pattern, now=None, by="cli", skip_guard=False):
+    """Acknowledge every unacked key matching PATTERN (exact key or glob). Returns the keys.
+    skip_guard: leave guard:* keys alone (the caller did not check who may ack them)."""
     now = now if now is not None else now_ms()
     out = []
     with Store() as st:
         for key, e in st.data.items():
-            if (key == pattern or fnmatch.fnmatchcase(key, pattern)) and not e.get("acked_at"):
+            if skip_guard and key.startswith(GUARD_PREFIX):
+                continue
+            if _matches(key, pattern) and not e.get("acked_at"):
                 e["acked_at"] = now
                 e["acked_by"] = by
                 out.append(key)
@@ -1296,7 +1385,8 @@ def _sync_jams(data, now):
 def baseline(now=None, cfg=None):
     """Treat every condition open right now as already known: open alerts for them (as tick()
     would) and ack them with acked_by="baseline", without delivering anything. Only conditions
-    that appear later alert. Creates alerts.json even when nothing is open, so the collector
+    that appear later alert. Never acks a guard:* alert (a refused impersonation is not a
+    condition to baseline; only the owner acks it). Creates alerts.json even when nothing is open, so the collector
     knows the baseline was taken. Returns the keys acked. Never raises."""
     try:
         now = now if now is not None else now_ms()
@@ -1312,6 +1402,8 @@ def baseline(now=None, cfg=None):
             _sync_resources(st.data, snap, now)
             _sync_jams(st.data, now)
             for key, e in st.data.items():
+                if key.startswith(GUARD_PREFIX):
+                    continue  # a refused impersonation stays open: only the owner acks it
                 if not e.get("acked_at") and not e.get("resolved"):
                     e["acked_at"] = now
                     e["acked_by"] = "baseline"
@@ -1470,9 +1562,12 @@ def main(argv):
         _print_result(r, args.json)
         return 0
     if args.cmd == "ack":
+        allowed, checked = ack_guard(args.keys)
+        if not allowed:
+            return 4
         n = 0
         for k in args.keys:
-            for key in ack(k, by=args.by):
+            for key in ack(k, by=args.by, skip_guard=not checked):
                 print("acked %s" % key)
                 n += 1
         return 0 if n else 1

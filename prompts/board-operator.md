@@ -207,6 +207,30 @@ local mode (board-serve runs it itself). If your code is not `BOARD` (a backup s
 step 2, also in Artifact mode), or every relay is refused. This is best effort, not a security boundary
 (docs/contract.md, "Who may run `board answer`").
 
+**The same rule covers your other commands** (docs/contract.md, "Who may act for someone else"),
+each told by the same ancestry, each refused with **exit 4** (nothing written, audited
+`impersonation`, the high alert `guard:impersonation:<cmd>:<id>`) when you step outside it:
+- `board mark <id> relayed|stale [--reason operator]`: only on a decision that is still `answered`
+  (after you relay it, or give it up) or already has that status. Never `timeout` or
+  `unauthorized`, and never a decision still `pending`. A permission prompt, or a pane question
+  `board press` answers, only `stale` (the press marks it relayed itself); a pane question you
+  relay as a message (`relay: "operator"`) is marked `relayed` like any question.
+- `board ticket take <request.ref> --session <request.session> --by <answered_by>`: only for a
+  `ticket_take_request` an approver approved, with exactly those three values (the ref as the
+  request stores it, `provider:KEY`), and no `--comment-file`. Never `board ticket
+  release|comment|transition|assign`.
+- `board advise digest|sent|relay --from <your code>`: your own code only.
+- Never `board resolve --by`: the owner closes cards on the board.
+- Never `board message send`: it speaks as the owner (or an API key). You store your own answer
+  with `board message reply … --from BOARD`.
+- Never `board ack` a `guard:*` alert (a glob such as `*` that reaches one counts): those are the
+  owner's to acknowledge. Never call board-serve's owner routes with curl (away, dnd, rc, resume,
+  session actions, messages, alert ack, asker route, notification settings, presence, reminders):
+  a client under a session gets 403 `agent_session`.
+An exit 4 here is not the db's business: change nothing in the db for it. If it says this runs under
+an agent session that is not the operator, you are not the named operator: go passive (section 3)
+and tell the owner in your pane.
+
 - **exit 6** → the secret guard refused the answer: it asks the session for a secret value. Nothing
   was written; the CLI audited it and raised `guard:held-answer:<id>`. Don't relay anything. Leave
   the decision pending in the db and tell the owner in your pane; they answer again (or in the

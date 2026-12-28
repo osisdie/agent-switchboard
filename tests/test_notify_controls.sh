@@ -149,6 +149,33 @@ out="$(send urgent k:a3)"
 has "mute all --include-urgent: urgent suppressed too" "$out" "k:a3 urgent suppressed"
 expect "  nothing delivered" "0/0/0/0/0/0"
 eq "  all six logged" "$(held k:a3 | wc -w | tr -d ' ')" "6"
+# a refused impersonation's alert (as lib/committee.py raises it): no mute holds it, include_urgent
+# too; only those keys, at warn/high, not escalating, at most 6 an hour
+rm -f "$BOARD_HOME/guard-unmuted.json"
+reset_calls
+send high k:a3h >/dev/null
+expect "  a plain high alert: held" "0/0/0/0/0/0"
+reset_calls
+send high guard:impersonation:mark:d-1-demo >/dev/null
+expect "  a guard:impersonation alert (high, no escalation): delivered anyway (high's routes)" "1/1/1/0/0/0"
+eq "  none of its channels held" "$(held guard:impersonation:mark:d-1-demo)" ""
+reset_calls
+send urgent guard:x >/dev/null
+expect "  urgent guard:x (a session's own send): held" "0/0/0/0/0/0"
+"$N" send --level high --key guard:impersonation:mark:d-2-demo --title t --escalate >/dev/null
+expect "  an escalating guard:impersonation alert: held" "0/0/0/0/0/0"
+send high guard:redacted:m-1-demo >/dev/null
+expect "  the secret guard's guard:redacted alert: held" "0/0/0/0/0/0"
+send warn guard:impersonation:ticket-done:DEMO-123 >/dev/null
+expect "  ticket done's warn: delivered (warn's routes)" "1/1/0/0/0/0"
+reset_calls
+for i in 3 4 5 6; do send high "guard:check-failed:mark:d-$i-demo" >/dev/null; done
+expect "  up to 6 unmuted sends an hour" "4/4/4/0/0/0"
+reset_calls
+send high guard:answer-impersonation:d-7-demo >/dev/null
+expect "  the 7th within the hour: held" "0/0/0/0/0/0"
+eq "  the cap is logged" "$(jq -r 'select(.type == "alert-unmuted-capped") | .max' "$BOARD_HOME/events.jsonl" | tail -1)" "6"
+reset_calls
 "$B" unmute all >/dev/null
 send warn k:a4 >/dev/null
 expect "unmute all: delivered again" "1/1/0/0/0/0"

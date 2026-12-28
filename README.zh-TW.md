@@ -1561,6 +1561,19 @@ Artifact 頁面無法提供同層的檔案，所以只有以 `data:` URI 內嵌�
   你自己的終端機和瀏覽器不受影響；但在 Claude Code session 裡用 `!` bash 模式執行的指令會被擋，因為它跑在那個
   session 底下（請在看板上或你自己的終端機回答）。這是盡力而為的防線，防的是失誤和 session 聽信其他 session 的說法，
   不是安全邊界：你的使用者底下的程序可以脫離 session（`setsid`）（docs/contract.md，「Who may run `board answer`」）。
+- **也不能替你標記、關閉或接手**。同一套規則也套用在其他會代表你、或能把決策藏起來的指令：`board mark`
+  （只有 operator 能把已回答的決策標成 relayed 或 stale）、`board resolve --by`（session 底下一律不行；
+  session 用 `--from` 關閉自己的 ask）、`board ticket take|release|comment|transition|assign --by`（只有
+  operator 接手你在看板上核准的 take request；session 用 `--session` 處理自己接手的工單），以及
+  `board advise digest|sent|relay`（只有 operator 自己的 session）；session 也不能用 `board message send`
+  以你的名義發訊息（session 用 `board message reply` 回覆）。session 也不能用 ack 把這些告警消掉：
+  `board ack` 碰到 `guard:*` 告警只有你能做，任何 mute 也擋不住被拒絕的冒用告警（連 `--include-urgent` 也不行；每小時最多嘗試 6 次，每次嘗試穿過 mute 都會計入，包括重試，以及之後被
+  min level 或 presence 擋下的）。`board ticket done --from` 必須是 session 自己的代號。被拒絕時
+  exit 4、不寫入任何東西，並發出 `guard:impersonation:<cmd>:<id>` 告警；board-serve 上所有代表你的路由
+  （resolve、工單、訊息、不在、勿擾、Remote Control、resume、session 動作、確認告警、asker 路由、通知設定、
+  presence、提醒）也會拒絕在
+  session 底下執行的 loopback client，所以 session 無法改用 curl 繞過 CLI（docs/contract.md，「Who may act
+  for someone else」）。
 - **自架看板。**`board-serve` 綁定在 127.0.0.1。遠端存取只能經過 tunnel 監聽器，而且必須帶著經過驗證的
   Cloudflare Access token（見[兩種通道](#two-channels-self-hosted-and-artifact-recommended-both)）。
 
@@ -1777,7 +1790,7 @@ scripts/setup-dev.sh   # points git at .githooks/ (core.hooksPath) and checks th
 |---|---|
 | `docs/contract.md` | 具約束力的資料契約：本機檔案、資料庫 collection、生命週期階段與關卡、轉發格式、降級模式 |
 | `hooks/board-hook.sh` | 生命週期 hook：寫入 `state/<session_id>.json`、附加到 `events.jsonl`，永遠以 exit 0 結束 |
-| `bin/board` | CLI：`ls`、`snapshot`、`ask`、`task new/stage/ls/show/set/dep/pr`、`decisions`、`answer`、`mark`、`resolve`、`limit`、`resources`、`pomodoro`、`schedule`、`press`、`notify`、`mute`、`unmute`、`notify-level`、`notify-presence`、`rc`、`session`、`away`、`consensus`、`advise`、`discuss`、`message`、`apikey`、`guard`、`doctor`。結束碼：2 = 用法錯誤（也包括 `answer --option` 不一致），3 = 拒絕按鍵，4 = 拒絕回答／投票／討論紀錄（不是這個 session），5 = 按鍵做到一半（已送出按鍵、沒有按 Enter），6 = 被機密防護拒絕，7 = 拒絕按鍵（提示不在畫面上），9 = 拒絕回答（委員會已經決定） |
+| `bin/board` | CLI：`ls`、`snapshot`、`ask`、`task new/stage/ls/show/set/dep/pr`、`decisions`、`answer`、`mark`、`resolve`、`limit`、`resources`、`pomodoro`、`schedule`、`press`、`notify`、`mute`、`unmute`、`notify-level`、`notify-presence`、`rc`、`session`、`away`、`consensus`、`advise`、`discuss`、`message`、`apikey`、`guard`、`doctor`。結束碼：2 = 用法錯誤（也包括 `answer --option` 不一致），3 = 拒絕按鍵，4 = 拒絕回答／投票／討論紀錄／mark／resolve／ticket／advise（不是這個 session，或是無權這麼做的 agent session），5 = 按鍵做到一半（已送出按鍵、沒有按 Enter），6 = 被機密防護拒絕，7 = 拒絕按鍵（提示不在畫面上），9 = 拒絕回答（委員會已經決定） |
 | `bin/board-collect` | 不耗 token 的收集器：snapshot、diff，每一輪執行 `board-notify`；首次安裝時用 `--baseline` |
 | `bin/board-notify`、`lib/notify.py` | 告警：`send`、`ack`、`tick`、`test`、`status`、`gate`。轉接器（slack、desktop、email、line、sns、webhook）、等級、升級、確認、勿擾時段、去除重複 |
 | `lib/prefs.py` | 通知控制：靜音、最低等級、在場（`board mute`、`notify-level`、`notify-presence`），以及 `lib/notify.py` 套用的送出規則 |

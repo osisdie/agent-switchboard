@@ -341,9 +341,12 @@ is closed with `board resolve <id> --in-pane --from <CODE>|--by <approver> [--no
   any process of the same user can write a registry file. It proves only that the command runs
   inside a process tree a registered session started; a session can still act as itself. Where it
   cannot tell, it refuses: no `/proc` (the start-time check needs it), or a sandbox that unshares
-  the pid namespace (the session's process is not visible); use `--by` there. `--by` is a claim the local CLI cannot verify
+  the pid namespace (the session's process is not visible); there the owner closes the ask with `--by`, on the board or in the owner's own terminal (never a session: "Who may act for someone else"). `--by` is a claim the local CLI cannot verify
   (any local user can type it), like `board answer --by`; on the board the identity comes from
   board-serve (loopback or a verified Access JWT).
+- `board mark` under an agent session: only the operator, marking an answered decision `relayed`
+  or `stale`; anyone else exit 4 ("Who may act for someone else"). `board resolve --by` is never
+  run under an agent session (exit 4); a session closes its own ask with `--from`.
 - `board mark` never re-marks a final status (`relayed`, `stale`, `timeout`, `answered_in_pane`) to
   another one: exit 1, unchanged. Marking the status it already has is a no-op (exit 0). The one
   exception is inside `board press`: its keys went in, so it marks `relayed` over `stale` (the
@@ -435,7 +438,7 @@ right after it finds the decision and before it reads or writes anything else:
 | caller | how it is told | result |
 |---|---|---|
 | board-serve (the page's answer route) | the CLI's direct parent (`$PPID`) is named by a `$BOARD_HOME/serve.<port>.pid` (a regular file of this user) whose `procStart` matches that pid's start time (`/proc/<pid>/stat`; without `/proc`, `ps -o lstart`; a reused pid is another process), its executable is a python (`/proc/<pid>/exe`, else its argv[0]), and its command line runs this checkout's `lib/serve.py`, not `--watch` | allowed: board-serve checked the identity and, on the loopback listener, the client (below) |
-| the owner's own terminal | from the CLI's parent up (never the CLI or its python helper themselves), no ancestor process is a Claude Code session: a registered one, or a process whose program (argv[0]) or executable (`/proc/<pid>/exe`; without `/proc`, argv[0] alone) is named `claude` / `claude.exe`, is a native-installer version (`.../claude/versions/<version>`) or lies in the `@anthropic-ai/claude-code` package (`-<platform>` packages too; for node, its script counts as well). A checkout or home path that merely contains "claude" does not count | allowed |
+| the owner's own terminal | from the python helper's parent up (bin/board, its caller and everything above; never the helper itself, and never from a pid it is handed: `--parent` only tells board-serve's child), no ancestor process is a Claude Code session: a registered one, or a process whose program (argv[0]) or executable (`/proc/<pid>/exe`; without `/proc`, argv[0] alone) is named `claude` / `claude.exe`, is a native-installer version (`.../claude/versions/<version>`) or lies in the `@anthropic-ai/claude-code` package (`-<platform>` packages too; for node, its script counts as well). A checkout or home path that merely contains "claude" does not count | allowed |
 | the operator relaying with a file | the **tmux session** in the registry entry of the caller's first registered ancestor (the entry must describe that very process, as `board resolve --from` checks; never its registered name, a claimed code or `TMUX`) is `BOARD` or `operator.json`'s `operator_session` (an alias counts as its code), **and** the answer comes by `--answer-file` with no `--option`, `--options` or `--form-file`. The guard can tell only that the operator sends an answer in that form, not that the text really came from the Artifact db: the operator prompt is what keeps it to answers read from `answers/<userId>/d/<id>` | allowed |
 | the operator in any other form | as above, another form (a positional answer, a form) | refused: exit 4, reason `operator-not-relay` |
 | any other agent session | a Claude Code ancestor whose registry entry has another tmux session or none, or a Claude Code ancestor without a registry entry. A teammate in its own tmux pane has no registry entry and is not under the lead's process: refused. An in-process teammate runs inside its lead's process, so a teammate of the operator counts as the operator (same process, same registry entry) | refused: exit 4, reason `agent-session` |
@@ -467,7 +470,10 @@ guard check failed") instead.
 its argv, and board-serve's record by `ps -o lstart`, so the owner's terminal and board-serve's child
 pass, and a session is refused, as on Linux. A registry entry can't be matched to its process
 there (no start time in ticks), so nobody counts as the operator: the Artifact relay is refused
-(fail closed), like `board resolve --from`. `--noted` has its
+(fail closed), like `board resolve --from`. The same holds for the other guarded commands: without
+`/proc`, the operator's `board mark`, `board advise digest|sent|relay` and `board ticket take` are
+refused under its session too (fail closed), and a session's `board ticket done --from` likewise;
+the owner's terminal and board-serve's child are unaffected. `--noted` has its
 own, stricter rule (never under an agent session, the operator included: "Message routing", owner's
 call). board-serve refuses an answer (`POST /api/decisions/<id>/answer`) from a loopback client that
 runs under a Claude Code session the same way (403 `agent_session`), so a session cannot go round the
@@ -482,6 +488,76 @@ reaches board-serve through the WSL port relay and has no process here to look u
 would lock the owner out. It guards against a session answering for the owner by mistake or on a
 peer's say-so. Test mode (`BOARD_COMMITTEE_TEST`, "Committee
 decisions") applies: tests stand in for sessions with a registry of their own.
+
+**Who may act for someone else.** The same check (`lib/committee.py` `act_guard`, the rule of
+`answer_guard`) guards the other commands that speak for an approver or can hide someone else's
+decision. A session acting **as itself** keeps its own path (`board resolve --from`, `board ticket
+comment|transition --session`): there the code it claims must be the session it runs in, found by
+ancestry, never only `--from` or `TMUX`.
+
+| command | board-serve's child | the owner's terminal | the operator (by ancestry, as above) | a session as itself | any other agent session |
+|---|---|---|---|---|---|
+| `board answer` | allowed | allowed | only the relay by `--answer-file` | (none) | refused |
+| `board mark ID relayed\|stale\|timeout\|unauthorized` | allowed (the answer route marks `stale --reason unknown_session`) | allowed | only `relayed` or `stale` (any `--reason`; `operator` when it gives a relay up) on a decision that is `answered`, or the status it already has (a no-op): after its relay, or a failed take request (prompts/board-operator.md). A permission prompt, or a pane question `board press` answers (`relay` not `"operator"`), only `stale`: the press marks it relayed itself; a pane question relayed as a message (`relay: "operator"`) is marked relayed like any question | (none) | refused |
+| `board resolve ID --in-pane --by WHO` | allowed (the page's Resolve, `POST /api/decisions/<id>/resolve`) | allowed | refused (the operator never closes a card; it mirrors `answered_in_pane`) | `--from CODE`, its own ask, unchanged | refused |
+| `board ticket take REF --session CODE --by WHO` | (not used: the routes call the library) | allowed | only for a `ticket_take_request` that is `answered` with `approve`, whose `request.ref` is REF as given, `request.session` is CODE and `answered_by` is WHO (case-insensitive), and without `--comment-file` (the tracker's `take.comment`, `--no-comment` or nothing) | (none) | refused |
+| `board ticket release\|comment\|transition\|assign ... --by WHO` | (not used) | allowed | refused | `comment\|transition --session CODE` on its own take, unchanged | refused |
+| `board advise digest\|sent\|relay --from CODE` | allowed | allowed (CODE must still be an operator code) | allowed when CODE is its own code (BOARD's tmux session with `--from BOARD`, `operator_session`'s with its own) | (none) | refused, even with `--from BOARD` |
+| `board ack KEY...` (`board-notify ack`) reaching a `guard:*` alert (an exact key, or a glob such as `*` that matches an unacked one) | allowed (the Deck's "acknowledge all", `POST /api/alerts/ack`) | allowed | refused | (none) | refused: nothing acked, not even the other keys of that call. Keys that reach no `guard:*` alert ack as before, from anyone; an ack that checked nothing skips a `guard:*` alert that appears meanwhile |
+| `board message send` (as `--by`, default `local`, or as `--api-key`) | allowed (`/api/v1` runs it with `--api-key`, after its own key check) | allowed | refused | (none: a session answers with `board message reply`) | refused (alert key `guard:impersonation:message-send:<to>`; neither the `--by` value nor the text is in it) |
+| `board ticket done REF --from CODE` | (not used) | allowed (any session's code) | only as itself, like any session | CODE is the session it runs in (by ancestry; an alias counts) | refused (alert level `warn`: low stakes, the Done tickets list only) |
+
+`--from` of `board advise` must still be BOARD or `operator.json`'s `operator_session` (else exit 4
+as before, not an impersonation), and inside tmux the tmux session itself. A refusal of any of these
+exits 4 before anything is written, sent or printed (for a ticket: before the approver check, so no
+tracker call and no ticket audit), appends `{type: "guard", action: "impersonation", cmd, id, result:
+"refused", reason, session?}` to `events.jsonl` (`cmd`: `mark`, `resolve`, `advise`, `ack`, `ticket-take`,
+`ticket-release`, `ticket-comment`, `ticket-transition`, `ticket-assign`, `ticket-done`; `id`: the
+decision id, the advise subcommand, `guard` for an ack, or the ticket ref as typed, cut to `[A-Za-z0-9:._-]`, at most 80 characters;
+`reason`: `agent-session` or `operator-form`) and raises the high alert
+`guard:impersonation:<cmd>:<id>` (fixed text and the session code, never `--by`; `ticket-done`:
+`warn`). When the check
+itself fails (a crash), the command still refuses (exit 4, nothing written), logs `{type: "guard",
+action: "check-failed", cmd, id, rc|error}` and raises `guard:check-failed:<cmd>:<id>` (high).
+`board answer` keeps its own action names (`answer-impersonation`, `answer-check-failed`).
+
+On the loopback listener, board-serve refuses a client under a Claude Code session (403
+`agent_session`, audited `{type: "serve", action, result: "refused", reason}`; `peer_unresolved`
+allowed and audited) on every write that speaks for an approver or the owner, as on the answer
+route, after the identity check and before anything is written or run:
+
+| route | audit action |
+|---|---|
+| `POST /api/decisions/<id>/resolve` | `resolve` |
+| `POST /api/tickets/take`, `POST /api/tickets/<ref>/comment\|transition\|assign\|release` | `ticket-take`, `ticket-<op>` |
+| `POST /api/messages/<id>/release\|decline` | `message-release`, `message-decline` |
+| `POST /api/sessions/<code>/action`, `POST /api/rc`, `POST /api/resume` | `session-action`, `rc`, `resume` |
+| `POST /api/dnd`, `POST /api/away` | `dnd`, `away` |
+| `POST /api/alerts/ack` | `alerts-ack` |
+| `POST /api/messages` (a new message, sent as the owner) | `message` |
+| `POST /api/asker-route`, `POST /api/notify-prefs` | `asker_route`, `notify-prefs` |
+| `POST /api/presence` (a session's heartbeat would hold the owner's pushes back as if the owner watched) | `presence` (`peer_unresolved` not audited: it is a heartbeat; a change of visibility is) |
+| `POST /api/reminders`, `POST /api/reminders/<id>` | `reminder-add`, `reminder-act` |
+
+No session or operator reaches these routes over HTTP (the prompts, snippets, hooks, scripts and the
+CLI never do; `board-mcp` uses `/api/v1` with an API key, not these); the owner uses the page. A page driven from inside a session (a browser an agent session started) is refused
+like any other client under it.
+
+**Best effort, and what it does not cover.** The same limits apply: not a security boundary. A
+process of the same user can run the library directly (`python3 lib/tickets/cli.py`, import
+`tickets.writes` or `committee`, write `decisions/*.json`), or leave its ancestry (`setsid`). `board
+away on|off --by` is not guarded on purpose: a session the owner told in person runs it (the fleet's
+owner-away rule), so only the owner's word, not the process, says whether it may; its record carries
+who set it and the owner's words. `board mute` is not guarded either, and need not be for these
+alerts: no mute holds a refusal's alert, not even `--include-urgent` (delivery rule 1, within its
+hourly budget), so a session that mutes every channel and then acts for someone else is still
+pushed to the owner; the alert stays open on the board and in `alerts.json` until the owner acks
+it. The other owner controls (`board notify-level`, `notify-presence`, quiet hours) still apply to
+it as to any alert of its level. Not guarded yet: the CLI `--by` of `board notify-level`,
+`notify-presence`, `board remind` and `board askers route`, and `board bg suggest --by` with `POST
+/api/bg/suggest` (a fixed template naming who keeps a duplicate background job: low stakes). Once
+the hour's budget is spent, a real refusal's alert in the rest of that hour is not pushed either:
+it stays on the board and in `alerts.json`, and `{type: "alert-unmuted-capped"}` is logged.
 
 ### Session outcomes: settling a pane prompt from the session's own report
 
@@ -1057,18 +1133,18 @@ $BOARD_HOME/
 | `GET /api/messages?before=&limit=&to=&q=` | the message history (the page's History view). `X-Board: 1` and no cross-site `Sec-Fetch-Site` (else 403 `csrf`, before identity); any identity that may read the board. Threads by latest activity (the latest of created_at, released_at and the replies), then id, newest first; `before` is the cursor `<last_activity_at>.<id>` of the last thread already shown (strictly older ones follow), `limit` 1..50 (default 20), `to` a session code (threads sent, relayed or routed to it, or that it replied to: the page's session filter means the same), `triage` or `all`, `q` text (at most 200 chars, case-insensitive) in the to / by / body / ticket and the replies. Each thread goes through the same viewer filter as `/api/state` before it is searched, so a search never matches text the viewer would not see. → 200 `{messages, replies, next}`; `next` is the cursor for the following page, `null` at the end. A bad parameter → 400 `bad_request`. Read-only; nothing is deleted on disk |
 | `POST /api/uploads` (raw image bytes) | one image for a message about to be sent (see "Message attachments"). Same Host / identity / CSRF checks as every POST; only `approvers` ∪ `release_managers` ∪ `askers` (else 403 `not_approver`, audited, body not read). `Content-Type` must be `image/png`, `image/jpeg`, `image/gif` or `image/webp` (else 415 `image_only`); `Content-Length` required (411), 0 → 400 `empty`, over 5 MiB → 413 `too_large` (before reading); the bytes must be one of those four formats (else 415 `not_image`; the stored type is the one the bytes show). `X-Filename`: the percent-encoded file name, display text only. Caps: 12 unsent images per uploader (429 `too_many_pending`), 64 MiB per uploader per day and 128 MiB held in all (48 MiB for an asker) (429 `quota`), 256 MiB on disk, of which askers together fill at most 192 MiB so approvers keep 64 MiB (507 `storage_full`; "askers" by `fleet.yaml` now, not when each image was uploaded). The image store's lock not free within 5 s → 503 `busy`. Stored → 201 `{id, name, size, type}`, audited (`upload`) |
 | `POST /api/uploads/<id>/delete` `{}` | the composer's ✕: deletes the caller's own upload that no message carries yet → 204, audited (`upload-delete`). Same Host / identity / CSRF checks, and like an upload only `approvers` ∪ `release_managers` ∪ `askers` (else 403 `not_approver`, audited); the lock not free within 5 s → 503 `busy`; an invalid id → 400 `bad_id`; an unknown id and someone else's alike → 404 `not_found`; one a message carries → 409 `in_use` (it ages out) |
-| `POST /api/messages` `{to, body, attachments?}` | `attachments`: at most 4 distinct upload ids, each uploaded by this same identity and still stored; anything else (an unknown id or someone else's, a duplicate, a fifth, not a list) → 400 `bad_attachments`, audited, nothing written. The image store's lock not free within 5 s → 503 `busy` with `Retry-After`, nothing written (the images are marked as carried before the message is written), so a retry never duplicates it. `to`: a session code, `"triage"` (the operator routes it, see "Message routing") or `"all"`. Only for `approvers` ∪ `release_managers` ∪ `askers` (else 403 `not_approver`); an asker who is not an approver or release manager may not send to `"all"` (403 `asker_no_all`, audited, nothing written); `all` / `triage` in another case → 400 `bad_to`, a code that is not a session on the board → 400 `unknown_session`; writes `messages/<id>.json` (`^m-[0-9]+-[a-z0-9]+$`) with `by: <identity>`, the body scrubbed, and `status: "new"`, or `"held"` when the secret guard flags it → 201 `{id, status, reason?}` (see "Secret guardrails"). From an asker while the owner is on do-not-disturb or compute is short: `status: "declined"`, the canned reply added from BOARD, never relayed → 201 `{id, status: "declined", reason: "owner_dnd"\|"owner_away"\|"compute_low", reply}` (after the rate limit, which still applies; the secret guard's hold comes first) (see "Owner availability") |
+| `POST /api/messages` `{to, body, attachments?}` | `attachments`: at most 4 distinct upload ids, each uploaded by this same identity and still stored; anything else (an unknown id or someone else's, a duplicate, a fifth, not a list) → 400 `bad_attachments`, audited, nothing written. The image store's lock not free within 5 s → 503 `busy` with `Retry-After`, nothing written (the images are marked as carried before the message is written), so a retry never duplicates it. `to`: a session code, `"triage"` (the operator routes it, see "Message routing") or `"all"`. Only for `approvers` ∪ `release_managers` ∪ `askers` (else 403 `not_approver`); an asker who is not an approver or release manager may not send to `"all"` (403 `asker_no_all`, audited, nothing written); `all` / `triage` in another case → 400 `bad_to`, a code that is not a session on the board → 400 `unknown_session`; writes `messages/<id>.json` (`^m-[0-9]+-[a-z0-9]+$`) with `by: <identity>`, the body scrubbed, and `status: "new"`, or `"held"` when the secret guard flags it → 201 `{id, status, reason?}` (see "Secret guardrails"). From an asker while the owner is on do-not-disturb or compute is short: `status: "declined"`, the canned reply added from BOARD, never relayed → 201 `{id, status: "declined", reason: "owner_dnd"\|"owner_away"\|"compute_low", reply}` (after the rate limit, which still applies; the secret guard's hold comes first) (see "Owner availability") On the loopback listener a client under an agent session → 403 `agent_session`, audited, nothing written ("Who may act for someone else"). |
 | `POST /api/messages/<id>/decline` `{confirm: "decline", reason}` | declines a `held` message: never relayed. The same rules as release (owners only, the two verified listeners only → else 403 `decline_refused`, the sender with more than one owner → 403 `self_decline`, 400 `confirm_required`, 404, 409 `not_held`). `reason` is required, at most 500 characters (else 400 `bad_reason`), scrubbed by the secret guard and defanged. Sets `status: "declined"`, `declined_reason: "held_declined"`, `declined_at`, `declined_by`, `decline_note`; writes a BOARD thread note to the sender ("A board owner did not relay this message: <reason>", `notice: "held_declined"`); audited (`guard` `decline` with the note, `serve` `message-decline`); resolves the held alert → 200 `{id, status: "declined"}` |
 | `POST /api/messages/<id>/release` `{confirm: "release", note?}` | releases a `held` message. `note` (optional, at most 500 characters, else 400 `bad_note`): scrubbed, kept as `release_note` and shown to the sender in the BOARD thread note `notice: "released"`. Approvers only (empty `approvers` → 403 `no_approvers`; else 403 `not_approver`, audited). Without the confirm body → 400 `confirm_required`; unknown id → 404; not held → 409 `not_held`. A channel other than the two verified listeners (a future API key) → 403 `release_refused`; with more than one approver, the message's own sender → 403 `self_release` (except `local`: on the loopback listener the identity is always `local`, the owner at this machine). Sets `status: "new"`, `released_by`, `released_at` → 200 `{id, status: "new"}`, audited (`message-release`). An asker's message (see "Owner availability") released while askers are declined (checked at release time, not when it was sent) becomes `status: "declined"` instead, with the canned reply, never relayed → 200 `{id, status: "declined", reason}`, audited (`result: "declined"`) |
-| `POST /api/notify-prefs` `{op, ...}` | Notification controls. `op` is `mute` `{channel, for?\|until?, include_urgent?}`, `unmute` `{channel}`, `level` `{channel, level}` or `presence` `{reduce, level?}`. `channel` is `slack`, `desktop`, `email`, `line`, `sns`, `webhook` or `all`; `for` matches `^[1-9][0-9]{0,4}[mhd]$` (at most 30 days); `until` is `HH:MM` or an ISO time in the next 30 days (a string of at most 64 characters); `include_urgent` and `reduce` are booleans; `level` is `info\|warn\|high\|urgent\|default` (`presence`: `warn\|high\|urgent`). Anything else → 400 `bad_op` / `bad_channel` / `bad_duration` / `bad_level` / `bad_body`, nothing run. Empty `approvers` → 403 `no_approvers`; identity not in `approvers` → 403 `not_approver`, audited. Otherwise `board mute\|unmute\|notify-level\|notify-presence … --by board:<identity>` (argv, no shell) → 200 `{status: "ok", notify}` (the new `notify` state). Failure → 500 `prefs_failed`. |
-| `POST /api/presence` `{visible, idle_ms?}` | The page's presence heartbeat. `visible` boolean; `idle_ms` integer ms since the viewer last clicked, tapped, scrolled or typed, at most 86400000 (a day), or null (else 400 `bad_body`). The server records `interaction_at = <server now> − max(0, idle_ms)`, so a page clock that runs fast changes nothing. Any time the page sends (`interaction_at` in the body) is ignored: without `idle_ms` the last interaction is unknown, so the viewer does not count as watching. Same approver rule as `/api/notify-prefs`. Recorded in `presence.json` under the listener's verified identity, never one from the body → 200 `{status: "ok", visible}`. Audited only when the identity's `visible` changes. |
-| `POST /api/alerts/ack` `{scope: "all"}` | The Deck panel's "acknowledge all". `scope` other than `"all"` → 400 `bad_scope`. Same approver rule as `/api/notify-prefs` (empty `approvers` → 403 `no_approvers`; not an approver → 403 `not_approver`, audited, nothing acked). Otherwise `board ack --by board:<identity> '*'` (argv, no shell): every unacked key in `alerts.json` gets `acked_at` and `acked_by: board:<identity>`, the same as `board ack '*'` in a terminal → 200 `{status: "ok", acked: <n>}` (`0` when nothing was open). Escalation stops; nothing leaves the board, and a condition that opens again alerts again. Failure → 500 `ack_failed`. |
+| `POST /api/notify-prefs` `{op, ...}` | Notification controls. `op` is `mute` `{channel, for?\|until?, include_urgent?}`, `unmute` `{channel}`, `level` `{channel, level}` or `presence` `{reduce, level?}`. `channel` is `slack`, `desktop`, `email`, `line`, `sns`, `webhook` or `all`; `for` matches `^[1-9][0-9]{0,4}[mhd]$` (at most 30 days); `until` is `HH:MM` or an ISO time in the next 30 days (a string of at most 64 characters); `include_urgent` and `reduce` are booleans; `level` is `info\|warn\|high\|urgent\|default` (`presence`: `warn\|high\|urgent`). Anything else → 400 `bad_op` / `bad_channel` / `bad_duration` / `bad_level` / `bad_body`, nothing run. Empty `approvers` → 403 `no_approvers`; identity not in `approvers` → 403 `not_approver`, audited. Otherwise `board mute\|unmute\|notify-level\|notify-presence … --by board:<identity>` (argv, no shell) → 200 `{status: "ok", notify}` (the new `notify` state). Failure → 500 `prefs_failed`. On the loopback listener a client under an agent session → 403 `agent_session`, audited, nothing written ("Who may act for someone else"). |
+| `POST /api/presence` `{visible, idle_ms?}` | The page's presence heartbeat. `visible` boolean; `idle_ms` integer ms since the viewer last clicked, tapped, scrolled or typed, at most 86400000 (a day), or null (else 400 `bad_body`). The server records `interaction_at = <server now> − max(0, idle_ms)`, so a page clock that runs fast changes nothing. Any time the page sends (`interaction_at` in the body) is ignored: without `idle_ms` the last interaction is unknown, so the viewer does not count as watching. Same approver rule as `/api/notify-prefs`. Recorded in `presence.json` under the listener's verified identity, never one from the body → 200 `{status: "ok", visible}`. Audited only when the identity's `visible` changes. On the loopback listener a client under an agent session → 403 `agent_session`, audited, nothing written ("Who may act for someone else"). |
+| `POST /api/alerts/ack` `{scope: "all"}` | The Deck panel's "acknowledge all". `scope` other than `"all"` → 400 `bad_scope`. Same approver rule as `/api/notify-prefs` (empty `approvers` → 403 `no_approvers`; not an approver → 403 `not_approver`, audited, nothing acked). Otherwise `board ack --by board:<identity> '*'` (argv, no shell): every unacked key in `alerts.json` gets `acked_at` and `acked_by: board:<identity>`, the same as `board ack '*'` in a terminal → 200 `{status: "ok", acked: <n>}` (`0` when nothing was open). Escalation stops; nothing leaves the board, and a condition that opens again alerts again. Failure → 500 `ack_failed`. On the loopback listener a client under an agent session → 403 `agent_session`, audited, nothing acked. `board ack` itself refuses a `guard:*` alert under an agent session ("Who may act for someone else"); board-serve's own child is allowed. |
 | `POST /api/sessions/<code>/action` `{action}` | A session action. `action` other than `compact`, `rc_on`, `rc_off` → 400 `bad_action`; `<code>` not a session in the snapshot or `fleet.yaml` → 404 `not_found`; nothing run. Empty `approvers` → 403 `no_approvers`; identity not in `approvers` → 403 `not_approver`, audited (`session-action`), nothing written. Otherwise `board session <code> compact --by board:<identity> --queue-only`, or `board rc on\|off <code> --by board:<identity> --no-apply` (argv, no shell) → 200 `{status: "ok", action, code, rc}`; then `board session apply <code> --only compact\|rc` starts in the background, and the page follows the result through the snapshot. Failure → 500 `action_failed`. |
 | `POST /api/resume` `{code}` \| `{codes: [...]}`, optional `mode: "limit"\|"account"` | Resume sessions stuck on a usage limit (see "Resume after a usage limit"), or with `mode: "account"` continue sessions stuck on Claude Code's account-switch dialog (see "Continue after an account switch": `board resume --account CODE...`, the same guards, audit and answers; the audit line carries `mode`; any other `mode` → 400 `bad_mode`), **exactly the codes named**: the page sends the codes it showed the owner (one card, or the banner's list). Who is asking is checked first: empty `approvers` → 403 `no_approvers`; not an approver → 403 `not_approver`; an approver who is not an owner → 403 `not_owner`; each audited (`type: "serve"`, `action: "resume"`, `result: "refused"`), nothing run. Then the input: exactly one of `code` (a string) and `codes` (a list of 1–64 distinct strings), each a session in the snapshot or `fleet.yaml` (`"all"` and anything else → 400 `bad_code`; nothing run). Otherwise `board resume CODE... --by board:<identity>` starts in the background (argv, no shell) → 200 `{status: "started", codes}`, audited `result: "ok"` with `codes`; each session's attempt lands in `events.jsonl` (`type: "resume"`) and the page follows the snapshot (`limit` disappears once the session works again). It cannot start → 500 `resume_failed`. |
 | `POST /api/rc` `{code, state}` | Remote Control. `state` other than `on`/`off` → 400 `bad_state`; `code` not `"all"` and not `^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`, or not a session in the snapshot or `fleet.yaml` → 400 `bad_code`; nothing run. Empty `approvers` → 403 `no_approvers`; identity not in `approvers` → 403 `not_approver`, audited, nothing written. Otherwise `board rc on\|off <code> --by board:<identity> --no-apply` (argv, no shell) → 200 `{status: "ok", rc}` (the new `rc` state), then `board rc apply <code>` (`--pending` for `all`) starts in the background: the page follows the result through the snapshot. Failure → 500 `rc_failed`. |
 | `POST /api/dnd` `{state: "on"\|"off"}` | do not disturb (see "Owner availability"). `state` other than `on`/`off` → 400 `bad_state`; an identity that is not an owner who is an approver → 403 `not_owner`, audited, nothing written. Otherwise writes or removes `$BOARD_HOME/owner-dnd` (`by: board:<identity>`) → 200 `{dnd: true\|false, status: "on"\|"off"\|"unchanged", availability}`. Audited (`dnd`); owner-away is not touched. |
 | `POST /api/away-decisions` `{mode?: "committee"\|"owner_final", red_lines?: "committee"\|"owner"}` | whether a unanimous committee decides board asks while the owner is away (see "Committee decisions"). Neither field → 400 `bad_request`; a bad `mode` → 400 `bad_mode`, a bad `red_lines` → 400 `bad_red_lines`; an identity that is not an owner who is an approver → 403 `not_owner`, audited, nothing written; a change that lets the committee decide more from a loopback client that runs under a Claude Code session (best effort, through `/proc/net/tcp`) → 403 `agent_session`, audited (unresolved: allowed, audited `peer_unresolved`); the lock busy → 503 `busy`. Otherwise writes `$BOARD_HOME/away-decisions.json` (`by: board:<identity>`; a field left out keeps its value) → 200 `{status: "set"\|"unchanged", decided: [ids], away_decisions}` (the owner's view; `decided`: asks whose consensus was already complete and are decided now). Audited (`away_decisions`). |
-| `POST /api/asker-route` `{mode?: "local"\|"claude_when_ample", five_hour_below?, seven_day_below?, away_askers?: "committee"\|"decline"\|"wait"}` | who answers askers, and what happens to their requests while the owner is away (see "Asker routing"). None of the fields → 400 `bad_request`; a bad `mode` → 400 `bad_mode`, a bad `away_askers` → 400 `bad_away`; a level that is not an integer 1-99 → 400 `bad_pct`; an identity that is not an owner who is an approver → 403 `not_owner`, audited, nothing written. Otherwise writes `$BOARD_HOME/asker-route.json` (`by: board:<identity>`; a field left out keeps its value) → 200 `{status: "set"\|"unchanged", asker_route}` (the owner's view). Audited (`asker_route`). |
+| `POST /api/asker-route` `{mode?: "local"\|"claude_when_ample", five_hour_below?, seven_day_below?, away_askers?: "committee"\|"decline"\|"wait"}` | who answers askers, and what happens to their requests while the owner is away (see "Asker routing"). None of the fields → 400 `bad_request`; a bad `mode` → 400 `bad_mode`, a bad `away_askers` → 400 `bad_away`; a level that is not an integer 1-99 → 400 `bad_pct`; an identity that is not an owner who is an approver → 403 `not_owner`, audited, nothing written. Otherwise writes `$BOARD_HOME/asker-route.json` (`by: board:<identity>`; a field left out keeps its value) → 200 `{status: "set"\|"unchanged", asker_route}` (the owner's view). Audited (`asker_route`). On the loopback listener a client under an agent session → 403 `agent_session`, audited, nothing written ("Who may act for someone else"). |
 | `POST /api/away` `{state: "on"\|"off", said?}` | `state` other than `on`/`off` → 400 `bad_state`; `said` not a string or over 500 chars → 400 `bad_said`. Empty `approvers` → 403 `no_approvers`; identity not in `approvers` → 403 `not_approver`, audited, nothing written. Otherwise `board away on\|off --by board:<identity> [--said <said>]` (argv, no shell; `on` without `said` records "away (set on the board)") → 200 `{away: true\|false, status: "on"\|"off"\|"unchanged"}`. `on` while already away keeps the existing record (`unchanged`). Failure → 500 `away_failed`. |
 
 Every request: `Host` from the listener's allowlist, else 421. Per listener, at most 64
@@ -1256,7 +1332,9 @@ collector, the CLI and board-serve all write it):
     default 5) → 200; unknown id → 404; not active, or nothing to snooze yet → 409 `bad_state`;
     the store busy → 409 `busy`.
   POSTs have the usual `X-Board` and `Origin` checks. Audited as `type: "serve"`, `action:
-  "reminder-add|ack|snooze|delete"`.
+  "reminder-add|ack|snooze|delete"`. On the loopback listener a POST from a client under an agent
+  session → 403 `agent_session`, audited (`reminder-add`, `reminder-act`), nothing written ("Who may
+  act for someone else").
 - **Page**: the panel (add: time, title, minutes early, level, repeat; the list with a live
   countdown; Ack and Snooze 5 min inside the window; Delete with a confirm step) and a sticky banner
   in the section nav while a reminder is in its lead window or due (until acked or closed). The
@@ -1415,7 +1493,11 @@ mode approvers and release managers see a note that tickets live on the self-hos
 - **Who:** approvers only (`approvers`; release managers read but do not write). Empty → 403
   `no_approvers`, anyone else → 403 `not_approver`; the check comes before any tracker call and the
   refusal is audited (`result: "refused"`, `reason`). On the CLI, `--by` is checked the same way.
-  `--by` names the person acting: a session never passes someone else's identity there.
+  `--by` names the person acting: a session never passes someone else's identity there. Under an
+  agent session `--by` is refused (exit 4, before the approver check, audited without it, the high
+  alert `guard:impersonation:ticket-<op>:<ref>`), except the operator's take of an approved take
+  request; the loopback routes refuse such a client (403 `agent_session`). See "Who may act for
+  someone else".
 - **The session's own take** (owner decision Q4; CLI only, no board route):
   `board ticket comment REF --session CODE --file F` and `board ticket transition REF [STATE]
   --session CODE`. Allowed only when (1) the command runs inside session CODE: walking up from it,
@@ -1528,7 +1610,9 @@ $BOARD_HOME/away-last.json       # {since, until}: the last away period that end
 - **`board ticket done`.** REF is `KEY` or `tracker:KEY` with the tickets `KEY` pattern (a tracker
   need not be configured: nothing is sent anywhere); `--from` a session of this board (a code in
   `fleet.yaml` or the snapshot, as for a take; else `unknown_session`, exit 2), with no pane check,
-  like `board ask --from`; `--url` https, without a user or password (no `@` or `%` before the path), at
+  like `board ask --from`; under an agent session `--from` must be the session it runs in (found by
+  ancestry, an alias counts; else exit 4, nothing recorded, audited, a `warn` alert: "Who may act for
+  someone else"), from the owner's terminal any session; `--url` https, without a user or password (no `@` or `%` before the path), at
   most 500 bytes, no spaces or quotes. Bad values exit 2 and write nothing. A `--url` that is only an
   origin (`https://host[:port]` with no path, or `/`, and no query or fragment) names no ticket: a
   warning on stderr, the record is written without it, exit 0. Exit 0 prints `done <REF> recorded
@@ -2841,7 +2925,15 @@ channel of every delivery: first sends, escalation re-sends, repeats and retries
 
 1. **Muted:** a mute of `all` or of the channel that has not expired holds it (`muted:all`,
    `muted:<channel>`), **unless the level is `urgent` and that mute does not have
-   `include_urgent`**.
+   `include_urgent`**. A refused impersonation's alert ("Who may act for someone else") passes
+   every mute, `include_urgent` too, so a session cannot hide its own refusal by muting the
+   channels first: only a key starting `guard:impersonation:`, `guard:check-failed:` or
+   `guard:answer-`, at `warn` or `high`, neither escalating nor repeating (as the guard raises it),
+   and at most 6 attempts an hour for all keys together (`$BOARD_HOME/guard-unmuted.json`; every
+   attempt to pass a mute counts, also one that triage or presence then holds, and a retry; past
+   that, `{type: "alert-unmuted-capped"}` and the usual rule). Any other `guard:*` key (the
+   secret guard's `guard:held*`, `guard:redacted:*`), an urgent or escalating one a session sends
+   itself, follows the usual rule.
 2. **Triage:** the level must reach the stricter of the `all` floor and the channel's own floor,
    else `below_min_level`.
 3. **Presence:** while `presence.reduce` is on and an approver is watching, a level below
@@ -3952,8 +4044,10 @@ prints the same item again or a second batch; an unsent digest comes back once i
 `advice.digest_minutes` have passed since it was printed (the interval counts from printing), and
 `sent` drops anything else printed for that session. `digest` and `sent` are the operator's only:
 `--from` must be `BOARD` or `operator.json`'s `operator_session` and, inside tmux, this tmux session
-(exit 4, logged as `{type: "advise", result: "refused", reason: "not the operator"}`); otherwise a
-session could print or record the others' digests without sending them. Sessions answer by running
+(exit 4, logged as `{type: "advise", result: "refused", reason: "not the operator"}`), and under an
+agent session the operator's own session by process ancestry, with its own code (else exit 4, an
+impersonation: "Who may act for someone else"); otherwise a session could print or record the
+others' digests without sending them. Sessions answer by running
 `board advise` themselves; nothing goes back to BOARD. The digest never escalates, never notifies
 and never pages the owner.
 
@@ -4136,7 +4230,8 @@ committee path is separate: only `lib/committee.py`, called by `bin/board` under
 it.
 
 **Relay.** `board advise relay --from <operator> [ID] [--json]` (BOARD or `operator.json`'s
-`operator_session`, inside tmux this tmux session; anyone else exit 4) prints each committee
+`operator_session`, inside tmux this tmux session, and under an agent session that session by
+ancestry with its own code; anyone else exit 4) prints each committee
 decision still `answered`: `== <id> <asker> [red-line|production-gate]`, then the exact line (see
 "Relay message formats"). BOARD sends it as printed to the asker, then `board mark <id> relayed`.
 `board-serve --watch` prints `decision <id> committee` for it (never `decision <id> answered`). A

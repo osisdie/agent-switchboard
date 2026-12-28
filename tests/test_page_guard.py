@@ -22,6 +22,9 @@ import subprocess
 import sys
 import tempfile
 import time
+# board message send refuses under an agent session (lib/committee.py act_guard): test mode, no sessions
+os.environ.setdefault("BOARD_COMMITTEE_TEST", "1")
+os.environ.setdefault("CLAUDE_SESSIONS_DIR", os.path.join(tempfile.gettempdir(), "sb-no-sessions-%d" % os.getpid()))
 
 REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 VERBOSE = "-v" in sys.argv[1:]
