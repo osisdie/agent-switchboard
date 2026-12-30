@@ -160,6 +160,12 @@
 #                                              store a session's reply (secrets redacted); at
 #                                              most 16000 characters: a longer one is refused
 #                                              (exit 2), never cut; split it into several
+#   board message followup MSG_ID [--by WHO] "text"|-
+#                                              the owner (refused under an agent session, exit 4):
+#                                              ask again in the same thread (at most 16000
+#                                              characters; a secret request is refused whole);
+#                                              the thread goes back to new and BOARD relays it
+#                                              with its context to the sessions that had it
 #   board message show MSG_ID [--json]         the relay text, or "held" (never relay it)
 #   board message route MSG_ID CODE... [--by WHO]
 #                                              the operator: record the sessions a triage

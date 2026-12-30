@@ -582,6 +582,18 @@ session on the board is refused (400 `unknown_session`).
 sessions"), and askers can't use it at all: their messages default to triage, and board-serve,
 `board message send`, `/api/v1` and MCP refuse `all` for them (403 `asker_no_all`, audited).
 
+**Follow up.** On the self-hosted board, once a thread was relayed (say you asked `@CHORE` and CHORE
+replied), **Follow up** on the card opens a box under the replies: what you send goes into the same
+thread, back to "follow-up waiting", and BOARD relays it to the same sessions with the thread's
+context (the original question and the last reply), under the same `[re <msgId>]`, so the session
+answers in the same thread. Only the thread's sender may (an asker their own thread, an API key its
+own thread through `/api/v1` or MCP `follow_up_message`, any other thread an approver); at most
+16000 characters; a follow-up that asks for a secret is refused; one still waiting for BOARD must be
+relayed before the next; an asker's follow-up is declined like a new message while the owner is on
+do not disturb or away. Threads the local asker desk answers take no follow-up yet. From a terminal:
+`board message followup <msgId>` (the owner only). See
+[docs/contract.md, "Thread follow-ups"](docs/contract.md#thread-follow-ups).
+
 **Images.** On the self-hosted board, **📎 Attach image** in the composer (or paste or drop) adds
 up to 4 images (PNG, JPEG, GIF or WebP, at most 5 MB each) to a message; the thread shows each as
 a chip with its name and size, never a preview. board-serve checks the type from the file's bytes

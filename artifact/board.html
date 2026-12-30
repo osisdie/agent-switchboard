@@ -698,6 +698,15 @@ dialog.notif { width: min(720px, calc(100vw - 24px)); }
 .thread-more { display: grid; gap: 8px; min-width: 0; }
 .thread-more > .btn { justify-self: start; }
 .thread-exp[hidden] { display: none; }
+/* a follow-up in the same thread (lib/messages.py followup): the sender's box under the replies, and
+   the sender's own rows among the replies */
+.fu { display: grid; gap: 6px; min-width: 0; }
+.fu textarea { box-sizing: border-box; width: 100%; min-width: 0; font: inherit; font-size: 14px; padding: 6px 8px; border: 1px solid var(--rule); border-radius: 6px; background: var(--paper); color: var(--ink); resize: vertical; }
+.fu-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.fu-hint { flex: 1 1 200px; min-width: 0; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.replies li.followup .from > span:first-child { color: var(--ink); }
+.replies .auto.fu { font-weight: 500; color: var(--cord); background: var(--cord-soft); border-radius: 999px; padding: 0 8px; font-size: 12px; }
+.replies li.followup.declined .rbody { color: var(--muted); }
 @media (max-width: 860px) { .thread-foot { height: 44px; } .thread-foot .btn { min-height: 44px; } }
 /* the composer: who it goes to, and the confirm step before @all */
 .msg-to { margin: 0; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
@@ -5025,6 +5034,75 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     if (!atts.length) return null;
     return h('ul', { class: 'att-chips', 'aria-label': tr('Attached images') }, atts.map((a) => h('li', { class: 'att-chip' }, h('span', { class: 'n', text: attLabel(a), title: str(a.name) }))));
   }
+  // A follow-up in the same thread (lib/messages.py followup, POST /api/messages/<id>/followup):
+  // the sender asks again once BOARD relayed the thread (usually after a session replied); BOARD
+  // relays it with the thread's context to the same sessions, who answer in the same thread. Only on
+  // board-serve (the claude.ai db has no follow-up). Who may: in an asker's thread its asker, never
+  // an approver; in a key's thread only that key (never the page); any other thread an approver or
+  // release manager. board-serve checks all of it again; the page only hides what it would refuse.
+  const DESK_LIVE = ['queued', 'delivered', 'answered', 'withheld'];
+  function deskThread(m) {
+    const d = m.desk && typeof m.desk === 'object' ? m.desk : null;
+    return str(m.status) === 'desk' || (!!d && DESK_LIVE.includes(str(d.state)) && !['forwarded', 'committee'].includes(str(d.forward)));
+  }
+  function followUpSender(m) {
+    if (!isLocal() || S.demo || !adapter || typeof adapter.followUp !== 'function' || !canMessage()) return false;
+    if (str(m.kind) === 'ticket' || str(m.kind) === 'api' || (m.api && typeof m.api === 'object') || deskThread(m)) return false;
+    const mine = (!!S.me && str(m.by) === S.me) || str(m.by) === 'you';
+    return S.askerOnly ? str(m.kind) === 'asker' && mine : str(m.kind) !== 'asker';
+  }
+  const followUpOpen = (m) => ['relayed', 'replied'].includes(str(m.status));
+  // Unsent follow-up text per thread (this page view): a re-render (a new reply, the next poll) keeps it.
+  const fuDrafts = new Map();
+  const FU_ERRORS = {
+    followup_pending: 'Not sent: BOARD hasn\'t relayed the last message in this thread yet. Follow up after it is relayed.',
+    not_followable: 'Not sent: this thread takes no follow-up ({why}). Send a new message instead.',
+    not_sender: 'Not sent: only the sender of this thread can follow it up (an asker\'s thread its asker; any other thread an approver).',
+    held_followup: 'Not sent: the secret guard found a request for a secret value. Ask without it.',
+    not_found: 'Not sent: this thread is no longer on the board.',
+    too_large: 'Not sent: the follow-up is too long. Split it into several.',
+    bad_body: 'Not sent: the follow-up is empty or too long (at most {max} characters).',
+    agent_session: 'Not sent: a Claude Code session may not follow up a thread as the owner.',
+  };
+  function followUpError(e) {
+    const code = e && e.code;
+    if (!Object.hasOwn(FU_ERRORS, code)) return false;
+    toast(tr(FU_ERRORS[code], { why: str(e.message) || code, max: String(MSG_FOLLOWUP_MAX) }), true);
+    return true;
+  }
+  function followUpBox(m) {
+    const id = str(m.id);
+    if (!followUpSender(m)) return null;
+    const fu = m.followup && typeof m.followup === 'object' ? m.followup : null;
+    if (!followUpOpen(m)) {
+      return str(m.status) === 'new' && fu ? h('p', { class: 'held desk fwd fu-wait', role: 'note', text: tr('Follow-up #{n} is waiting for BOARD to relay it.', { n: String(fu.n || 1) }) }) : null;
+    }
+    const taId = 'fu-' + id;
+    const ta = h('textarea', { id: taId, class: 'fu-text', rows: '2', maxlength: String(MSG_FOLLOWUP_MAX), 'data-focus': 'fu',
+      placeholder: tr('Ask a follow-up in this thread…'), 'aria-label': tr('Follow-up for {to}', { to: '@' + (str(m.to) || '?') }) });
+    ta.value = fuDrafts.get(id) || '';
+    const send = h('button', { type: 'submit', class: 'btn primary fu-send', text: tr('Send follow-up'), disabled: !ta.value.trim() });
+    const form = h('form', { class: 'fu', 'aria-label': tr('Follow up') },
+      ta, h('div', { class: 'fu-row' }, h('span', { class: 'fu-hint', text: tr('BOARD relays it with this thread\'s context to {who}.', { who: (listOf(m.routed_to).length ? listOf(m.routed_to) : listOf(m.relayed_to).length ? listOf(m.relayed_to) : [str(m.to) || '?']).join(', ') }) }), send));
+    ta.addEventListener('input', () => { if (ta.value) fuDrafts.set(id, ta.value); else fuDrafts.delete(id); send.disabled = !ta.value.trim(); });
+    ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); form.requestSubmit(); } });
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const text = ta.value.trim();
+      if (!text || send.disabled) return;
+      send.disabled = ta.disabled = true;
+      adapter.followUp(id, text).then((r) => {
+        fuDrafts.delete(id);
+        ta.value = '';
+        if (r && r.status === 'declined') toast(tr(r.reason === 'compute_low' ? 'Follow-up declined automatically, not relayed: compute is busy. The automatic reply is in the thread.'
+          : r.reason === 'owner_away' ? 'Follow-up declined automatically, not relayed: the owner is away and not taking requests. The automatic reply is in the thread.'
+            : 'Follow-up declined automatically, not relayed: the owner isn\'t taking requests. The automatic reply is in the thread.'), true);
+        else toast(tr('Follow-up sent. BOARD relays it to the same sessions.'));
+      }, (err) => { if (!followUpError(err)) handleWriteError(err); })
+        .finally(() => { ta.disabled = false; send.disabled = !ta.value.trim(); if (ta.isConnected) ta.focus(); });
+    });
+    return form;
+  }
   function buildThread(m) {
     const id = str(m.id), replies = threadReplies(id);
     const relayedTo = listOf(m.relayed_to), routedTo = listOf(m.routed_to);
@@ -5060,6 +5138,18 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       if (!o) { syncCards(li); if (exp.hidden) li.focus(); }   // measured: nothing left to open, so the focus stays on the card
     });
     syncExp();
+    // Follow up: opens the card and puts the cursor in its follow-up box (the box itself is below the replies)
+    let fuBtn = null;
+    if (followUpSender(m) && followUpOpen(m)) {
+      li.dataset.details = '1';
+      fuBtn = h('button', { type: 'button', class: 'btn linkish fu-open', text: tr('Follow up'), 'aria-controls': 'fu-' + id });
+      fuBtn.addEventListener('click', () => {
+        if (!li.classList.contains('open')) exp.click();
+        const t = li.querySelector('.fu-text');
+        if (t) { t.focus(); t.scrollIntoView({ block: 'nearest' }); }
+      });
+    }
+    syncExp();
     let markBtn = null;
     if (unread) {
       markBtn = h('button', { type: 'button', class: 'btn linkish', text: tr('Mark read') });
@@ -5072,7 +5162,8 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
         h('span', { class: 'tt tt1' },
           fold,
           h('span', { class: 'to', id: toId, text: '→ @' + (str(m.to) || '?'), title: '@' + (str(m.to) || '?') }),
-          h('span', { class: 'status ' + str(m.status), text: str(m.status) === 'desk' ? tr('local model') : str(m.status) === 'awaiting_owner' ? tr('waiting for the owner') : str(m.status) || 'new' }),
+          h('span', { class: 'status ' + str(m.status), text: str(m.status) === 'desk' ? tr('local model') : str(m.status) === 'awaiting_owner' ? tr('waiting for the owner')
+            : str(m.status) === 'new' && m.followup && typeof m.followup === 'object' ? tr('follow-up waiting') : str(m.status) || 'new' }),
           unread ? h('span', { class: 'new-chip', text: tr('New reply') }) : null),
         h('span', { class: 'tt tt2' },
           h('span', { class: 'from', text: tr('from {who}', { who: whoLabel(m.by) }), title: tr('from {who}', { who: whoLabel(m.by) }) }),
@@ -5086,14 +5177,18 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
           nAtts ? h('span', { class: 'ind', text: '📎 ' + nAtts, title: tr('Attached images') }) : null,
           nReplies ? h('span', { class: 'ind', text: '💬 ' + nReplies }) : null,
           relayLine),
-        markBtn, exp)].filter(Boolean));
+        markBtn, fuBtn, exp)].filter(Boolean));
     const more = h('div', { class: 'thread-more' }, ...[atts].concat(notes).filter(Boolean));
     li.append(more);
+    const fuBox = followUpBox(m);
     syncFold();
     if (replies.length) {
       // Only the latest replies; the earlier ones open in place.
       const hide = replies.length > MSG_REPLIES_SHOWN && !S.msgOpen.has(id + '#r') ? replies.length - MSG_REPLIES_SHOWN : 0;
-      const items = replies.map((r, i) => h('li', { hidden: i < hide, class: r.canned || r.notice ? 'canned' : null },
+      const items = replies.map((r, i) => str(r.kind) === 'followup' ? h('li', { hidden: i < hide, class: 'followup' + (r.declined ? ' declined' : '') },
+        h('span', { class: 'from' }, h('span', { text: whoLabel(r.by) }), h('span', { class: 'auto fu', text: tr('follow-up') }),
+          r.declined ? h('span', { class: 'auto', text: tr('declined, not relayed') }) : null, timeEl(r.created_at)),
+        clampText(id + ':' + str(r.id || i), str(r.body), 'rbody')) : h('li', { hidden: i < hide, class: r.canned || r.notice ? 'canned' : null },
         h('span', { class: 'from' }, h('span', { text: str(r.from) || '?' }), r.canned || r.notice ? h('span', { class: 'auto', text: tr('automatic reply') }) : null,
           r.local_model ? h('span', { class: 'auto local', text: tr('local model · may be less accurate') }) : null, timeEl(r.created_at)),
         clampText(id + ':' + str(r.id || i), noticeText(r) || str(r.body), 'rbody')));
@@ -5110,6 +5205,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       }
       more.append(h('ol', { class: 'replies', 'aria-label': tr('Replies') }, items));
     }
+    if (fuBox) more.append(fuBox);
     if (!more.children.length) more.remove();
     else { more.id = moreId; exp.setAttribute('aria-controls', bodyId + ' ' + moreId); }
     return li;
@@ -6403,6 +6499,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   // (GET /api/messages, the state carries the latest 20 and a count of the older ones); the demo
   // and the Artifact page page what they have. "Read" is this viewer's own, in this browser.
   const MSG_RECENT = 5, MSG_PAGE = 20, MSG_CLAMP_CHARS = 280, MSG_CLAMP_LINES = 4, MSG_REPLIES_SHOWN = 3;
+  const MSG_FOLLOWUP_MAX = 16000;   // lib/messages.py MAX_REPLY: a longer follow-up is refused whole
   const HELD_NOTE_MAX = 500;   // a decline reason or release note (lib/messages.py MAX_NOTE)
   const SEEN_KEY = 'switchboard.msgSeen';
   // {base, t: {id: ms}}: replies up to base (when this browser first opened the board) or up to a
@@ -6417,7 +6514,8 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     return out;
   })();
   const threadReplies = (id) => S.replies.get(id) || S.hist.replies.get(id) || [];
-  function lastReplyAt(m) { let t = 0; for (const r of threadReplies(str(m.id))) t = Math.max(t, ts(r.created_at)); return t; }
+  // the latest reply to the sender (a follow-up row is the sender's own words, never a "new reply")
+  function lastReplyAt(m) { let t = 0; for (const r of threadReplies(str(m.id))) if (str(r.kind) !== 'followup') t = Math.max(t, ts(r.created_at)); return t; }
   function activityOf(m) { return ts(m.last_activity_at) || Math.max(ts(m.created_at), ts(m.released_at), lastReplyAt(m)); }
   function isUnread(m) {
     if (!S.replies.has(str(m.id))) return false;   // only threads of the live window
@@ -10272,6 +10370,8 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
         const extra = Array.isArray(attachments) && attachments.length ? { attachments } : {};
         return Promise.all(targets.map((to) => post('/api/messages', Object.assign({ to, body }, extra))));
       },
+      // A follow-up in a thread (lib/messages.py followup): 201 {id, followup, status: "new"|"declined", reason?, reply?}.
+      followUp(id, body) { return post('/api/messages/' + encodeURIComponent(id) + '/followup', { body }); },
       // The composer's ✕: delete an own upload no message carries yet.
       deleteUpload(id) { return post('/api/uploads/' + encodeURIComponent(id) + '/delete', {}); },
       // One image for the next message (raw bytes; board-serve checks the type from the bytes).
@@ -11414,6 +11514,27 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       "Hide earlier replies": "隱藏較早的回覆",
       "New reply": "新回覆",
       "Mark read": "標為已讀",
+      "Ask a follow-up in this thread…": "在這個 thread 繼續追問…",
+      "Follow-up for {to}": "追問 {to}",
+      "Send follow-up": "送出追問",
+      "Follow up": "追問",
+      "follow-up": "追問",
+      "follow-up waiting": "追問等待轉送",
+      "declined, not relayed": "已婉拒，未轉送",
+      "Follow-up #{n} is waiting for BOARD to relay it.": "第 {n} 則追問正在等 BOARD 轉送。",
+      "BOARD relays it with this thread's context to {who}.": "BOARD 會附上這個 thread 的前文，轉給 {who}。",
+      "Follow-up sent. BOARD relays it to the same sessions.": "追問已送出，BOARD 會轉給同一批 session。",
+      "Follow-up declined automatically, not relayed: compute is busy. The automatic reply is in the thread.": "追問已自動婉拒，沒有轉送：目前運算資源吃緊。自動回覆在 thread 裡。",
+      "Follow-up declined automatically, not relayed: the owner is away and not taking requests. The automatic reply is in the thread.": "追問已自動婉拒，沒有轉送：主人不在，暫不受理請求。自動回覆在 thread 裡。",
+      "Follow-up declined automatically, not relayed: the owner isn't taking requests. The automatic reply is in the thread.": "追問已自動婉拒，沒有轉送：主人目前不受理請求。自動回覆在 thread 裡。",
+      "Not sent: BOARD hasn't relayed the last message in this thread yet. Follow up after it is relayed.": "沒有送出：BOARD 還沒轉送這個 thread 的上一則訊息，等轉送後再追問。",
+      "Not sent: this thread takes no follow-up ({why}). Send a new message instead.": "沒有送出：這個 thread 不能追問（{why}），請改送一則新訊息。",
+      "Not sent: only the sender of this thread can follow it up (an asker's thread its asker; any other thread an approver).": "沒有送出：只有這個 thread 的寄件人可以追問（asker 的 thread 限 asker 本人；其他 thread 限 approver）。",
+      "Not sent: the secret guard found a request for a secret value. Ask without it.": "沒有送出：機密防護發現內容在索取機密值，請拿掉那部分再問。",
+      "Not sent: this thread is no longer on the board.": "沒有送出：這個 thread 已經不在看板上。",
+      "Not sent: the follow-up is too long. Split it into several.": "沒有送出：追問太長，請拆成幾則。",
+      "Not sent: the follow-up is empty or too long (at most {max} characters).": "沒有送出：追問是空的或太長（最多 {max} 個字元）。",
+      "Not sent: a Claude Code session may not follow up a thread as the owner.": "沒有送出：Claude Code session 不能代替主人追問。",
       "Mark all read": "全部標為已讀",
       "{n} threads have new replies.": "{n} 則對話有新回覆。",
       "No older threads.": "沒有較舊的對話。",

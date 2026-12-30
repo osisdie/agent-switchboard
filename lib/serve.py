@@ -42,6 +42,14 @@ client that can't be told is allowed, audited peer_unresolved, except the presen
                                        is stored "held", never relayed; "triage": BOARD routes it; an
                                        asker may not send to "all"; attachments: the sender's own
                                        uploads, at most 4, else 400 bad_attachments)
+  POST /api/messages/<id>/followup     {"body": "..."}  ask again in the same thread (lib/messages.py
+                                       followup): an approver or release manager in a thread that is
+                                       not an asker's or a key's, an asker in their own; at most 16000
+                                       characters; a secret request is refused (400 held_followup);
+                                       only a relayed or replied thread (409 not_followable,
+                                       followup_pending); an asker's while askers are declined: 201
+                                       status "declined" with the canned reply; loopback: 403
+                                       agent_session for a client under an agent session
   POST /api/uploads                    the raw bytes of one image (Content-Type image/png|jpeg|gif|webp,
                                        X-Filename: the percent-encoded file name, display text only;
                                        at most 5 MiB; the type is taken from the bytes): who may send
@@ -220,6 +228,9 @@ CHAIN_GET_RE = re.compile(r"/api/chains(?:/([^/]*))?")
 
 DEFAULT_PORT = 39410
 MAX_BODY = 16 * 1024
+# POST /api/messages/<id>/followup: MAX_REPLY characters in any script, even JSON-escaped ("\uXXXX",
+# 12 bytes for a character outside the BMP); lib/messages.py counts the characters
+FOLLOWUP_BODY = 192 * 1024
 # A refused POST whose body was not read: read (and drop) up to this much, for at most this long,
 # before the reply, so closing the socket does not reset it and the client gets the refusal.
 DRAIN_MAX = 64 * 1024
@@ -814,8 +825,9 @@ HISTORY_MAX = 50
 MESSAGE_KEYS = ("id", "to", "body", "by", "created_at", "status", "relayed_to", "relayed_at", "held_reason",
                 "held_at", "released_by", "released_at", "kind", "asker", "event", "ticket", "task_id", "api", "via",
                 "routed_to", "routed_at", "declined_reason", "declined_at", "away_route", "away_at",
-                "attachments", "declined_by", "release_note", "owner_call")
-REPLY_KEYS = ("id", "from", "body", "created_at", "redacted", "canned", "local_model", "notice", "args")
+                "attachments", "declined_by", "release_note", "owner_call", "followup")
+REPLY_KEYS = ("id", "from", "body", "created_at", "redacted", "canned", "local_model", "notice", "args",
+              "kind", "by", "via", "declined")
 CURSOR_RE = re.compile(r"([0-9]{1,16})\.(m-[0-9]+-[a-z0-9]+)")
 
 
@@ -1293,7 +1305,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if origin not in origins:  # also rejects a missing Origin and "null"
             raise Refused(403, "csrf", "Origin must be this board's own origin")
 
-    def read_body(self):
+    def read_body(self, limit=MAX_BODY):
         ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
         if ctype != "application/json":
             raise Refused(415, "json_only", "Content-Type must be application/json")
@@ -1303,8 +1315,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             n = -1
         if n < 0:
             raise Refused(411, "length_required", "Content-Length required")
-        if n > MAX_BODY:
-            raise Refused(413, "too_large", "body over %d bytes" % MAX_BODY)
+        if n > limit:
+            raise Refused(413, "too_large", "body over %d bytes" % limit)
         raw = self.rfile.read(n)
         self.body_read = True
         try:
@@ -1322,7 +1334,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def refuse_agent_client(self, ident, via, action, detail, quiet=False, **kw):
         """A write that speaks for an approver or the owner (resolve, ticket take and writes, held
-        message release/decline, away, dnd, rc, resume, session actions, alert ack, a new message,
+        message release/decline, away, dnd, rc, resume, session actions, alert ack, a new message or a follow-up,
         asker route, notification settings, presence, reminder writes, bg suggest; the answer and
         noted routes check the same inline): on the loopback listener, refused (403 agent_session, audited)
         when the client process runs under a Claude Code session, found through /proc/net/tcp (best
@@ -1932,6 +1944,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if m:
                 body = self.read_body()
                 return self.release(m.group(1), body, ident, via, op="decline")
+            m = re.fullmatch(r"/api/messages/([^/]+)/followup", path)
+            if m:
+                body = self.read_body(limit=FOLLOWUP_BODY)
+                return self.followup(m.group(1), body, ident, via)
             if path == "/api/tickets/take":
                 body = self.read_body()
                 return self.ticket_take(body, ident, via)
@@ -2483,6 +2499,36 @@ class Handler(http.server.BaseHTTPRequestHandler):
             out.update({"reason": rec["declined_reason"], "reply": decline[1]})
         elif rec["status"] == "desk" and (rec.get("desk") or {}).get("forward") == "pending":
             out["forward"] = "pending"      # a work request: the owner decides whether a session takes it
+        return self.send_json(201, out)
+
+    def followup(self, mid, body, ident, via):
+        """POST /api/messages/<id>/followup {body}: ask again in the same thread (lib/messages.py
+        followup, which checks who may, the thread's status, the length and the secret guard)."""
+        if not MSG_ID_RE.fullmatch(mid):
+            raise Refused(400, "bad_id", "invalid message id")
+        text = body.get("body")
+        if not isinstance(text, str) or not text.strip():
+            raise Refused(400, "bad_body", "body must be a non-empty string (max %d chars)" % messages.MAX_REPLY)
+        cfg = fleet.load_fleet()
+        if match_id(ident, sorted(messagers(cfg))) is None:
+            self.audit(ident, via, "message-followup", id=mid, result="refused", reason="not an approver or asker")
+            raise Refused(403, "not_approver", "only approvers, release managers and askers send messages")
+        self.refuse_agent_client(ident, via, "message-followup", "a Claude Code session may not follow up a board "
+                                 "thread as the owner; a session answers with board message reply", id=mid)
+        status = {"not_found": 404, "not_sender": 403, "not_followable": 409, "followup_pending": 409}
+        with self.server.write_lock:
+            try:
+                row, rec = messages.followup(self.server.home, mid, ident, text, cfg=cfg, background_alert=True)
+            except messages.MessageError as exc:
+                self.audit(ident, via, "message-followup", id=mid, result="refused", reason=exc.code)
+                raise Refused(status.get(exc.code, 400), exc.code, exc.detail) from exc
+            st = "declined" if row.get("declined") else rec.get("status")
+            self.audit(ident, via, "message-followup", id=mid, reply=row["id"], result=st,
+                       **({"reason": row["declined"]} if row.get("declined") else {}))
+        self.hub_kick()
+        out = {"id": mid, "followup": row["id"], "status": st}
+        if row.get("declined"):
+            out.update({"reason": row["declined"], "reply": availability.reply_text(cfg, row["declined"])})
         return self.send_json(201, out)
 
     def release(self, mid, body, ident, via, op="release"):
@@ -3128,9 +3174,14 @@ def actionable(home):
                             ("m", m.get("id"))))
             else:
                 # "triage": the operator picks the sessions (prompts/board-operator.md), then records
-                # them with `board message route`
-                out.append((as_int(m.get("created_at")), "message %s new%s" % (
-                    m.get("id"), " triage" if m.get("to") == messages.TRIAGE else ""), ("m", m.get("id"))))
+                # them with `board message route`. A follow-up (lib/messages.py followup) goes to the
+                # sessions that had the thread: "triage" only when nobody was routed it yet; its key
+                # is the follow-up's own, so a second one is listed again.
+                fu = m.get("followup") if isinstance(m.get("followup"), dict) else None
+                triage = m.get("to") == messages.TRIAGE and not (fu and m.get("routed_to"))
+                out.append((as_int(fu.get("at") if fu else m.get("created_at")), "message %s new%s%s" % (
+                    m.get("id"), " triage" if triage else "", " followup" if fu else ""),
+                    ("m", m.get("id")) + ((str(fu.get("id")),) if fu else ())))
     for r in lessons.board_view(home, 10 ** 6):   # a new auto lesson waits for the operator's note
         if r.get("status") == "candidate" and r.get("source") == "auto" and not r.get("cause") and not r.get("resolution"):
             out.append((as_int(r.get("first_seen")), "lesson %s candidate" % r["id"], ("l", r["id"])))

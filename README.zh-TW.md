@@ -526,6 +526,15 @@ Claude Code 本身也能響終端機鈴聲（`/config` 的通知管道 `terminal
 （「這會打斷全部 N 個線上 session」），提問者則完全不能用：他們的訊息預設送到 triage，board-serve、
 `board message send`、`/api/v1` 和 MCP 都會拒絕提問者傳給 `all`（403 `asker_no_all`，並記錄稽核）。
 
+**追問。** 在自架看板上，對話串轉送出去之後（例如你問了 `@CHORE`，CHORE 也回覆了），卡片上的 **追問**
+會在回覆底下打開一個輸入框：送出的內容會加進同一個對話串，狀態回到「追問等待轉送」，BOARD 會附上這個對話串的前文
+（原本的問題和最近一則回覆），用同一個 `[re <msgId>]` 轉給同一批 session，session 就回在同一個對話串。
+只有寄件人可以追問（提問者只能追問自己的對話串，API key 只能透過 `/api/v1` 或 MCP `follow_up_message`
+追問自己開的對話串，其他對話串由 approver 追問）；最多 16000 字；索取機密的追問會被拒絕；上一則追問還在等
+BOARD 轉送時，要等轉送後才能再追問；主人開著勿擾或不在時，提問者的追問和新訊息一樣會被自動婉拒。
+本機提問者窗口回答的對話串目前還不能追問。在終端機可以用 `board message followup <msgId>`（只限主人）。詳見
+[docs/contract.md 的「Thread follow-ups」](docs/contract.md#thread-follow-ups)。
+
 **圖片。** 在自架看板上，訊息輸入框的 **📎 附加圖片**（或直接貼上、拖放）可以替一則訊息附上最多 4 張圖片
 （PNG、JPEG、GIF 或 WebP，每張最多 5 MB）；對話串只以標籤顯示檔名和大小，不顯示預覽。board-serve
 依檔案內容判斷類型，把圖片存在 `$BOARD_HOME/uploads/`（0600，檔名由伺服器產生；沒送出的圖片一小時後刪除，

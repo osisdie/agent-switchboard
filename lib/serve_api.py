@@ -884,6 +884,31 @@ class Api:
                          **({"reason": res["reason"]} if status == "declined" else {}))
         return self.h.send_json(201, res)
 
+    def message_followup(self):
+        """A follow-up in a thread this key started (lib/messages.py followup, in-process under the
+        write lock: its refusals keep their own codes)."""
+        S, mid, b = self.S, self.params["message_id"], self.body()
+        if not b["body"].strip():
+            raise ApiError(400, "bad_body", "body: empty")
+        api = {"key_id": self.rec["id"], "name": str(self.rec.get("name") or ""), "owner": str(self.rec.get("owner") or "")}
+        status = {"not_found": 404, "not_sender": 403, "not_followable": 409, "followup_pending": 409}
+        cfg = fleet.load_fleet()
+        try:
+            with self.h.server.write_lock:
+                row, rec = S.messages.followup(self.h.server.home, mid, "apikey:" + self.rec["id"], b["body"],
+                                               api=api, cfg=cfg, background_alert=True)
+        except S.messages.MessageError as exc:
+            self.audit_write(status.get(exc.code, 400), message_id=mid, reason=exc.code)
+            raise ApiError(status.get(exc.code, 400), exc.code, exc.detail) from None
+        self.h.hub_kick()
+        st = "declined" if row.get("declined") else rec.get("status")
+        res = {"id": mid, "followup": row["id"], "status": st}
+        if row.get("declined"):
+            res.update({"reason": row["declined"], "reply": S.availability.reply_text(cfg, row["declined"])})
+        self.audit_write(201, message_id=mid, followup=row["id"], status=st,
+                         **({"reason": row["declined"]} if row.get("declined") else {}))
+        return self.h.send_json(201, res)
+
     def ticket_take(self):
         """Never runs a take: it asks. A pending board decision of its own kind,
         TAKE_KIND, from "api" (never from a session, so it is never relayed to one as a

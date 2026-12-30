@@ -591,6 +591,8 @@ It prints one line per item that needs you, once each, and nothing while there i
 | `take <id> answered` | an API take request was answered: run the take or do nothing (below); never relay it |
 | `message <id> new` | relay the message (below) |
 | `message <id> new triage` | route it to the right sessions, then relay it (below, "Routing a triage message") |
+| `message <id> new followup` | the sender asked again in a thread already relayed: relay the follow-up to the sessions that had it (below, "Relaying a follow-up") |
+| `message <id> new triage followup` | a follow-up in a triage thread nobody was routed: route it like a triage message (the follow-up line, below) |
 | `ticket <KEY> taken <msgId>` / `ticket <KEY> released <msgId>` | relay the ticket take or release (below) |
 | `away on` / `away off` | the owner-away state; broadcast it when it changed (section 10) |
 | `consensus <id> <status>` | nothing to relay: the page shows it. Never a `[BOARD decision]` (section 10) |
@@ -732,6 +734,28 @@ a broadcast**: it reaches the right session, or nobody.
    also look at it. When the owner only needs to **know** (a notice, information passed on, "please
    tell <someone not in a session>"), add `--fyi` (section "Decision or FYI" below).
 7. Replies come back as usual (`[re <id>]`, "Worker replies").
+
+### Relaying a follow-up
+
+`message <id> new followup` means the thread's sender asked again in the same thread
+(`docs/contract.md`, "Thread follow-ups"): the thread is `new` again with a `followup` block, and
+the follow-up is the latest reply row with `kind: "followup"`. Board code already checked who may
+and screened the text (a request for a secret value never got this far).
+
+1. Run `board message show <id>` and send the line it prints, exactly as printed, to the sessions
+   its stderr names (the thread's `routed_to`, else `relayed_to`: the sessions that had it). The
+   line keeps the thread's own tag (`[BOARD ask|asker|api <id>]`, with `committee` only when board
+   code put it there) and its closing `[re <id>]`, and carries the context: `(follow-up #<n> in this
+   thread; original: "…"; last reply from CODE: "…") <follow-up>`. Never rewrite it, never add the
+   earlier text yourself, and never send it to sessions that did not have the thread. For a message
+   that went to `all`, that is every session in `relayed_to`, not every live session now.
+2. Mark it relayed as for any message (step 3 of "Relaying a message", keeping `relayed_to`), or
+   for a triage thread `board message route <id> <CODE>...` with the same sessions.
+3. `message <id> new triage followup`: nobody was routed the thread (no session fitted then).
+   Route it like a triage message ("Routing a triage message"), sending the follow-up line.
+4. A follow-up that arrives `declined` never shows up: board code answered the asker with the
+   canned reply (the owner is on do-not-disturb or away). A session's answer comes back as `[re <id>]`
+   and is stored with `board message reply` as usual, which makes the thread `replied` again.
 
 ### An owner's call
 
