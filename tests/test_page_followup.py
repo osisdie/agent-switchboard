@@ -238,6 +238,10 @@ def main():
             pg.click("#thread-%s .fu-open" % own)
             c = pg.evaluate(CARD_JS, own)
             check("zh-TW: the button, the box and Send", c["btn"] == "追問" and c["ph"] == "在這個 thread 繼續追問…" and c["send"]["text"] == "送出追問", c)
+            who = pg.evaluate("(id) => document.querySelector('#thread-' + id + ' .thread-top .from').textContent", own)
+            fu_rows = [r["from"] for r in c["rows"] if r["fu"]]
+            check("  zh-TW: from 你, the follow-up row by 你, no English 'you'",
+                  who == "來自 你" and fu_rows and all(f.startswith("你") and "you" not in f for f in fu_rows), [who, fu_rows])
             pg.route("**/api/messages/%s/followup" % own, lambda r: r.fulfill(status=400, content_type="application/json",
                                                                              body=json.dumps({"error": "held_followup", "detail": "x"})))
             pg.fill("#fu-" + own, "x")

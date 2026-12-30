@@ -4820,9 +4820,11 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   }
 
   /* ------------------------------------------------------------ messages */
+  // Who wrote a message or a reply, translated: "you" for the viewer (board-serve also masks
+  // the viewer's own address as "you"), "an editor" for anyone else.
   function whoLabel(by) {
-    if (!by) return 'someone';
-    if (S.me && by === S.me) return 'you';
+    if (!by) return tr('someone');
+    if ((S.me && by === S.me) || by === 'you') return tr('you');
     return tr('an editor');
   }
   // A message the secret guard held: never relayed. An approver can release a false positive
@@ -11273,6 +11275,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       "an approver": "approver",
       "not an approver": "非 approver",
       "an editor": "編輯者",
+      "someone": "某人",
       "Every human approval is recorded, newest first.": "每一筆人工核准都有紀錄，最新的在最前面。",
       "Answered": "回答時間",
       "Task": "任務",
