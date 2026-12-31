@@ -112,12 +112,12 @@ def main():
                 os.makedirs(d)
             port = free_port()
             with open(os.path.join(cfg, "fleet.yaml"), "w", encoding="utf-8") as fh:
-                fh.write("owners: [local]\napprovers: [local]\naskers: [asker@example.com]\nserve:\n  enabled: true\n  port: %d\n"
+                fh.write("owners: [local]\napprovers: [local]\nrelease_managers: [rm@example.com]\naskers: [asker@example.com]\nserve:\n  enabled: true\n  port: %d\n"
                          "sessions:\n  - code: WEB\n    cwd: /w\n  - code: API\n    cwd: /a\n" % port)
             now = int(time.time() * 1000)
             msgs = os.path.join(home, "messages")
-            # newest first: A B C D E F G H (G and H the oldest: not among the latest 5)
-            names = "ABCDEFGH"
+            # newest first: A B C D E F G H I J (G to J the oldest: not among the latest 5)
+            names = "ABCDEFGHIJ"
             mid = {n: "m-%d-%s" % (now - (i + 1) * 60000, n.lower() + "x") for i, n in enumerate(names)}
             base = {"to": "WEB", "relayed_to": ["WEB"]}
             recs = {
@@ -131,7 +131,13 @@ def main():
                           owner_call={"decision": "d-%d-fedcba" % now, "fyi": True}, body="F: FYI for the owner"),
                 "G": dict(base, by="board:Local", status="replied", body="G: older replied one"),
                 "H": dict(base, by="local", status="new", relayed_to=[], body="H: waiting for BOARD"),
+                # the desk asks the owner whether to forward it; senders in another script (two of them)
+                "I": dict(base, by="cli:用戶甲", status="replied", desk={"state": "answered", "forward": "pending", "work": True}, body="I: forward me?"),
+                # an owner's call that is a production decision: a release manager's, not this approver's
+                "J": dict(base, by="cli:用戶乙", status="awaiting_owner", owner_call={"decision": "d-%d-prodcd" % now, "fyi": False}, body="J: ship to production?"),
             }
+            write(os.path.join(home, "decisions", "d-%d-prodcd.json" % now), {"id": "d-%d-prodcd" % now, "kind": "owner_call", "status": "pending",
+                  "gate": "production", "question": "Ship to production?", "from": "BOARD", "message_id": mid["J"], "created_at": now - 600000})
             for i, n in enumerate(names):
                 t = now - (i + 1) * 60000
                 write(os.path.join(msgs, mid[n] + ".json"), dict(recs[n], id=mid[n], created_at=t))
@@ -189,8 +195,8 @@ def main():
             pg = open_page(ctx)
             v = pg.evaluate(VIEW_JS)
             check("the latest 5 and the held one, no filter on", sorted(v["shown"]) == ids("A", "B", "C", "D", "E"), v["shown"])
-            want = {"unread": (), "waiting": ("B", "D", "F", "H"), "needs": ("C", "D"), "mine": ("A", "C", "D", "G", "H"),
-                    "held": ("C",), "replied": ("A", "G"), "relayed": ("B",), "declined": ("E",)}
+            want = {"unread": (), "waiting": ("B", "D", "F", "H", "J"), "needs": ("C", "D", "I"), "mine": ("A", "C", "D", "G", "H"),
+                    "held": ("C",), "replied": ("A", "G", "I"), "relayed": ("B",), "declined": ("E",)}
             for chip, exp in want.items():
                 c = v["chips"].get(chip)
                 check("  chip %s counts %d" % (chip, len(exp)), c is not None and count(c) == len(exp) and not c["hidden"], c)
@@ -203,6 +209,9 @@ def main():
                     check("    an empty chip says nothing matches, with Clear filters", "No messages match." in w["empty"]
                           and pg.locator("#msg-empty .msg-empty-clear").count() == 1, w["empty"])
                     pg.click("#msg-empty .msg-empty-clear")
+            check("  a production owner's call is not this approver's (release managers configured)", mid["J"] not in
+                  pg.evaluate("() => (document.querySelector('#msg-chips .fchip[data-chip=needs]').click(), [...document.querySelectorAll('#threads > li')].map((l) => l.id.replace('thread-', '')))"))
+            pg.click("#msg-chips .fchip[data-chip='needs']")
             v = pg.evaluate(VIEW_JS)
             check("  one chip at a time; all off again", not any(c["on"] for c in v["chips"].values()) and len(v["shown"]) == 5, v)
 
@@ -217,6 +226,13 @@ def main():
             pg.select_option("#msg-from", mail)
             v = pg.evaluate(VIEW_JS)
             check("  the asker: theirs only", sorted(v["shown"]) == ids("B", "E", "F") and "@" not in v["hash"].replace("%40", "@"), v)
+            other = [k for k, _ in v["fromOpts"] if k.startswith("id-")]
+            check("  two senders in another script: two keys (a hash of each, never empty)", len(set(other)) == 2, v["fromOpts"])
+            got = []
+            for k in other:
+                pg.select_option("#msg-from", k)
+                got += pg.evaluate(VIEW_JS)["shown"]
+            check("    each filters to its own thread", sorted(got) == ids("I", "J"), got)
             pg.select_option("#msg-from", "")
 
             print("filters in the address bar:")
@@ -319,6 +335,10 @@ def main():
             v = pg.evaluate(VIEW_JS)
             check("  Cancel archives nothing", v["confirm"] is None and mid["B"] in v["shown"] and mid["E"] in v["shown"], v)
             pg.click("#msg-arch-sel")
+            pg.keyboard.press("Escape")
+            v = pg.evaluate(VIEW_JS)
+            check("  Escape cancels too", v["confirm"] is None and mid["B"] in v["shown"], v["confirm"])
+            pg.click("#msg-arch-sel")
             pg.click("#msg-triage-yes")
             v = pg.evaluate(VIEW_JS)
             check("  Confirm: all three archived", mid["B"] not in v["shown"] and mid["E"] not in v["shown"] and mid["H"] not in v["hist"]
@@ -326,13 +346,13 @@ def main():
             pg.click("#msg-select")
             # G is pinned: Archive all replied leaves it
             rep = pg.evaluate("() => document.getElementById('msg-arch-replied').textContent")
-            check("  Archive all replied counts the unpinned replied ones", rep == "Archive all replied (1)", rep)
+            check("  Archive all replied counts the unpinned replied ones", rep == "Archive all replied (2)", rep)
             pg.click("#msg-arch-replied")
             v = pg.evaluate(VIEW_JS)
-            check("  it asks first, and says pinned ones stay", v["confirm"] is not None and v["confirm"].startswith("Archive 1 replied thread? Pinned ones stay."), v["confirm"])
+            check("  it asks first, and says pinned ones stay", v["confirm"] is not None and v["confirm"].startswith("Archive 2 replied threads? Pinned ones stay."), v["confirm"])
             pg.click("#msg-triage-yes")
             v = pg.evaluate(VIEW_JS)
-            check("  A archived, pinned G stays", mid["A"] not in v["shown"] and mid["G"] in v["shown"] and v["arch"] == "Archived (4)", v)
+            check("  A and I archived, pinned G stays", mid["A"] not in v["shown"] and mid["G"] in v["shown"] and v["arch"] == "Archived (5)", v)
             check("  confirm() was never called; no server write (the files are as they were)", pg.evaluate("() => window.__confirms") == 0
                   and json.load(open(os.path.join(msgs, mid["B"] + ".json"), encoding="utf-8"))["status"] == "relayed")
             pg.close()
@@ -358,12 +378,12 @@ def main():
               fromLabel: document.getElementById('msg-from').getAttribute('aria-label'), note: document.getElementById('msg-local-note').textContent,
               arch: document.querySelector('#thread-' + id + ' .thread-arch').textContent, pin: document.querySelector('#thread-' + id + ' .thread-pin').getAttribute('aria-label'),
               rep: document.getElementById('msg-arch-replied').textContent })""", mid["A"])
-            check("  chips, picker, buttons and the note", "要我處理 · 2" in z["chips"] and "我發的 · 5" in z["chips"] and "已回覆 · 2" in z["chips"]
+            check("  chips, picker, buttons and the note", "要我處理 · 3" in z["chips"] and "我發的 · 5" in z["chips"] and "已回覆 · 3" in z["chips"]
                   and z["sel"] == "選取" and z["from0"] == "所有寄件人" and z["fromLabel"] == "寄件人" and z["note"].startswith("釘選和封存只存在這個瀏覽器")
-                  and z["arch"] == "封存" and z["pin"] == "釘選在最上面" and z["rep"] == "封存所有已回覆（2）", z)
+                  and z["arch"] == "封存" and z["pin"] == "釘選在最上面" and z["rep"] == "封存所有已回覆（3）", z)
             pg.click("#msg-arch-replied")
             q = pg.evaluate("() => document.getElementById('msg-triage-q').textContent")
-            check("  the confirm too", q.startswith("要封存 2 個已回覆的對話串嗎？"), q)
+            check("  the confirm too", q.startswith("要封存 3 個已回覆的對話串嗎？"), q)
             pg.click("#msg-triage-cancel")
             pg.fill("#msg-q", "zzz-nothing")
             e = pg.evaluate("() => document.getElementById('msg-empty').textContent")
@@ -383,6 +403,69 @@ def main():
                 .map((el) => el.tagName + '.' + el.className + '#' + el.id).slice(0, 5),
               chipRows: new Set([...document.querySelectorAll('#msg-chips .fchip')].filter((b) => !b.hidden).map((b) => Math.round(b.getBoundingClientRect().top))).size })""")
             check("  no side scroll at 400px; the chips wrap", w["doc"] <= w["vw"] and not w["wide"] and w["chipRows"] > 1, w)
+            pg.close()
+            ctx.close()
+
+            print("storage holding values the page did not write:")
+            for seed in ({"switchboard.msgPins": '{"ids": 5}', "switchboard.msgArchived": '[1, 2, "x"]'},
+                         {"switchboard.msgPins": "not json {", "switchboard.msgArchived": json.dumps({"t": {"bad id": [1, "x"], mid["A"]: "no"}, "u": 7})}):
+                ctx = new_ctx("".join("try { localStorage.setItem(%s, %s); } catch (e) {}" % (json.dumps(k), json.dumps(x)) for k, x in seed.items()))
+                pg = open_page(ctx)
+                v = pg.evaluate(VIEW_JS)
+                check("  the page works, nothing archived, and it does not claim storage is blocked", len(v["shown"]) == 5 and v["arch"] is None
+                      and v["note"].startswith("Pins and the archive are kept in this browser only"), (seed, v))
+                pg.click("#thread-%s .thread-pin" % mid["E"])
+                check("    a pin writes over it", pg.evaluate("() => JSON.parse(localStorage.getItem('switchboard.msgPins')).ids") == [mid["E"]])
+                pg.close()
+                ctx.close()
+
+            print("the caps (500 archived, 200 pins): the oldest are dropped")
+            arch = {"m-%d-zz%d" % (now + i, i): [now + 10 ** 7 + i, "replied"] for i in range(500)}
+            arch[mid["E"]] = [now + 10 ** 6, "declined"]   # E: the oldest of 501
+            pins = [mid["G"]] + ["m-%d-pp%d" % (now, i) for i in range(200)]   # G: the oldest of 201
+            ctx = new_ctx("try { localStorage.setItem('switchboard.msgArchived', %s); localStorage.setItem('switchboard.msgPins', %s); } catch (e) {}"
+                          % (json.dumps(json.dumps({"t": arch, "u": []})), json.dumps(json.dumps({"ids": pins}))))
+            pg = open_page(ctx)
+            v = pg.evaluate(VIEW_JS)
+            check("  the oldest archived thread is back in the list, not unread", mid["E"] in v["shown"] and mid["E"] not in v["unread"] and v["arch"] is None, v)
+            check("  the oldest pin is gone", mid["G"] not in v["shown"], v["shown"])
+            pg.click("#thread-%s .thread-pin" % mid["C"])
+            stored = pg.evaluate("() => JSON.parse(localStorage.getItem('switchboard.msgPins')).ids")
+            check("  a new pin keeps 200, the newest last", len(stored) == 200 and stored[-1] == mid["C"] and mid["G"] not in stored, len(stored))
+            pg.close()
+            ctx.close()
+
+            def server_status(n, status):
+                path = os.path.join(msgs, mid[n] + ".json")
+                with open(path, encoding="utf-8") as fh:
+                    rec = json.load(fh)
+                rec["status"] = status
+                with open(path + ".tmp", "w", encoding="utf-8") as fh:
+                    json.dump(rec, fh)
+                os.replace(path + ".tmp", path)
+
+            print("History's old copy never brings an archived thread back:")
+            ctx = new_ctx()
+            pg = open_page(ctx)
+            pg.click("#msg-hist-btn")
+            pg.wait_for_function("(id) => !!document.querySelector('#msg-hist-list #thread-' + id)", arg=mid["G"], timeout=10000)
+            # G changes on the board: the live feed has it declined, History's page still says replied
+            server_status("G", "declined")
+            pg.wait_for_function("() => /Declined · 2/.test(document.getElementById('msg-chips').textContent)", timeout=10000)
+            pg.click("#msg-hist-list #thread-%s .thread-arch" % mid["G"])
+            pg.wait_for_timeout(2500)   # a few of board-serve's updates
+            v = pg.evaluate(VIEW_JS)
+            stored = pg.evaluate("(id) => JSON.parse(localStorage.getItem('switchboard.msgArchived')).t[id]", mid["G"])
+            check("  archived from History, it stays archived (the live status is the one stored)", mid["G"] not in v["shown"] and mid["G"] not in v["hist"]
+                  and v["arch"] == "Archived (1)" and stored and stored[1] == "declined", (v, stored))
+
+            print("a status change brings an archived thread back:")
+            pg.click("#thread-%s .thread-arch" % mid["B"])
+            check("  B archived", mid["B"] not in pg.evaluate(VIEW_JS)["shown"])
+            server_status("B", "replied")
+            pg.wait_for_function("(id) => !!document.querySelector('#threads > #thread-' + id)", arg=mid["B"], timeout=10000)
+            v = pg.evaluate(VIEW_JS)
+            check("  back by itself, unread, with no new reply", mid["B"] in v["unread"] and v["arch"] == "Archived (1)", v)
             pg.close()
             ctx.close()
 

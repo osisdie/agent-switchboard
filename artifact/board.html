@@ -5175,7 +5175,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     }
     if (!arch) {
       pinBtn = h('button', { type: 'button', class: 'thread-pin', 'data-focus': 'pin', text: '📌', 'aria-pressed': mpin ? 'true' : 'false',
-        'aria-label': tr(mpin ? 'Unpin' : 'Pin to the top'), title: tr(mpin ? 'Unpin' : 'Pin to the top') });
+        'aria-label': tr(mpin ? 'Unpin' : 'Pin to the top'), title: tr(mpin ? 'Unpin' : 'Pin to the top'), 'aria-describedby': 'thread-to-' + id });
       pinBtn.addEventListener('click', () => { setPinned(id, !msgPins.has(id)); renderMessages(); });
     }
     const archBtn = h('button', { type: 'button', class: 'btn linkish thread-arch', 'data-focus': 'arch', text: tr(arch ? 'Unarchive' : 'Archive'),
@@ -6611,16 +6611,25 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     if (el) el.focus(); else if (!$('#msg-hist').hidden) hb.focus(); else { const hd = $('#h-messages'); hd.setAttribute('tabindex', '-1'); hd.focus(); }
   }
   /* Triage, per viewer in this browser only: never sent to the server, never seen by another viewer
-     (the note beside Select says so). Both modes (board-serve and the Artifact db) keep it the same way.
+     (the note beside Select says so). board-serve and the Artifact db page store it the same way:
        switchboard.msgPins      {ids: [...]}, newest last, at most MSG_PIN_MAX (the oldest pin dropped)
        switchboard.msgArchived  {t: {id: [archived_at ms, status then]}, u: [ids back from the archive,
                                 unread]}, at most MSG_ARCH_MAX (the oldest archived dropped)
-     Storage blocked (or full): this page view only. */
+     Storage blocked (getItem / setItem throw, or it is full): this page view only. A value that is
+     not what the page wrote (bad JSON, another shape) is read as empty and overwritten on the next
+     change; it does not mean storage is blocked.
+     Where an archived thread's news comes from differs: board-serve sends every thread of its window
+     with last_activity_at and its replies, so a reply or a status change brings it back. The Artifact
+     db page follows replies only for the latest MSG_WINDOW threads and the ones on screen: an
+     archived thread older than that comes back on a change to its own message document (its status,
+     a relay), not on a reply alone. */
   const PIN_KEY = 'switchboard.msgPins', ARCH_KEY = 'switchboard.msgArchived', MSG_PIN_MAX = 200, MSG_ARCH_MAX = 500;
   const MSG_ID_RE = /^m-[0-9]+-[a-z0-9]+$/;
   let triageStored = true;
   function triageLoad(key) {
-    try { return JSON.parse(localStorage.getItem(key) || 'null'); } catch (e) { triageStored = false; return null; }
+    let raw = null;
+    try { raw = localStorage.getItem(key); } catch (e) { triageStored = false; return null; }
+    try { return JSON.parse(raw || 'null'); } catch (e) { return null; }   // not ours: read as empty
   }
   function triageSave(key, v) {
     try { localStorage.setItem(key, JSON.stringify(v)); } catch (e) { triageStored = false; }
@@ -6629,6 +6638,8 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     const v = triageLoad(PIN_KEY);
     return new Set(v && Array.isArray(v.ids) ? v.ids.filter((k) => typeof k === 'string' && MSG_ID_RE.test(k)).slice(-MSG_PIN_MAX) : []);
   })();
+  // Over MSG_PIN_MAX the oldest pin is dropped (that thread just loses its pin). A pin of a thread
+  // that left the board stays until it is the oldest: the cap is what clears those.
   function savePins() {
     while (msgPins.size > MSG_PIN_MAX) msgPins.delete(msgPins.values().next().value);
     triageSave(PIN_KEY, { ids: [...msgPins] });
@@ -6638,10 +6649,15 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   const msgArch = (() => {
     const v = triageLoad(ARCH_KEY), t = new Map(), u = new Set();
     const rows = v && v.t && typeof v.t === 'object' ? Object.entries(v.t) : [];
-    for (const [k, x] of rows) if (MSG_ID_RE.test(k) && Array.isArray(x) && Number.isFinite(x[0])) t.set(k, [x[0], typeof x[1] === 'string' ? x[1].slice(0, 40) : '']);
+    const ok = rows.filter(([k, x]) => MSG_ID_RE.test(k) && Array.isArray(x) && Number.isFinite(x[0]))
+      .sort((a, b) => a[1][0] - b[1][0]).slice(-MSG_ARCH_MAX);
+    for (const [k, x] of ok) t.set(k, [x[0], typeof x[1] === 'string' ? x[1].slice(0, 40) : '']);
     if (v && Array.isArray(v.u)) for (const k of v.u) if (typeof k === 'string' && MSG_ID_RE.test(k)) u.add(k);
     return { t, u };
   })();
+  // Over MSG_ARCH_MAX the oldest archived threads are dropped: such a thread is simply back in the
+  // list, not marked unread (nothing new happened). Threads that left the board stay archived until
+  // they are the oldest: the cap is what clears those.
   function saveArch() {
     const rows = [...msgArch.t].sort((a, b) => a[1][0] - b[1][0]).slice(-MSG_ARCH_MAX);
     msgArch.t = new Map(rows);
@@ -6655,13 +6671,24 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     for (const r of threadReplies(str(m.id))) t = Math.max(t, ts(r.created_at));
     return t;
   }
-  // archived_at is never before what the page already saw (a server clock ahead of this one, or
-  // replies that load after the click, never bring the thread straight back)
+  // One record per thread, the freshest: History's pages (S.hist.items, fetched once, never updated
+  // by the live feed and kept after History closes) first, the live window (S.messages) over them.
+  function latestById() {
+    const out = new Map();
+    for (const m of S.hist.items) out.set(str(m.id), m);
+    for (const m of S.messages) out.set(str(m.id), m);
+    return out;
+  }
+  // archived_at: the thread's own latest activity when the page has its replies (server times only,
+  // so this browser's clock never matters); when they have not loaded yet (the Artifact db page, a
+  // thread outside the followed window), this browser's now, so replies that load after the click
+  // never bring it straight back. The status is the freshest record's, never a History snapshot's.
   function archive(list) {
-    const now = Date.now();
-    for (const m of list) {
-      const id = str(m.id);
-      msgArch.t.set(id, [Math.max(now, archActivity(m)), str(m.status)]);
+    const now = Date.now(), latest = latestById();
+    for (const x of list) {
+      const id = str(x.id), m = latest.get(id) || x;
+      const loaded = S.replies.has(id) || S.hist.replies.has(id);
+      msgArch.t.set(id, [loaded ? archActivity(m) : Math.max(now, archActivity(m)), str(m.status)]);
       msgArch.u.delete(id); msgPins.delete(id); S.msgSel.delete(id); S.msgShow.delete(id);
     }
     savePins(); saveArch();
@@ -6671,7 +6698,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   // An archived thread with news comes back to the list, as unread.
   function archiveSweep() {
     let back = false;
-    for (const m of S.messages.concat(S.hist.items)) {
+    for (const m of latestById().values()) {
       const id = str(m.id), a = msgArch.t.get(id);
       if (!a || (archActivity(m) <= a[0] && str(m.status) === a[1])) continue;
       msgArch.t.delete(id); msgArch.u.add(id); back = true;
@@ -6684,8 +6711,8 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   function msgViews() {
     archiveSweep();
     const every = S.messages.slice().sort((a, b) => activityOf(b) - activityOf(a) || (str(b.id) > str(a.id) ? 1 : str(b.id) < str(a.id) ? -1 : 0));
-    const all = every.filter((m) => !isArchived(m)), seen = new Set(every.map((m) => str(m.id)));
-    const archived = every.filter(isArchived).concat(S.hist.items.filter((m) => isArchived(m) && !seen.has(str(m.id))));
+    const all = every.filter((m) => !isArchived(m));
+    const archived = [...latestById().values()].filter(isArchived).sort((a, b) => activityOf(b) - activityOf(a));
     const top = new Set(all.slice(0, MSG_RECENT).map((m) => str(m.id)));
     const auto = (m) => str(m.status) === 'held' || isUnread(m) || S.msgShow.has(str(m.id));
     // newest first, held / unread / linked ones in their place; pinned ones on top
@@ -6711,20 +6738,42 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   //     guardNote's own test (an owner on board-serve; board-serve checks it again);
   //   - awaiting_owner with an owner's call that is a decision (owner_call.fyi is not true; a missing
   //     owner_call counts as one) and this viewer answers decisions: an approver (approverState) or
-  //     an owner;
+  //     an owner. When the owner's call has a decision card on this page (S.decisions, by
+  //     owner_call.decision), that card's rule decides instead: an open card only, and a production
+  //     one (gate or stage "production", board-serve's is_production) only for a release manager
+  //     (rmState: release managers, else approvers, as board-serve's allowed_ids);
   //   - an asker's work request the desk put to the owner (desk.forward "pending") and this viewer is
   //     an owner (awayEditor: the one who forwards it).
-  // Anything else (a reply to read, a thread to follow up) is Unread or Sent by me, not this.
+  // Never for someone who answers nothing (canAnswer: askers, readers, a read-only page). Anything
+  // else (a reply to read, a thread to follow up) is Unread or Sent by me, not this.
+  //   Held and the four-eyes rule: board-serve refuses an owner releasing their own message when the
+  //   board has more than one owner (self_release_refused). The page is never told how many owners
+  //   there are, so a held message the viewer sent still counts; with one owner (or `local`) the
+  //   viewer may release it, and that is the usual case.
   function needsMe(m) {
+    if (!canAnswer()) return false;   // askers, readers, a read-only page
     const st = str(m.status);
     if (st === 'held') return canReleaseHeld();
     if (st === 'awaiting_owner') {
       const oc = m.owner_call && typeof m.owner_call === 'object' ? m.owner_call : null;
-      return (!oc || oc.fyi !== true) && (approverState() === true || awayEditor());
+      if (oc && oc.fyi === true) return false;
+      const d = oc && oc.decision ? S.decisions.find((x) => str(x.id) === str(oc.decision)) : null;
+      if (d) return isOpen(d) && (prodDecision(d) ? rmState() === true : approverState() === true);
+      return approverState() === true || awayEditor();
     }
     const d = m.desk && typeof m.desk === 'object' ? m.desk : null;
     return !!d && str(d.forward) === 'pending' && awayEditor();
   }
+  // board-serve's is_production: gate or stage, trimmed and lowercased, is "production"
+  const prodDecision = (d) => ['gate', 'stage'].some((k) => lc(d[k]).trim() === 'production');
+  // May this viewer answer a production decision? true / false, null while unknown. board-serve:
+  // GET /api/me's effective roles (release managers, else approvers); elsewhere the operator's lists.
+  function rmState() {
+    if (S.demo || !isLocal()) { const r = rolesFor(S.me); return r ? r.includes('release_manager') : null; }
+    return P.me && Array.isArray(P.me.roles) ? P.me.roles.map(str).includes('release_manager') : null;
+  }
+  // Waiting on me shows only to someone who could act on a thread at all (never an asker or a reader).
+  const mayAct = () => canAnswer() && (approverState() === true || rmState() === true || canReleaseHeld());
   // The sender picker: a key per sender that never puts an email in the address bar (an email
   // becomes "mail-" and a short hash of it) and a label that never shows one (chainPerson's words: a
   // role, a session, "you"; an email an owner sees becomes its first letter and its domain).
@@ -6732,12 +6781,14 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     const v = bareBy(by);
     if (!v) return '';
     if (v === 'you' || (!!S.me && v === lc(S.me).trim())) return 'you';
-    if (v.includes('@')) {
+    // an email, or anything that would not go into the address bar as it is (another script, a
+    // character outside the sender pattern, too long): a hash of the whole value, never a piece of it
+    if (v.includes('@') || !MSG_FROM_RE.test(v)) {
       let x = 0x811c9dc5;
       for (const c of v) x = Math.imul(x ^ c.codePointAt(0), 0x01000193) >>> 0;
-      return 'mail-' + x.toString(16).padStart(8, '0');
+      return (v.includes('@') ? 'mail-' : 'id-') + x.toString(16).padStart(8, '0');
     }
-    return v.replace(/[^a-z0-9 ._:-]/g, '').slice(0, 80);
+    return v;
   }
   function senderLabel(by) {
     if (senderKey(by) === 'you') return tr('you');
@@ -6831,10 +6882,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     tools.hidden = !v.total && !on;
     if (tools.hidden) return;
     fillSelect($('#msg-to'), sessionOptions(v.all.flatMap(sessionsOf).concat(S.msgTo ? [S.msgTo] : [])), S.msgTo);
-    const senders = senderOptions(v.all.concat(v.archived));
-    // a sender from the address bar that no loaded thread has: dropped once the threads are in
-    if (S.msgFrom && !senders.some((o) => o[0] === S.msgFrom) && (S.demo || S.got.messages)) { S.msgFrom = ''; msgHashWrite(); }
-    fillSelect($('#msg-from'), senders, S.msgFrom);
+    fillSelect($('#msg-from'), v.senders, S.msgFrom);
     const box = $('#msg-chips');
     if (!box.children.length) {
       for (const [k] of MSG_CHIPS) {
@@ -6847,7 +6895,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       const k = b.dataset.chip, n = v.all.filter((m) => chipMatch(m, k)).length;
       b.textContent = tr(MSG_CHIPS.find((c) => c[0] === k)[1]) + ' · ' + n;
       b.setAttribute('aria-pressed', S.msgChip === k ? 'true' : 'false');
-      b.hidden = !MSG_CHIPS_KEEP.has(k) && !n && S.msgChip !== k;
+      b.hidden = (k === 'needs' ? !mayAct() && !n : !MSG_CHIPS_KEEP.has(k) && !n) && S.msgChip !== k;
     }
     renderTriageBar(v);
     $('#msg-filter-status').textContent = !on ? ''
@@ -6860,7 +6908,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   function renderTriageBar(v) {
     // a selected thread that left (archived elsewhere, gone from the board) is no longer selected;
     // History's cards (board-serve's older pages) can be selected too
-    const live = new Set(v.all.concat(S.hist.items.filter((m) => !isArchived(m))).map((m) => str(m.id)));
+    const live = new Set([...latestById().values()].filter((m) => !isArchived(m)).map((m) => str(m.id)));
     for (const id of [...S.msgSel]) if (!live.has(id)) S.msgSel.delete(id);
     const sb = $('#msg-select');
     sb.textContent = tr(S.msgSelect ? 'Done selecting' : 'Select');
@@ -6900,10 +6948,11 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   $('#msg-arch-sel').addEventListener('click', () => openTriage([...S.msgSel], 'sel'));
   $('#msg-arch-replied').addEventListener('click', () => openTriage(repliedToArchive(msgViews()).map((m) => str(m.id)), 'replied'));
   $('#msg-triage-cancel').addEventListener('click', () => closeTriage(S.msgTriage && S.msgTriage.what === 'replied' ? $('#msg-arch-replied') : $('#msg-arch-sel')));
+  $('#msg-triage-confirm').addEventListener('keydown', (e) => { if (e.key === 'Escape' && S.msgTriage) { e.preventDefault(); $('#msg-triage-cancel').click(); } });
   $('#msg-triage-yes').addEventListener('click', () => {
     const t = S.msgTriage;
     if (!t) return;
-    const want = new Set(t.ids), list = S.messages.concat(S.hist.items).filter((m) => want.has(str(m.id)));
+    const latest = latestById(), list = t.ids.map((id) => latest.get(id)).filter(Boolean);
     archive(list);
     S.msgTriage = null; S.msgSel.clear();
     toast(tr(list.length === 1 ? '1 thread archived.' : '{n} threads archived.', { n: list.length }));
@@ -6934,7 +6983,12 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   }
   $('#msg-arch-btn').addEventListener('click', () => { S.msgArchOpen = !S.msgArchOpen; renderMessages(); });
   function renderMessages() {
-    const v = msgViews(), filtering = msgFilterOn(), list = filtering ? pinFirst(v.all.filter(msgMatch)) : v.shown;
+    const v = msgViews();
+    v.senders = senderOptions(v.all.concat(v.archived));
+    // a sender from the address bar that no loaded thread has: dropped once the threads are in,
+    // before anything is drawn (no flash of "No messages match.")
+    if (S.msgFrom && !v.senders.some((o) => o[0] === S.msgFrom) && (S.demo || S.got.messages)) { S.msgFrom = ''; msgHashWrite(); }
+    const filtering = msgFilterOn(), list = filtering ? pinFirst(v.all.filter(msgMatch)) : v.shown;
     $('#nav-msg').textContent = v.total;
     $('#nav-msg').classList.toggle('hot', v.unread.length > 0);
     renderMsgTools(v, list);
@@ -10859,7 +10913,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     P.loading = true; P.tried = true;
     fetch('/api/me', { credentials: 'same-origin', cache: 'no-store' })
       .then((r) => (r.ok ? r.json() : null)).catch(() => null)
-      .then((j) => { P.loading = false; if (j && typeof j === 'object' && j.identity) P.me = j; renderProfile(); rmLoad(); renderTickets(); renderBoard(); });
+      .then((j) => { P.loading = false; if (j && typeof j === 'object' && j.identity) P.me = j; renderProfile(); rmLoad(); renderTickets(); renderBoard(); renderMessages(); });
   }
   function loadClaudeMe() {
     if (P.claudeTried || !userNs || typeof userNs.me !== 'function') return;
@@ -11855,7 +11909,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       "History ({n} older)": "歷史（{n} 則較舊）",
       "Sent to": "傳給",
       "All sessions": "所有 session",
-      "Search older threads": "搜尋較舊的對話",
+      "Search older threads": "搜尋較舊的對話串",
       "Load more": "載入更多",
       "Show more": "顯示更多",
       "Show less": "收起",
@@ -11891,10 +11945,10 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       "Not sent: the follow-up is empty or too long (at most {max} characters).": "沒有送出：追問是空的或太長（最多 {max} 個字元）。",
       "Not sent: a Claude Code session may not follow up a thread as the owner.": "沒有送出：Claude Code session 不能代替主人追問。",
       "Mark all read": "全部標為已讀",
-      "{n} threads have new replies.": "{n} 則對話有新回覆。",
-      "No older threads.": "沒有較舊的對話。",
-      "No older threads match.": "沒有符合的較舊對話。",
-      "Showing {n} older threads.": "顯示 {n} 則較舊的對話。",
+      "{n} threads have new replies.": "{n} 個對話串有新回覆。",
+      "No older threads.": "沒有較舊的對話串。",
+      "No older threads match.": "沒有符合的較舊對話串。",
+      "Showing {n} older threads.": "顯示 {n} 個較舊的對話串。",
       "Could not load the history: {why}": "無法載入歷史：{why}",
       "Held by the secret guard, not relayed.": "已被機密防護攔下，未轉送。",
       "It looks like a request for a secret value": "看起來是在要機密的值",
@@ -11972,11 +12026,10 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       "Unread": "未讀",
       "Awaiting reply": "等待回覆",
       "Held": "已攔下",
-      "{n} of the {total} loaded threads match.": "已載入的 {total} 則對話中有 {n} 則符合。",
-      "History searches the older ones.": "較舊的對話請在「歷史」中搜尋。",
-      "No loaded threads match.": "已載入的對話沒有符合的。",
-      "Open History to search the older ones.": "打開「歷史」可以搜尋較舊的對話。",
-      "Clear the search or the filter to see every thread.": "清除搜尋或篩選即可看到所有對話。",
+      "{n} of the {total} loaded threads match.": "已載入的 {total} 個對話串中有 {n} 個符合。",
+      "History searches the older ones.": "較舊的對話串請在「歷史」中搜尋。",
+      "Open History to search the older ones.": "打開「歷史」可以搜尋較舊的對話串。",
+      "Clear the search or the filter to see every thread.": "清除搜尋或篩選即可看到所有對話串。",
       "No messages match.": "沒有符合的訊息。",
       "Waiting on me": "要我處理",
       "Sent by me": "我發的",
