@@ -6705,12 +6705,14 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   // archived_at: the thread's own latest activity when the page has its replies (server times only,
   // so this browser's clock never matters); when they have not loaded yet (the Artifact db page, a
   // thread outside the followed window), this browser's now, so replies that load after the click
-  // never bring it straight back. The status is the freshest record's, never a History snapshot's.
+  // never bring it straight back. board-serve sends a thread's replies with the thread itself (the
+  // state, a History page, GET /api/messages?ids=), only for threads that have some: any record it
+  // served counts as loaded. The status is the freshest record's, never a History snapshot's.
   function archive(list) {
     const now = Date.now(), latest = latestById();
     for (const x of list) {
       const id = str(x.id), m = latest.get(id) || x;
-      const loaded = S.replies.has(id) || S.hist.replies.has(id) || S.pin.replies.has(id);
+      const loaded = isLocal() ? latest.has(id) : S.replies.has(id);
       msgArch.t.set(id, [loaded ? archActivity(m) : Math.max(now, archActivity(m)), str(m.status)]);
       msgArch.u.delete(id); msgPins.delete(id); S.msgSel.delete(id); S.msgShow.delete(id);
     }
@@ -6784,6 +6786,8 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     if (st === 'awaiting_owner') {
       const oc = m.owner_call && typeof m.owner_call === 'object' ? m.owner_call : null;
       if (oc && oc.fyi === true) return false;
+      // the decisions not loaded yet: wait for the card (a production one may not be this viewer's)
+      if (oc && oc.decision && !S.demo && !S.got.decisions) return false;
       const d = oc && oc.decision ? S.decisions.find((x) => str(x.id) === str(oc.decision)) : null;
       if (d) return isOpen(d) && (prodDecision(d) ? rmState() === true : approverState() === true);
       return approverState() === true || awayEditor();
@@ -6810,7 +6814,8 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     if (v === 'you' || (!!S.me && v === lc(S.me).trim())) return 'you';
     // an email, or anything that would not go into the address bar as it is (another script, a
     // character outside the sender pattern, too long): a hash of the whole value, never a piece of it
-    if (v.includes('@') || !MSG_FROM_RE.test(v)) {
+    // (a value that already looks like such a hash is hashed too, so the two never collide)
+    if (v.includes('@') || !MSG_FROM_RE.test(v) || /^(id|mail)-[0-9a-f]{8}$/.test(v)) {
       let x = 0x811c9dc5;
       for (const c of v) x = Math.imul(x ^ c.codePointAt(0), 0x01000193) >>> 0;
       return (v.includes('@') ? 'mail-' : 'id-') + x.toString(16).padStart(8, '0');
