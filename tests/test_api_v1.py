@@ -1032,12 +1032,19 @@ class Spec(Fresh):
             self.assertTrue(r["rx"].fullmatch(example_path(r).split("?")[0]), r["path"])
             op = served["paths"][r["path"]][r["method"].lower()]
             self.assertEqual(op.get("x-scope", "public"), r["scope"] if r["scope"] != "public" else "public")
+        # The burst is per key (serve_api.BURST requests at once): the openapi request and the GET
+        # routes spend self.all's, the write routes a key of their own. Each group must fit its burst,
+        # or a fast machine gets a 429 before the bucket refills: when a group outgrows it, give it
+        # another key rather than raising the burst.
+        self.assertLessEqual(1 + len(ROUTES), serve_api.BURST, "the GET routes outgrew one key's burst")
+        self.assertLessEqual(len(WRITES), serve_api.BURST, "the write routes outgrew one key's burst")
         for r in ROUTES:
             st, _, _ = self.req(example_path(r), self.all)
             self.assertEqual(st, 200, r["path"])
+        wkey = mkkey(",".join(apikeys.SCOPES), DEV, "--rate", "600")[1]
         for r in WRITES:                        # every write route exists and checks its body
             path = r["path"].format(task_id="t-1", ref="PROJ-1", message_id="m-1-a")
-            st, _, js = post(path, {"no_such_field": 1}, self.all)
+            st, _, js = post(path, {"no_such_field": 1}, wkey)
             self.assertEqual((st, js["error"]), (400, "bad_body"), path)
         self.assertFalse([s for r in api_spec.ROUTES for s in [r["scope"]] if s and s not in apikeys.SCOPES
                           and s != "public"])
