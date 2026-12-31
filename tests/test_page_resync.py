@@ -30,7 +30,6 @@ exits 0. CI does not run it.
 
 PLAYWRIGHT_CHROMIUM_EXECUTABLE points at a specific Chromium / headless shell.
 """
-import copy
 import json
 import os
 import sys

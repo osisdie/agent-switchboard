@@ -15,7 +15,6 @@ PLAYWRIGHT_CHROMIUM_EXECUTABLE points at a specific Chromium / headless shell wh
 playwright expects is not installed. Uses a real bin/board-serve on a temporary BOARD_HOME; never
 touches ~/.agent-switchboard.
 """
-import json
 import os
 import re
 import shutil

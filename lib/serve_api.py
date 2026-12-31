@@ -679,7 +679,7 @@ class Api:
             if isinstance(r, dict):
                 r.setdefault("id", os.path.basename(f)[:-5])
                 replies.append(r)
-        replies.sort(key=lambda r: S.as_int(r.get("created_at")))
+        replies.sort(key=lambda r: (S.as_int(r.get("created_at")), str(r.get("id") or "")))   # same ms: by id
         if m.get("kind") == "ticket" and isinstance(m.get("ticket"), dict):     # Q3: no tracker title or url
             m = dict(m, ticket={k: m["ticket"].get(k) for k in ("provider", "key")})
         # the latest REPLIES_PER_THREAD, oldest first (as /api/state and the history serve them): a

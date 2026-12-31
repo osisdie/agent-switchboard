@@ -1084,6 +1084,91 @@ class OwnerCall(unittest.TestCase):
                 os.environ["TZ"] = tz
             _time.tzset()
 
+    def test_18_create_holds_the_thread_lock(self):
+        """create reads and writes the message under its thread lock (lib/messages.py thread_lock), as
+        follow-ups, replies and routes do: a follow-up that comes in meanwhile waits, then finds the
+        thread awaiting the owner (not_followable) instead of saving a record read before the call
+        (which would drop the owner's call, or the call would drop the follow-up). The decision alert
+        goes out after the lock is let go."""
+        import fcntl
+        import threading
+        import time
+        m = asker_msg("please decide the vendor question", to="API")
+        mid = m["id"]
+        rec = rd("messages", mid + ".json")
+        rec.update({"status": "relayed", "relayed_to": ["API"], "relayed_at": messages.now_ms()})
+        messages._write(messages.path_of(HOME, mid), rec)  # noqa: SLF001
+        done, started = [], threading.Event()
+
+        def follow():
+            started.set()
+            try:
+                done.append(messages.followup(HOME, mid, ANN, "and the date?"))
+            except messages.MessageError as exc:
+                done.append(exc.code)
+
+        saved_write = messages._write  # noqa: SLF001
+        t = []
+
+        def slow_write(path, data):
+            saved_write(path, data)
+            if os.sep + "decisions" + os.sep in path and not started.is_set():
+                t.append(threading.Thread(target=follow))
+                t[0].start()
+                time.sleep(0.3)       # without the lock the follow-up reads "relayed" and lands here
+                self.assertFalse(done, "the follow-up ran while create held the thread")
+
+        lock_state = []
+
+        def probe(dec):
+            fd = os.open(messages.lock_path(HOME, mid), os.O_WRONLY | os.O_CREAT, 0o600)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                lock_state.append("free")
+            except BlockingIOError:
+                lock_state.append("held")
+            finally:
+                os.close(fd)
+        saved_alert = notify.on_decision
+        messages._write, notify.on_decision = slow_write, probe  # noqa: SLF001
+        try:
+            did, created = owner_call.create(HOME, mid, "BOARD")
+        finally:
+            messages._write, notify.on_decision = saved_write, saved_alert  # noqa: SLF001
+        t[0].join(10)
+        self.assertTrue(created)
+        self.assertEqual(done, ["not_followable"])
+        self.assertEqual(lock_state, ["free"])
+        rec = rd("messages", mid + ".json")
+        self.assertEqual((rec["status"], rec["owner_call"]["decision"]), ("awaiting_owner", did))
+        self.assertFalse([r for r in replies(mid) if r.get("kind") == "followup"])
+        # the sweep waits for a busy thread (the next sweep takes it), then settles it
+        owner_call.apply(HOME)          # other tests' answered calls first
+        self.assertEqual(board("answer", did, "I'll handle it", "--by", "local").returncode, 0)
+        with messages.thread_lock(HOME, mid):
+            self.assertEqual(owner_call.apply(HOME), [])
+        self.assertEqual(rd("decisions", did + ".json")["status"], "answered")
+        self.assertEqual(owner_call.apply(HOME), [(did, "answered")])
+        self.assertEqual(rd("messages", mid + ".json")["status"], "replied")
+
+    def test_19_noted_waits_for_the_thread(self):
+        m = asker_msg("for the record: the demo moved", to="API")
+        did = owner_call.create(HOME, m["id"], "BOARD", fyi=True)[0]
+        with messages.thread_lock(HOME, m["id"]):
+            saved = messages.thread_lock
+
+            def quick(home, mid, timeout_s=10.0):
+                return saved(home, mid, timeout_s=0.2)
+            messages.thread_lock = quick
+            try:
+                with self.assertRaises(owner_call.NotedError) as cm:
+                    owner_call.note(HOME, did, "local")
+            finally:
+                messages.thread_lock = saved
+        self.assertEqual(cm.exception.code, "busy")
+        self.assertEqual(rd("decisions", did + ".json")["status"], "pending")
+        self.assertEqual(owner_call.note(HOME, did, "local"), "noted")
+
     def test_08_page_keys(self):
         """board-serve serves the fields the page needs (owner_call, notices)."""
         import serve

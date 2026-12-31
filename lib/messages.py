@@ -51,6 +51,13 @@ CLI (bin/board message ...):
   messages.py route MSG_ID CODE [CODE...] [--by WHO]      the operator: record the sessions a
                                                           triage message was relayed to (routed_to,
                                                           relayed_to, status relayed), audited
+  messages.py relayed MSG_ID CODE[,CODE...] [--by WHO]   the operator (board-serve's child, the owner's
+                                                          terminal, or BOARD by process ancestry;
+                                                          any other agent session: exit 4): the
+                                                          message or its follow-up was sent to
+                                                          CODEs: status relayed (replied stays),
+                                                          relayed_to, relayed_at; under the thread
+                                                          lock, audited; a triage message: route
   messages.py owner-call MSG_ID --by WHO [--option X]... [--committee-option X]... [--note-file F]
                          [--advisor CODE] [--gate production] [--red-line] [--fyi]
                                                           the operator: the message is the owner's
@@ -68,10 +75,12 @@ import json
 import os
 import re
 import secrets
+import stat
 import sys
 import threading
 import time
 import unicodedata
+import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import fleet  # noqa: E402
@@ -166,18 +175,45 @@ def _write(path, data):
     os.replace(tmp, path)
 
 
+LOCK_STRIPES = 64      # messages/.locks/<n>.lock: a fixed set of lock files, never one per thread
+
+
+def lock_path(home, mid):
+    """The stripe lock file of thread MID: messages/.locks/<crc32(id) % LOCK_STRIPES>.lock (crc32,
+    not hash(): every process must pick the same file). Two threads may share a stripe; that only
+    makes one wait for the other's short write."""
+    return os.path.join(_dir(home), ".locks", "%d.lock" % (zlib.crc32(str(mid).encode("utf-8")) % LOCK_STRIPES))
+
+
 @contextlib.contextmanager
 def thread_lock(home, mid, timeout_s=10.0):
-    """flock messages/<id>.lock around a read-modify-write of one thread (followup, reply, route): the
-    page, /api/v1 and MCP run in board-serve under its write lock, but the operator's `board message
-    reply|route` and the terminal's `board message followup` are other processes, and a writer that
-    saved a record it read before another's write would undo it (a follow-up turned back into
-    "replied", never relayed). Waits up to TIMEOUT_S, then MessageError busy. A bad id or a message
-    that does not exist takes no lock (the caller's read says not_found; no lock file is left)."""
-    if not MSG_ID_RE.fullmatch(str(mid or "")) or not os.path.isfile(path_of(home, mid)):
+    """flock the thread's stripe lock (lock_path) around a read-modify-write of one thread (followup,
+    reply, route, relayed, and lib/owner_call.py's writes to the message): the page, /api/v1 and MCP
+    run in board-serve under its write lock, but the operator's `board message reply|route|relayed`
+    and the terminal's `board message followup` are other processes, and a writer that saved a
+    record it read before another's write would undo it (a follow-up turned back into "replied",
+    never relayed). Waits up to TIMEOUT_S, then MessageError busy. A bad id takes no lock (the
+    caller's read says bad_id / not_found). messages/.locks must be a plain directory (lstat: never
+    a symlink), else MessageError busy and nothing is written.
+    Never nested: two different threads can share a stripe, and a second flock on another open of
+    the same file blocks even in the same process, so code under this lock never takes it again
+    (for any thread). The stripes are a fixed set: nothing to clean up. Lock files of the older
+    one-per-thread scheme (messages/<id>.lock) are no longer used; they may be deleted by hand."""
+    if not MSG_ID_RE.fullmatch(str(mid or "")):
         yield
         return
-    fd = os.open(os.path.join(_dir(home), mid + ".lock"), os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+    path = lock_path(home, mid)
+    ldir = os.path.dirname(path)
+    with contextlib.suppress(OSError):          # the check below says what is wrong
+        os.makedirs(ldir, mode=0o700, exist_ok=True)
+    try:
+        real_dir = stat.S_ISDIR(os.lstat(ldir).st_mode)
+    except OSError:
+        real_dir = False
+    if not real_dir:    # a symlink (or anything but a directory) is never followed: fail closed
+        raise MessageError("busy", "messages/.locks is not a plain directory; nothing written (the board's "
+                                   "owner should look at it)")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
     try:
         end = time.monotonic() + timeout_s
         while True:
@@ -683,6 +719,76 @@ def _route(home, mid, codes, by):
     return rec
 
 
+RELAYABLE = ("new", "relayed", "replied")
+
+
+def relayed(home, mid, codes, by="operator", via=None):
+    """The operator sent message MID (or its follow-up) to CODES: status "relayed" ("replied" stays
+    "replied": a fast answer stored first is never hidden), relayed_to CODES (replacing the list),
+    relayed_at now. Audited (type message, action relayed). Under thread_lock: the record is read
+    and written inside it, so a follow-up or reply stored meanwhile is never undone (what the
+    operator's jq one-liner could not promise). Refused: not_found; a triage message (triage:
+    `route` records it); held, declined, the desk's, an owner's call (not_relayable: never relayed
+    by the operator); CODES not 1+ session codes on the board (bad_code, unknown_session)."""
+    with thread_lock(home, mid):
+        return _relayed(home, mid, codes, by, via)
+
+
+def _relayed(home, mid, codes, by, via=None):
+    rec = read(home, mid)
+    if rec is None:
+        raise MessageError("not_found", "no such message")
+    if rec.get("to") == TRIAGE:
+        raise MessageError("triage", "a triage message is recorded with `board message route %s CODE...`" % mid)
+    if desk_thread(rec):        # the desk answered it ("replied" too): board code owns it, never the operator
+        raise MessageError("not_relayable", "the local asker desk answers this thread")
+    st = rec.get("status")
+    if st not in RELAYABLE:
+        raise MessageError("not_relayable", "a %s message is never relayed by the operator" % (st or "?"))
+    out = []
+    known = fleet.known_codes(home)
+    for c in codes or []:
+        if not isinstance(c, str) or not CODE_RE.fullmatch(c) or fleet.is_reserved(c):
+            raise MessageError("bad_code", "relayed to session codes, never all or triage")
+        if c not in known:
+            raise MessageError("unknown_session", "no session %s on this board" % c)
+        if c not in out:
+            out.append(c)
+    if not out:
+        raise MessageError("bad_code", "name the sessions it was sent to")
+    now = now_ms()
+    rec.update({"relayed_to": out, "relayed_at": now})
+    if st != "replied":
+        rec["status"] = "relayed"
+    _write(path_of(home, mid), rec)
+    audit(home, dict({"type": "message", "action": "relayed", "id": mid, "to": out, "by": by, "status": rec["status"]},
+                     **({"via": via} if via else {})))
+    return rec
+
+
+def operator_guard(home, cmd, target):
+    """An operator's command that writes a thread for the board (`board message relayed`): allowed
+    from board-serve's child, the owner's terminal or the operator (found by process ancestry, never
+    by a claimed --by: lib/committee.py act_guard with the operator's form); any other agent session
+    is refused (audited, alert guard:impersonation:message-<cmd>:<id>), and so is a guard check that
+    fails. Returns how it was allowed ("board-serve", "terminal" or "operator"), else None."""
+    committee = None
+    try:
+        import committee  # noqa: PLC0415 - lib/committee.py
+        ok, via, found = committee.act_guard(home, os.getppid(), operator_form=True)
+    except Exception as exc:  # noqa: BLE001 - fail closed, said as such
+        if committee is not None:
+            committee.refuse_check_failed(home, "message-" + cmd, target, type(exc).__name__)
+        sys.stderr.write("board message: refused — the guard check failed (%s); nothing recorded\n" % type(exc).__name__)
+        return None
+    if ok:
+        return str(via or "allowed")
+    sess = committee.refuse_impersonation(home, "message-" + cmd, target, via, found)
+    sys.stderr.write("board message: refused — %s is the operator's (BOARD) command, and this runs under another "
+                     "agent session (%s); nothing recorded\n" % (cmd, sess or "unregistered"))
+    return None
+
+
 def reply(home, mid, frm, text, extra=None):
     """Store a session's reply, scrubbed. Returns (reply record, redacted?). extra: fixed fields
     for the reply row (lib/desk.py: {"local_model": True}). Under thread_lock (the record is read
@@ -808,9 +914,12 @@ def followup(home, mid, by, text, api=None, cfg=None, background_alert=False):
       - otherwise the thread goes back to "new" with `followup: {id, by, at, n[, away_route]}` (n:
         the how-manyth; away_route "committee" when the owner is away with "committee" for askers
         and this is an asker's thread), so board-serve --watch lists it again for the operator.
-    A sender whose latest follow-up in the thread was declined, while askers are still declined, is
-    refused (followup_declined, 409: nothing stored), so a thread holds at most one declined follow-up
-    per spell of do-not-disturb, away or low compute.
+    A sender whose latest follow-up in the thread was declined in the same spell of declining
+    (lib/availability.py spell: do-not-disturb or away since, a usage-limit episode, a usage window;
+    kept on the row as `declined_spell`) is refused (followup_declined, 409: nothing stored), so a
+    thread holds at most one declined follow-up per spell, and the first follow-up of a new spell
+    gets the canned reply. When either spell's start is unknown (a row from before, a record
+    without its since), the same reason counts as the same spell.
     Returns (row, record). Audited (type message, action followup | followup-declined). Under
     thread_lock: the record is read and written inside it; the held alert goes out after the lock is
     let go (notify can take seconds)."""
@@ -851,9 +960,15 @@ def _followup(home, mid, by, text, api, cfg):
     body = not_owner(defang(clean)) if rec.get("kind") == "asker" or (asker and not api) \
         else defang(clean) if api else clean
     decline = followup_decline(home, rec, cfg)
+    spell = None
     if decline:
+        import availability  # noqa: WPS433
+        spell = availability.spell(home, cfg, decline[0])
         prev = next((r for r in reversed(_replies(home, mid)) if r.get("kind") == "followup"), None)
-        if prev and prev.get("declined"):
+        # one canned reply per spell: refused only when the last follow-up was declined in this same
+        # spell (or, when either spell's start is unknown, declined for the same reason)
+        same = availability.same_spell(prev.get("declined_spell"), spell) if prev else None
+        if prev and prev.get("declined") and (same or (same is None and prev.get("declined") == decline[0])):
             raise MessageError("followup_declined", "the last follow-up in this thread was declined (%s) and "
                                                     "it still would be: ask again later"
                                                     % decline[0])
@@ -865,6 +980,8 @@ def _followup(home, mid, by, text, api, cfg):
     rdir = os.path.join(_dir(home), mid, "replies")
     if decline:
         row["declined"] = decline[0]
+        if spell:
+            row["declined_spell"] = spell
         _write(os.path.join(rdir, rid + ".json"), row)
         crid = "r-%d-%s" % (now + 1, secrets.token_hex(3))
         _write(os.path.join(rdir, crid + ".json"),
@@ -905,7 +1022,9 @@ def _replies(home, mid):
             continue
         if isinstance(r, dict):
             out.append(r)
-    out.sort(key=lambda r: r.get("created_at") if isinstance(r.get("created_at"), int) else 0)
+    # same order everywhere (lib/serve.py, lib/serve_api.py, lib/chain.py): created_at, then the id
+    # (r-<ms>-<hex>) for rows stored in the same millisecond, whose write order is not recorded
+    out.sort(key=lambda r: (r.get("created_at") if isinstance(r.get("created_at"), int) else 0, str(r.get("id") or "")))
     return out
 
 
@@ -1172,6 +1291,12 @@ def main(argv):
     ro.add_argument("id")
     ro.add_argument("codes", nargs="*")
     ro.add_argument("--by", default="operator")
+    rl = sub.add_parser("relayed", help="the operator: the message (or its follow-up) was sent to these sessions: "
+                                        "status relayed (replied stays replied), relayed_to, relayed_at")
+    rl.add_argument("id")
+    rl.add_argument("codes", nargs="+", metavar="CODE[,CODE...]", help="the sessions it was sent to (comma- or "
+                    "space-separated)")
+    rl.add_argument("--by", default="operator")
     oc = sub.add_parser("owner-call", help="the operator: the message needs the owner: a pending owner decision")
     oc.add_argument("id")
     oc.add_argument("--by", required=True)
@@ -1257,6 +1382,16 @@ def main(argv):
                 raise MessageError("bad_by", "--by must be a session code, an email or board:/cli:<id>")
             rec = route(home, args.id, args.codes, args.by)
             print("routed %s to %s" % (rec["id"], ", ".join(rec["routed_to"])))
+            return 0
+        if args.cmd == "relayed":
+            via = operator_guard(home, "relayed", args.id)    # first, as followup: a bad --by is audited too
+            if not via:
+                return 4
+            if not BY_RE.fullmatch(args.by):
+                raise MessageError("bad_by", "--by must be a session code, an email or board:/cli:<id>")
+            codes = [c for arg in args.codes for c in arg.split(",") if c != ""]
+            rec = relayed(home, args.id, codes, args.by, via=via)
+            print("relayed %s to %s (%s)" % (rec["id"], ", ".join(rec["relayed_to"]), rec["status"]))
             return 0
         if args.cmd == "owner-call":
             if not BY_RE.fullmatch(args.by):

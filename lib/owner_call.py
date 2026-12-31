@@ -216,11 +216,14 @@ def create(home, mid, by, options=None, note=None, advisor=None, production=Fals
            committee_options=None, fyi=False):
     """The message's pending owner_call decision (see the module doc). Returns (decision id, created?):
     an open one for the message is reused (created False), nothing else written. Under consensus.lock
-    (the lock `board answer` and apply hold), so a settle never interleaves with it; the alert goes
-    out after the lock is released."""
+    (the lock `board answer` and apply hold), so a settle never interleaves with it, and inside it
+    the message's thread lock (lib/messages.py thread_lock: a follow-up, reply or route in another
+    process never saves a record read before this write, nor this one over theirs). The order is
+    always consensus.lock, then the thread lock; nothing under a thread lock takes consensus.lock.
+    The alert goes out after both are released."""
     import committee  # noqa: WPS433
     try:
-        with committee.locked(home, wait_s=10.0):
+        with committee.locked(home, wait_s=10.0), messages.thread_lock(home, mid):
             did, created, dec = _create(home, mid, by, options, note, advisor, production, red_line, cfg,
                                         committee_options, fyi)
     except TimeoutError:
@@ -374,10 +377,15 @@ def apply(home, cfg=None, now=None):
         cfg = cfg if cfg is not None else fleet.load_fleet()
         try:
             import committee  # noqa: WPS433 - its lock is the one `board answer` and `board advise` hold
-            with committee.locked(home, wait_s=2.0):
+            # then the thread lock of its message (as create): the message is read and written in it
+            with committee.locked(home, wait_s=2.0), messages.thread_lock(home, d.get("message_id"), timeout_s=2.0):
                 r = _settle(home, path, cfg, now)
         except TimeoutError:
             continue            # an answer is being written: the next sweep takes it
+        except messages.MessageError as exc:
+            if exc.code != "busy":
+                raise
+            continue            # the thread is being written: the next sweep takes it
         if r:
             out.append(r)
     return out
@@ -452,9 +460,15 @@ def note(home, did, by, cfg=None, now=None):
     import committee  # noqa: WPS433 - the lock `board answer`, the sweep and the committee hold
     try:
         with committee.locked(home, wait_s=10.0):
-            return _note(home, did, by, now)
+            # then the thread lock of its message (as create): its message_id never changes
+            with messages.thread_lock(home, _read(_dec_path(home, did)).get("message_id")):
+                return _note(home, did, by, now)
     except TimeoutError:
         raise NotedError("busy", "another away/consensus change holds the lock; try again") from None
+    except messages.MessageError as exc:
+        if exc.code != "busy":
+            raise
+        raise NotedError("busy", "the message's thread is being written; try again") from None
 
 
 def _note(home, did, by, now):

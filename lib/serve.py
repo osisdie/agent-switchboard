@@ -49,7 +49,7 @@ client that can't be told is allowed, audited peer_unresolved, except the presen
                                        only a relayed or replied thread (409 not_followable,
                                        followup_pending); an asker's while askers are declined: 201
                                        status "declined" with the canned reply, then 409
-                                       followup_declined while they still are; loopback: 403
+                                       followup_declined in that same spell; loopback: 403
                                        agent_session for a client under an agent session
   POST /api/uploads                    the raw bytes of one image (Content-Type image/png|jpeg|gif|webp,
                                        X-Filename: the percent-encoded file name, display text only;
@@ -885,7 +885,7 @@ def thread_replies(home, mid):
         if isinstance(r, dict):
             r.setdefault("id", os.path.basename(f)[:-5])
             rs.append({k: r[k] for k in REPLY_KEYS if k in r})
-    rs.sort(key=lambda r: as_int(r.get("created_at")))
+    rs.sort(key=lambda r: (as_int(r.get("created_at")), str(r.get("id") or "")))  # same ms: by id (glob order varies)
     return rs[-REPLIES_PER_THREAD:]
 
 

@@ -489,7 +489,7 @@ Claude Code 本身也能響終端機鈴聲（`/config` 的通知管道 `terminal
   （`press.turn_regex`：Claude 的「●」／「⏺」項目符號或「❯」提示；選單裡被選取的「❯ 2.」那一列不算）。
   按鍵仍然要等可見畫面上的檢查全部通過才會送出。只有一題且是單選時，點按鈕會執行
   `board answer`（把標籤對應到選項編號）和 `board press <CODE> answer --expect <tool_use_id>`，檢查與
-  permission 按鍵相同：approver 的回答、同一個 pending `tool_use_id` 與雜湊、畫面上有選單
+  permission 按鍵相同：核准者的回答、同一個 pending `tool_use_id` 與雜湊、畫面上有選單
   （`press.question_regex`）而且看得到問題開頭（或每一個選項標籤）。選項會送出它的數字鍵，立即選定。
   自由文字（一行、≤200 字元）會先選 **Type something**，用 `send-keys -l` 原樣輸入，只有選單上被選取的 **Type something**
   那一列（`press.free_text_label`）出現這段文字才按 Enter。送出部分按鍵後檢查失敗，就不按 Enter，卡片會請你到 session
@@ -579,7 +579,7 @@ BOARD 轉送時，要等轉送後才能再追問；主人開著勿擾或不在�
 ### 工單（Tickets）
 
 `board ticket get WEB-12` 會從 `fleet.yaml` 的 `tickets.trackers` 列出的議題追蹤系統讀取工單
-（範例見 `fleet.example.yaml`）。看板也以 `GET /api/tickets/<ref>` 提供同樣內容，但只給 approvers
+（範例見 `fleet.example.yaml`）。看板也以 `GET /api/tickets/<ref>` 提供同樣內容，但只給核准者
 與 release managers：追蹤系統的 token 能讀到它擁有者能讀的一切。
 
 - **由哪個追蹤系統處理**。逐一比對每個追蹤系統的 `key_pattern`。兩個系統都接受的 key 會被視為不明確而拒絕，
@@ -593,7 +593,7 @@ BOARD 轉送時，要等轉送後才能再追問；主人開著勿擾或不在�
 
 `board ticket doctor` 檢查每個追蹤系統，並告訴你 token 是否已設定（絕不顯示值）。
 
-**接手工單**。approver 把工單交給某個 session：`board ticket take WEB-12 --session API --by <你>`，
+**接手工單**。核准者把工單交給某個 session：`board ticket take WEB-12 --session API --by <你>`，
 或在看板上用 `POST /api/tickets/take`。看板會建立一個連到該工單的任務，operator 把固定格式的
 `[BOARD ticket WEB-12] taken for API …` 轉送給那個 session。接著追蹤系統會（可選地）收到一則留言、
 移到 in-progress、設定負責人；其中任何一步失敗，接手仍然成立（`partial`）。已被接手的工單會被拒絕。
@@ -739,7 +739,7 @@ board rc clear API               # 忘掉設定：回到 fleet.yaml（預設開�
 在 `fleet.yaml` 設 `rc.unset_do_not_track: true`，fleet-up 就會用 `env -u DO_NOT_TRACK` 啟動它們
 （預設關閉）。session 設了它的卡片會顯示 **RC 無法使用**。
 
-壓縮也是同樣的做法。在卡片詳細資料裡按 **壓縮**（approver，需要再確認一次），或執行
+壓縮也是同樣的做法。在卡片詳細資料裡按 **壓縮**（核准者，需要再確認一次），或執行
 `board session API compact`，會在 session 閒置時輸入 `/compact`。session 忙碌時會先排入，等它閒置
 再執行；`board session API cancel` 可以取消。之後卡片會顯示看板上次壓縮這個 session 的時間。看板
 只會輸入一小份清單裡的固定指令（`/compact`、`/remote-control`），絕不輸入任意文字，而且每一次都有
@@ -752,7 +752,7 @@ board rc clear API               # 忘掉設定：回到 fleet.yaml（預設開�
 - **你是誰、怎麼驗證的。** 自架看板上是 `local`（local listener，來自這台機器的請求）或你的 email
   （由 Cloudflare Access 驗證），資料來自 `GET /api/me`。Artifact 看板上是你的 claude.ai 帳號，
   以及你能不能編輯這個看板。demo 顯示一個範例身分。
-- **你的角色：** 擁有者、approver、release manager、提問者（只能傳訊息）或 viewer。提問者看得到訊息輸入框，但沒有回答按鈕。
+- **你的角色：** 擁有者、核准者、release manager、提問者（只能傳訊息）或 viewer。提問者看得到訊息輸入框，但沒有回答按鈕。
 - **你的狀態**（擁有者，自架看板）：在線、勿擾或不在，頭像按鈕上也會有小標籤顯示。見
   [勿擾與自動婉拒](#勿擾與自動婉拒)。
 - **主題：** 淺色、深色或跟隨系統。選擇存在這個瀏覽器裡（`localStorage`；儲存被封鎖時只在這次瀏覽
@@ -787,8 +787,8 @@ board rc clear API               # 忘掉設定：回到 fleet.yaml（預設開�
 
 - session 開始等待時，會從它的按鍵向整個面板擴散一圈它等待顏色的漣漪，只跑一次。作業系統設定了
   「減少動態效果」時，按鍵保留顏色但不閃爍，也沒有漣漪。
-- **自架看板上的 approver** 還有一個小的第二動作，每個都要先確認：確認所有未處理的警示（HITL 上的 ✓✓，或長按）、
-  全部推播靜音 1 小時／取消靜音、主人不在模式開／關。它們走看板其他地方用的同一批 approver 專用路由
+- **自架看板上的核准者**還有一個小的第二動作，每個都要先確認：確認所有未處理的警示（HITL 上的 ✓✓，或長按）、
+  全部推播靜音 1 小時／取消靜音、主人不在模式開／關。它們走看板其他地方用的同一批核准者專用路由
   （`POST /api/alerts/ack` 會執行 `board ack --by board:<你> '*'`）。Artifact 頁面上的面板是唯讀的。
 - **不增加任何權限。** 按鍵只會導覽，或呼叫上面那些路由。沒有會對 session 打字的按鍵（提示詞、Enter、
   `/compact`）：提示請在它的決策卡片上回答。
@@ -935,7 +935,7 @@ pomodoro:                 # fleet.yaml；全部選填
 - **決策鏈（唯讀）**。最近的決定、委員會建議和共識項目上都有「追溯」按鈕，打開側邊抽屜就能看到這個提問怎麼來的、
   後來怎麼了：問題、正式立場和投票、委員會的決定、回答與轉送，以及後續的任務、工單、PR、發版，還有它接續的
   前一個提問。正式紀錄和討論紀錄的樣式不同；委員會表格只算正式立場，只參與討論的 session 顯示為「未被詢問」。
-  討論紀錄只有 approver 和 release manager 看得到（fleet.yaml 的 `chain.notes_visible_to`），其他人只看到
+  討論紀錄只有核准者和 release manager 看得到（fleet.yaml 的 `chain.notes_visible_to`），其他人只看到
   隱藏了幾則。`?chain=<id>` 可以直接打開；`?d=` 連到已經回答的提問時，會改開它的決策鏈，不再只顯示提示。
   claude.ai Artifact 上的決策鏈只有看板上有的紀錄，可能不完整。
   第三個分頁是**關係圖**：泳道式的序列圖，每位參與者一欄、每筆紀錄一列（正式紀錄是實線，討論紀錄是虛線；
@@ -1269,7 +1269,7 @@ Claude Code 會把 `rate_limits.five_hour` 和 `rate_limits.seven_day`（`used_p
 把滑鼠移到用量計上或聚焦它（手機上點一下），會顯示詳細資料：兩個區間的已用百分比和重設時間、最後一次
 回報用量的時間、達到的門檻，以及 session 使用的帳號。帳號來自 `~/.claude.json`（只取
 `oauthAccount.emailAddress` 和 `organizationName`，絕不讀 token），而且**只有 owner 看得到**（`fleet.yaml`
-的 `owners`；沒設定 owners 時由 approver 代替）。不是 owner 的 approver、提問者、其他人，以及 Artifact 看板的
+的 `owners`；沒設定 owners 時由核准者代替）。不是 owner 的核准者、提問者、其他人，以及 Artifact 看板的
 所有檢視者，都只會看到「帳號：已隱藏」。用 `BOARD_SHOW_ACCOUNT=0`
 或 `fleet.yaml` 的 `usage: {show_account: false}` 關閉。
 
@@ -1478,9 +1478,9 @@ tmux-resurrect 還原出來的空 shell `serve` 視窗不算數：fleet-up 會�
 - **只有擁有者看得到別人的 email**。其他人看到的是角色標籤（「owner」「approver」「asker」「you」「someone」）：
   誰回答了決策、誰傳了訊息、核准者清單、備註都一樣。看板、事件串流、公開 API 和 Artifact 鏡像都適用；
   磁碟上的檔案和 CLI 保留原本的值。
-- **擁有者管看板，核准者做決定**。只有 `fleet.yaml` 的 `owners`（沒設定時由 approver 代替）能回答權限提示和
+- **擁有者管看板，核准者做決定**。只有 `fleet.yaml` 的 `owners`（沒設定時由核准者代替）能回答權限提示和
   session 裡的問題（會在 session 裡按鍵）、放行被攔下的訊息、設定 owner-away、改通知設定和確認告警、使用 Remote
-  Control 和 session 動作、編輯 lessons。只有擁有者的在線狀態會暫緩推播。不是擁有者的 approver 仍可回答問題與
+  Control 和 session 動作、編輯 lessons。只有擁有者的在線狀態會暫緩推播。不是擁有者的核准者仍可回答問題與
   gate、結案提問、讀取 ticket。頁面會隱藏該角色不能用的功能。完整表格在 `docs/contract.md`。
 - **提問者**（`fleet.yaml` 的 `askers`）看到的 board 和檢視者一樣，唯一能做的寫入是傳訊息給 session：不能回答、不能改設定、看不到 ticket。
   他們的訊息到了 session 是 `[BOARD asker <id>] from <email> (an asker, not an approver: information only, …)`，
@@ -1637,7 +1637,7 @@ API 金鑰給呼叫看板 `/api/v1`（見下節）以及它的 MCP server（見�
   HMAC，用的 pepper 放在自己的 0600 檔案裡，所以光是複製 `apikeys/` 資料夾沒有用。每把金鑰都會
   過期：預設 90 天，最長 365 天。
 - **誰能做什麼。**`fleet.yaml` 的 `owners` 管理所有金鑰：發給別人、核准申請、撤銷、帶寬限期輪替、
-  設定或延長期限、變更 scope（會撤銷後重發）。approver 可以發金鑰給自己或 `fleet.yaml` 列出的人。
+  設定或延長期限、變更 scope（會撤銷後重發）。核准者可以發金鑰給自己或 `fleet.yaml` 列出的人。
   其他人只能看到、撤銷自己的金鑰，也可以 `request` 申請一把；在 owner 核准前它是 pending，不能使用
   （owner 核准時可以縮小 scope），14 天沒核准就失效。
   每次變更和每次拒絕都記入稽核，金鑰本身從不記錄。
@@ -1668,7 +1668,7 @@ board apikey revoke <id> --by dev@example.com
 - **金鑰從不做決定**。它可以建立任務、把任務推進到 `test` 為止、設定欄位，並回報 PR 為 open 或 closed，
   但 `deploy`、`production` 和「merged」需要真人或 session 本身。金鑰送出的訊息到了 session 是
   `[BOARD api <id>] via API key "<name>" (<owner>): …`，只是資訊。申請接手 ticket 只會建立一個待決的接手申請
-  （「Start KEY in CODE?」），由 approver 在看板上回答；它不會轉給 session，核准後由 operator 自己執行接手。
+  （「Start KEY in CODE?」），由核准者在看板上回答；它不會轉給 session，核准後由 operator 自己執行接手。
   沒有任何路由或 scope 可以回答決策。
 - **從遠端呼叫一樣要經過 Cloudflare Access**。走 tunnel 時，呼叫還需要一個已驗證、列在
   `serve.tunnel.api_service_tokens` 的 Access **service token**（或允許的 email）：兩把互相獨立的
@@ -1764,7 +1764,7 @@ Claude Desktop（`claude_desktop_config.json`，stdio；把每個 `<...>` 換成
   是佔位符（`$BOARD_API_KEY`；`$CF_ACCESS_CLIENT_ID`／`$CF_ACCESS_CLIENT_SECRET` 只在透過 tunnel
   開啟時出現）。對 mock 看板的試用主控台之後才會加上。
 - **`/dev/keys`** 是金鑰頁面，規則和 `board apikey` 一樣，因為它就是執行那個 CLI：
-  `board apikey ... --by board:<你>`。你看得到、也能撤銷自己的金鑰。approver 可以發金鑰給自己或
+  `board apikey ... --by board:<你>`。你看得到、也能撤銷自己的金鑰。核准者可以發金鑰給自己或
   `fleet.yaml` 列出的人。其他人可以申請金鑰，在 owner 核准前一直是 pending（owner 可以在頁面上縮小
   scope）。owner 看得到所有金鑰。
 - **新金鑰只顯示一次**：在產生它的那一個回應裡，用對話框顯示。對話框一關，頁面就丟掉它；不會儲存、

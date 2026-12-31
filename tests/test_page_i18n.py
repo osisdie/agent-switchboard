@@ -9,6 +9,8 @@ every text node and every title / placeholder / aria-label is checked:
   - in English, none matches a Chinese one;
   - data (questions, titles, session codes) stays as it is in both;
   - the choice persists (localStorage), sets <html lang>, and works with storage blocked.
+Before any of that, a static check that runs without a browser: the dictionary lists no key twice
+(JS keeps the later one silently, so two translations of one string could disagree unnoticed).
 
 Needs python playwright and a Chromium it can launch; without them it prints "skipped" and
 exits 0, so it never blocks anyone. CI does not run it.
@@ -21,6 +23,7 @@ playwright expects is not installed.
 import json
 import os
 import re
+import runpy
 import sys
 
 REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
@@ -28,10 +31,20 @@ PAGE_FILE = os.path.join(REPO, "artifact", "board.html")
 PAGE = "file://" + PAGE_FILE + "?demo=1"
 VERBOSE = "-v" in sys.argv[1:]
 
+# Static, before any browser: the dictionary lists no key twice (scripts/check-i18n-dups.py, which
+# tests/run.sh runs in CI too), so it is checked even where playwright is not installed.
+DUPS = runpy.run_path(os.path.join(REPO, "scripts", "check-i18n-dups.py"))["duplicate_keys"](PAGE_FILE)
+if DUPS:
+    print("  FAIL the zh-TW dictionary has no duplicate keys")
+    print("       " + "; ".join("%s -> %s" % (json.dumps(k, ensure_ascii=False), " / ".join(vs)) for k, vs in DUPS)[:600])
+    sys.exit(1)
+if VERBOSE:
+    print("  ok   the zh-TW dictionary has no duplicate keys")
+
 try:
     from playwright.sync_api import sync_playwright
 except ImportError:
-    print("skipped: python playwright is not installed")
+    print("skipped: python playwright is not installed (the duplicate-key check passed)")
     sys.exit(0)
 
 passed = failed = 0

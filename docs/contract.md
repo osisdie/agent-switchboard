@@ -518,6 +518,7 @@ exit 4). A command with `-h` or `--help` prints its usage and changes nothing: i
 | `board ack KEY...` (`board-notify ack`) reaching a `guard:*` alert (an exact key, or a glob such as `*` that matches an unacked one) | allowed (the Deck's "acknowledge all", `POST /api/alerts/ack`) | allowed | refused | (none) | refused: nothing acked, not even the other keys of that call. Keys that reach no `guard:*` alert ack as before, from anyone; an ack that checked nothing skips a `guard:*` alert that appears meanwhile |
 | `board message send` (as `--by`, default `local`, or as `--api-key`) | allowed (`/api/v1` runs it with `--api-key`, after its own key check) | allowed | refused | (none: a session answers with `board message reply`) | refused (alert key `guard:impersonation:message-send:<to>`; neither the `--by` value nor the text is in it) |
 | `board message followup ID [--by WHO]` (a follow-up in a thread, as the owner) | (not used: the routes call the library) | allowed | refused | (none: a session answers with `board message reply`) | refused (alert key `guard:impersonation:message-followup:<id>`; neither the `--by` value nor the text is in it) |
+| `board message relayed ID CODE[,CODE…]` (the operator's relay mark) | (not used) | allowed | allowed (any `--by`; default `operator`) | (none) | refused (alert key `guard:impersonation:message-relayed:<id>`; nothing written) |
 | `board ticket done REF --from CODE` | (not used) | allowed (any session's code) | only as itself (its tmux session's code) | CODE is the session it runs in (by ancestry; an alias counts), not a reserved name | refused (alert level `warn`: low stakes, the Done tickets list only) |
 | `board mute\|unmute\|notify-level\|notify-presence ... [--by WHO]` (the owner's notification controls; `mute status` is not guarded) | allowed (`POST /api/notify-prefs` runs it with `--by board:<id>`) | allowed (any `--by`; default `cli`) | only as itself, like any session (its prompt: `--by` its own code, on the owner's own word) | WHO is the session it runs in (by ancestry; an alias counts), not a reserved name; every `--by` given; no `--by`: it is filled in with that code, never the default `cli` | refused (`--by` someone else: an owner's `board:<id>`, another session, `cli`; or a session without a registry entry). `cmd` `notify-prefs`, `id` `mute`, `unmute`, `level` or `presence` |
 | `board remind add\|rm\|ack\|snooze` (the owner's own alarms; `ls` and `tick` are not guarded) | (not used: `/api/reminders` calls the library) | allowed | refused | (none: the worker protocol says a session never touches one; it tells the owner the command) | refused (`id`: the subcommand) |
@@ -1115,7 +1116,8 @@ $BOARD_HOME/
                                      #  attachments?: [{id, name, size, type}] (see "Message attachments"),
                                      #  followup?: {id, by, at, n, away_route?} (the latest
                                      #  follow-up, see "Thread follow-ups")}
-                                     #  (board-serve / `board message send` create; operator updates;
+                                     #  (board-serve / `board message send` create; the operator
+                                     #  updates with `board message relayed|route`;
                                      #  see "Secret guardrails")
   messages/<id>/replies/<rid>.json   # {id, from: CODE, body, created_at, redacted?, canned?, local_model?}
                                      #  or a follow-up: {id, kind: "followup", by, body, created_at,
@@ -1158,7 +1160,7 @@ $BOARD_HOME/
 | `POST /api/uploads/<id>/delete` `{}` | the composer's ✕: deletes the caller's own upload that no message carries yet → 204, audited (`upload-delete`). Same Host / identity / CSRF checks, and like an upload only `approvers` ∪ `release_managers` ∪ `askers` (else 403 `not_approver`, audited); the lock not free within 5 s → 503 `busy`; an invalid id → 400 `bad_id`; an unknown id and someone else's alike → 404 `not_found`; one a message carries → 409 `in_use` (it ages out) |
 | `POST /api/messages` `{to, body, attachments?}` | `attachments`: at most 4 distinct upload ids, each uploaded by this same identity and still stored; anything else (an unknown id or someone else's, a duplicate, a fifth, not a list) → 400 `bad_attachments`, audited, nothing written. The image store's lock not free within 5 s → 503 `busy` with `Retry-After`, nothing written (the images are marked as carried before the message is written), so a retry never duplicates it. `to`: a session code, `"triage"` (the operator routes it, see "Message routing") or `"all"`. Only for `approvers` ∪ `release_managers` ∪ `askers` (else 403 `not_approver`); an asker who is not an approver or release manager may not send to `"all"` (403 `asker_no_all`, audited, nothing written); `all` / `triage` in another case → 400 `bad_to`, a code that is not a session on the board → 400 `unknown_session`; writes `messages/<id>.json` (`^m-[0-9]+-[a-z0-9]+$`) with `by: <identity>`, the body scrubbed, and `status: "new"`, or `"held"` when the secret guard flags it → 201 `{id, status, reason?}` (see "Secret guardrails"). From an asker while the owner is on do-not-disturb or compute is short: `status: "declined"`, the canned reply added from BOARD, never relayed → 201 `{id, status: "declined", reason: "owner_dnd"\|"owner_away"\|"compute_low", reply}` (after the rate limit, which still applies; the secret guard's hold comes first) (see "Owner availability") On the loopback listener a client under an agent session → 403 `agent_session`, audited, nothing written ("Who may act for someone else"). |
 | `POST /api/messages/<id>/decline` `{confirm: "decline", reason}` | declines a `held` message: never relayed. The same rules as release (owners only, the two verified listeners only → else 403 `decline_refused`, the sender with more than one owner → 403 `self_decline`, 400 `confirm_required`, 404, 409 `not_held`). `reason` is required, at most 500 characters (else 400 `bad_reason`), scrubbed by the secret guard and defanged. Sets `status: "declined"`, `declined_reason: "held_declined"`, `declined_at`, `declined_by`, `decline_note`; writes a BOARD thread note to the sender ("A board owner did not relay this message: <reason>", `notice: "held_declined"`); audited (`guard` `decline` with the note, `serve` `message-decline`); resolves the held alert → 200 `{id, status: "declined"}` |
-| `POST /api/messages/<id>/followup` `{body}` | a follow-up in a thread (see "Thread follow-ups"): `lib/messages.py` `followup`. The body may be up to 192 KiB (16000 characters of any script, JSON-escaped), else 413 `too_large`; `body` a non-empty string, else 400 `bad_body`. Only for `approvers` ∪ `release_managers` ∪ `askers` (else 403 `not_approver`, audited); on the loopback listener a client under an agent session → 403 `agent_session`, audited, nothing written ("Who may act for someone else"). Then: no such message → 404 `not_found`; not this thread's sender → 403 `not_sender`; still `new` → 409 `followup_pending`; held, declined, with the local desk, an owner's call or a ticket relay → 409 `not_followable`; over 16000 characters after trimming → 400 `bad_body` (never cut); a request for a secret value → 400 `held_followup` (audited `held-followup`, alert `guard:held-followup:<id>`, nothing stored); the sender's last follow-up declined and askers still declined → 409 `followup_declined`; the thread locked by another writer over 10 s → 503 `busy`. Otherwise 201 `{id, followup: <reply id>, status: "new"}`, or `{id, followup, status: "declined", reason, reply}` for an asker's follow-up while askers are declined. Audited (`message-followup`). |
+| `POST /api/messages/<id>/followup` `{body}` | a follow-up in a thread (see "Thread follow-ups"): `lib/messages.py` `followup`. The body may be up to 192 KiB (16000 characters of any script, JSON-escaped), else 413 `too_large`; `body` a non-empty string, else 400 `bad_body`. Only for `approvers` ∪ `release_managers` ∪ `askers` (else 403 `not_approver`, audited); on the loopback listener a client under an agent session → 403 `agent_session`, audited, nothing written ("Who may act for someone else"). Then: no such message → 404 `not_found`; not this thread's sender → 403 `not_sender`; still `new` → 409 `followup_pending`; held, declined, with the local desk, an owner's call or a ticket relay → 409 `not_followable`; over 16000 characters after trimming → 400 `bad_body` (never cut); a request for a secret value → 400 `held_followup` (audited `held-followup`, alert `guard:held-followup:<id>`, nothing stored); the sender's last follow-up declined in the same spell of declining → 409 `followup_declined`; the thread locked by another writer over 10 s → 503 `busy`. Otherwise 201 `{id, followup: <reply id>, status: "new"}`, or `{id, followup, status: "declined", reason, reply}` for an asker's follow-up while askers are declined. Audited (`message-followup`). |
 | `POST /api/messages/<id>/release` `{confirm: "release", note?}` | releases a `held` message. `note` (optional, at most 500 characters, else 400 `bad_note`): scrubbed, kept as `release_note` and shown to the sender in the BOARD thread note `notice: "released"`. Approvers only (empty `approvers` → 403 `no_approvers`; else 403 `not_approver`, audited). Without the confirm body → 400 `confirm_required`; unknown id → 404; not held → 409 `not_held`. A channel other than the two verified listeners (a future API key) → 403 `release_refused`; with more than one approver, the message's own sender → 403 `self_release` (except `local`: on the loopback listener the identity is always `local`, the owner at this machine). Sets `status: "new"`, `released_by`, `released_at` → 200 `{id, status: "new"}`, audited (`message-release`). An asker's message (see "Owner availability") released while askers are declined (checked at release time, not when it was sent) becomes `status: "declined"` instead, with the canned reply, never relayed → 200 `{id, status: "declined", reason}`, audited (`result: "declined"`) |
 | `POST /api/notify-prefs` `{op, ...}` | Notification controls. `op` is `mute` `{channel, for?\|until?, include_urgent?}`, `unmute` `{channel}`, `level` `{channel, level}` or `presence` `{reduce, level?}`. `channel` is `slack`, `desktop`, `email`, `line`, `sns`, `webhook` or `all`; `for` matches `^[1-9][0-9]{0,4}[mhd]$` (at most 30 days); `until` is `HH:MM` or an ISO time in the next 30 days (a string of at most 64 characters); `include_urgent` and `reduce` are booleans; `level` is `info\|warn\|high\|urgent\|default` (`presence`: `warn\|high\|urgent`). Anything else → 400 `bad_op` / `bad_channel` / `bad_duration` / `bad_level` / `bad_body`, nothing run. Empty `approvers` → 403 `no_approvers`; identity not in `approvers` → 403 `not_approver`, audited. Otherwise `board mute\|unmute\|notify-level\|notify-presence … --by board:<identity>` (argv, no shell) → 200 `{status: "ok", notify}` (the new `notify` state). Failure → 500 `prefs_failed`. On the loopback listener a client under an agent session → 403 `agent_session`, audited, nothing written ("Who may act for someone else"). |
 | `POST /api/presence` `{visible, idle_ms?}` | The page's presence heartbeat. `visible` boolean; `idle_ms` integer ms since the viewer last clicked, tapped, scrolled or typed, at most 86400000 (a day), or null (else 400 `bad_body`). The server records `interaction_at = <server now> − max(0, idle_ms)`, so a page clock that runs fast changes nothing. Any time the page sends (`interaction_at` in the body) is ignored: without `idle_ms` the last interaction is unknown, so the viewer does not count as watching. Same approver rule as `/api/notify-prefs`. Recorded in `presence.json` under the listener's verified identity, never one from the body → 200 `{status: "ok", visible}`. Audited only when the identity's `visible` changes. On the loopback listener a client under an agent session → 403 `agent_session`, audited, nothing written ("Who may act for someone else"). |
@@ -1206,7 +1208,8 @@ State (`/api/state` and every SSE frame):
                  asker, event, ticket, task_id, api, via, routed_to, routed_at, declined_reason,
                  declined_at, followup; asker_thread: true on a message stored without a kind whose
                  sender is asker-only now ("Thread follow-ups") ],
-  "replies":   { "<msgId>": [ the latest 50, oldest first: id, from, body, created_at, redacted,
+  "replies":   { "<msgId>": [ the latest 50, oldest first (by created_at, then by id for rows stored
+                 in the same millisecond, as everywhere replies are read): id, from, body, created_at, redacted,
                  canned? (owner_dnd|owner_away|compute_low: BOARD's automatic reply to a declined message);
                  a follow-up row: kind "followup", by, via?, declined? instead of from ] },
   "messages_older": n (threads not in "messages": GET /api/messages pages them),
@@ -2066,17 +2069,34 @@ board only: the Artifact db has no follow-up, and the claude.ai board shows no f
   sessions that had the thread (`routed_to`, else `relayed_to`; stderr names them) and marks it
   relayed as usual. A session answers with `[re <id>]` as always, and the thread is `replied`
   again. A session's late reply to the earlier relay leaves a pending follow-up `new`; BOARD's own
-  reply (no session fits a triage follow-up) ends it. `followup`, `reply` and `route` read and write
-  the thread under `flock messages/<id>.lock` (other processes write it too: the operator's `board
-  message reply|route`, the terminal's `board message followup`), so none of them saves a record
-  read before another's write; one that waits over 10 s gets `busy` (503 on the routes).
+  reply (no session fits a triage follow-up) ends it. `followup`, `reply`, `route`, `relayed` and
+  the owner's-call writes (`lib/owner_call.py`: create, the answer sweep, noted) read and write the
+  thread under its stripe lock (other processes write it too: the operator's `board message
+  reply|route|relayed|owner-call`, the terminal's `board message followup`), so none of them saves
+  a record read before another's write; one that waits over 10 s gets `busy` (503 on the routes).
+  The stripe lock is `flock messages/.locks/<n>.lock`, n = crc32(id) mod 64: a fixed set of 64
+  files, so nothing piles up and nothing needs cleaning; two threads may share one (a short wait).
+  It is never taken twice by one writer. Older boards may still hold `messages/<id>.lock` files
+  from the one-file-per-thread lock: unused now, safe to delete by hand (board code never deletes
+  them).
 - **Declined.** An asker's follow-up (from the page or an asker's key) while askers are declined
   ("Owner availability": do not disturb, compute low, away with "decline") or while the owner is
   away with "wait": the row is stored with `declined: <reason>` (`owner_away` for "wait"), BOARD's
   canned reply follows, the thread keeps its status and nothing is relayed (201 `status:
-  "declined"`); audited `followup-declined`. While that still holds, the sender's next follow-up in
-  the thread (its latest follow-up row is a declined one) is refused, nothing stored:
-  `followup_declined` (409). Approvers' follow-ups are never declined, as their messages are not.
+  "declined"`); audited `followup-declined`. The row also keeps the spell it was declined in,
+  `declined_spell: {kind, at[, until]}` (`lib/availability.py` `spell`): `dnd` or `away` with that
+  record's `since`; for compute low, of the reasons that hold (an active usage-limit episode, the
+  5-hour or the 7-day window over its threshold) the one that ends last: `limit` with the episode's
+  `hit_at`, `5h` or `7d` with that window's `resets_at`, and `until` when it ends. Compute low stays
+  the same spell until that `until`, whichever reason holds meanwhile (a 5-hour crunch that comes and
+  goes inside a 7-day one gives no second canned reply); a window's `resets_at` may drift up to 5
+  minutes and is still the same window. In the same spell the sender's next
+  follow-up in the thread (its latest follow-up row is a declined one) is refused, nothing stored:
+  `followup_declined` (409). A new spell (do not disturb or away turned off and on again, another
+  usage window, another reason) is not the same one: its first follow-up gets the canned reply
+  again, even when no follow-up was relayed in between. When either start is unknown (a row stored
+  before `declined_spell` existed, an `owner-dnd` file without `since`), the same reason counts as
+  the same spell. Approvers' follow-ups are never declined, as their messages are not.
 - **Rate.** A follow-up waits for the previous relay (`followup_pending`), so a thread carries at
   most one unrelayed follow-up, and at most one declined follow-up per spell of declining
   (`followup_declined`); askers' 10-in-10-minutes limit counts messages only.
@@ -2129,6 +2149,31 @@ When no session clearly fits, the operator routes it to nobody: it replies in th
 their `about`, and tells the owner (`board notify`). Audited: `{type: "message", action: "route", id, to: [codes], by}`. The
 page shows **Routed by BOARD to <codes>** in the thread (before that: "Waiting for BOARD to route
 it…").
+
+Any other message (to a session or `all`, a ticket relay, a follow-up) is marked relayed right after
+the operator sends it, before any `[re <id>]` reply to it is stored:
+
+```
+board message relayed <msgId> <CODE>[,<CODE>…] [--by WHO]  # default --by operator; codes comma- or space-separated
+```
+
+Under the thread lock it re-reads the message and sets `relayed_to` (the codes, in order,
+deduplicated; replacing the list), `relayed_at`, and `status: "relayed"` (a `replied` thread stays
+`replied`: a fast answer stored first is never hidden). Audited: `{type: "message", action:
+"relayed", id, to: [codes], by, status, via}` (`via`: how the guard let it run: `board-serve`,
+`terminal` or `operator`). The local asker desk's threads are refused like an owner's call
+(`not_relayable`, also once the desk has answered); a thread the desk forwarded is relayed as usual.
+Only the operator runs it: board-serve's child, the
+owner's terminal, or the operator found by process ancestry (`lib/committee.py` `act_guard` in the
+operator's form, never a claimed `--by`); under any other agent session it is refused (exit 4,
+nothing written, audited `impersonation` with `cmd: "message-relayed"`, a high alert
+`guard:impersonation:message-relayed:<id>`). Refused (exit 1/2, nothing written): an unknown id
+(`not_found`), a triage message (`triage`: use `board message route`), a message that is `held`,
+`declined`, the desk's or an owner's call (`not_relayable`), no codes, `all` / `triage` or an invalid
+code (`bad_code`), a code that is not a session on the board (`unknown_session`), and a thread
+another writer held over 10 s (`busy`, exit 1; also when `messages/.locks` is not a plain
+directory, a symlink included: nothing is written). It replaces the operator's earlier `jq` edit of the
+file, which could save a record read before a follow-up and undo it.
 
 #### Owner's call
 

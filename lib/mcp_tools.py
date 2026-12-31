@@ -160,7 +160,8 @@ WRITE_TOOLS = [
                 "(not_sender). At most 4000 characters, like send_message. One asking for a secret value is "
                 "refused (held_followup). A key issued to an asker, while the owner is on do-not-disturb, away "
                 "or compute is short, gets status \"declined\" with a canned reply: never relayed; another "
-                "one while that still holds: followup_declined, nothing stored."),
+                "one in that same spell (do-not-disturb, away or compute short again later is a new one): "
+                "followup_declined, nothing stored."),
     _write_tool("ticket_take_request", "Ask to start a ticket", "/api/v1/tickets/{ref}/take",
                 "Ask an approver to start a tracker ticket in a session. This only creates a PENDING board "
                 "decision (\"Start KEY in CODE?\") and returns its id; nothing runs until an approver "

@@ -165,7 +165,8 @@ ROUTES = [
                 "follow-up asking for a secret value: 400 held_followup, nothing stored. A key issued to an "
                 "asker, while the owner is on do-not-disturb, away (decline or wait) or compute is short: 201 "
                 "with status \"declined\", reason owner_dnd|owner_away|compute_low and the canned reply (never "
-                "relayed); another one while that still holds: 409 followup_declined, nothing stored.",
+                "relayed); another one in that same spell (a new spell of declining gets its own canned reply): "
+                "409 followup_declined, nothing stored.",
      "body": {"type": "object", "required": ["body"], "additionalProperties": False,
               "properties": {"body": {"type": "string", "minLength": 1, "maxLength": 4000}}},
      "schema": {"type": "object", "properties": {"id": {"type": "string"}, "followup": {"type": "string"},
