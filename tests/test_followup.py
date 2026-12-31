@@ -19,8 +19,10 @@ POST /api/messages/<id>/followup, `board message followup`; docs/contract.md "Th
     declines like do not disturb;
   - a session's reply cannot close the excerpt's quotes or the context's parentheses (every bracket
     and quote of any script is neutralised) and so cannot pass for the sender's follow-up;
-  - followup / reply / route lock the thread (flock): a reply that read the record before a
-    follow-up was stored never writes it back over the follow-up;
+  - followup / reply / route / relayed lock the thread (flock, a fixed set of stripe files): a reply
+    that read the record before a follow-up was stored never writes it back over the follow-up;
+  - `board message relayed` (the operator's relay mark): new -> relayed, replied stays, refused
+    states and codes, the operator-only guard, busy;
   - a chain leaves follow-up rows out;
   - board-serve: the route's codes, the body limit, a non-messager's 403, and the CLI's agent-session
     guard.
@@ -505,6 +507,96 @@ class Rules(unittest.TestCase):
         ev = [e for e in events() if e.get("action") == "impersonation" and e.get("cmd") == "message-followup"]
         self.assertEqual(ev[-1]["id"], mid2)
 
+
+    def test_relayed(self):
+        """`board message relayed` (the operator's step 3 of a relay, instead of a jq edit): under the
+        thread lock, new -> relayed with relayed_to / relayed_at; replied stays replied; a pending
+        follow-up is relayed (the thread takes the next one); triage goes through route; held,
+        declined, the desk's and an owner's call are refused; codes are sessions on the board."""
+        mid = thread(status="new", reply=None, relayed_to=[])
+        r = M.relayed(HOME, mid, ["WEB", "API", "WEB"])
+        self.assertEqual((r["status"], r["relayed_to"]), ("relayed", ["WEB", "API"]))
+        self.assertEqual(rec(mid)["relayed_to"], ["WEB", "API"])
+        self.assertIsInstance(rec(mid)["relayed_at"], int)
+        ev = [e for e in events() if e.get("action") == "relayed" and e.get("id") == mid]
+        self.assertEqual((ev[-1]["to"], ev[-1]["by"], ev[-1]["status"]), (["WEB", "API"], "operator", "relayed"))
+        done = thread()                                     # a fast answer stored first stays shown
+        self.assertEqual(M.relayed(HOME, done, ["WEB"])["status"], "replied")
+        fu = thread()
+        M.followup(HOME, fu, "local", "and DEMO-124?")
+        self.assertEqual(rec(fu)["status"], "new")
+        self.assertEqual(M.relayed(HOME, fu, ["WEB"])["status"], "relayed")
+        self.assertEqual(rec(fu)["followup"]["n"], 1)
+        self.assertEqual(M.followup(HOME, fu, "local", "and DEMO-125?")[1]["followup"]["n"], 2)
+        for st, code in (("held", "not_relayable"), ("declined", "not_relayable"), ("desk", "not_relayable"),
+                         ("awaiting_owner", "not_relayable")):
+            x = thread(status=st)
+            with self.assertRaises(M.MessageError) as cm:
+                M.relayed(HOME, x, ["WEB"])
+            self.assertEqual(cm.exception.code, code, st)
+            self.assertEqual(rec(x)["status"], st)
+        tri = thread(status="new", to="triage", relayed_to=[])
+        for m, codes, code in ((tri, ["WEB"], "triage"), (mid, ["all"], "bad_code"), (mid, ["triage"], "bad_code"),
+                               (mid, [], "bad_code"), (mid, ["NOPE"], "unknown_session"),
+                               ("m-1-nothere", ["WEB"], "not_found")):
+            with self.assertRaises(M.MessageError) as cm:
+                M.relayed(HOME, m, codes)
+            self.assertEqual(cm.exception.code, code, (m, codes))
+        self.assertEqual(rec(mid)["relayed_to"], ["WEB", "API"])     # nothing written by a refusal
+
+    def test_cli_relayed_guard_and_busy(self):
+        board = os.path.join(REPO, "bin", "board")
+        mid = thread(status="new", reply=None, relayed_to=[])
+        r = subprocess.run([board, "message", "relayed", mid, "WEB,API"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.strip(), "relayed %s to WEB, API (relayed)" % mid)
+        self.assertEqual((rec(mid)["status"], rec(mid)["relayed_to"]), ("relayed", ["WEB", "API"]))
+        r = subprocess.run([board, "message", "relayed", mid, "API", "WEB"], capture_output=True, text=True)
+        self.assertEqual((r.returncode, rec(mid)["relayed_to"]), (0, ["API", "WEB"]), r.stderr)
+        r = subprocess.run([board, "message", "relayed", "--help"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("CODE[,CODE...]", r.stdout)
+        # under any agent session but the operator's: exit 4, nothing written, audited; the guard is
+        # asked in the operator's form (lib/committee.py act_guard)
+        import committee
+        x = thread(status="new", reply=None, relayed_to=[])
+        seen, saved = [], committee.act_guard
+
+        def refuse(home, pid, **kw):
+            seen.append(kw)
+            return False, "agent-session", "QA"
+        committee.act_guard = refuse
+        try:
+            rc = M.main(["messages.py", "relayed", x, "WEB"])
+        finally:
+            committee.act_guard = saved
+        self.assertEqual((rc, rec(x)["status"], rec(x)["relayed_to"]), (4, "new", []))
+        self.assertEqual(seen, [{"operator_form": True}])
+        ev = [e for e in events() if e.get("action") == "impersonation" and e.get("cmd") == "message-relayed"]
+        self.assertEqual((ev[-1]["id"], ev[-1]["reason"], ev[-1].get("session")), (x, "agent-session", "QA"))
+
+        def broken(home, pid, **kw):
+            raise RuntimeError("no /proc")
+        committee.act_guard = broken
+        try:
+            rc = M.main(["messages.py", "relayed", x, "WEB"])
+        finally:
+            committee.act_guard = saved
+        self.assertEqual((rc, rec(x)["status"]), (4, "new"))
+        # the thread is being written: exit 1 (busy), nothing written
+        saved_lock = M.thread_lock
+
+        def quick(home, m, timeout_s=10.0):
+            return saved_lock(home, m, timeout_s=0.2)
+        with saved_lock(HOME, x):
+            M.thread_lock = quick
+            try:
+                rc = M.main(["messages.py", "relayed", x, "WEB"])
+            finally:
+                M.thread_lock = saved_lock
+        self.assertEqual((rc, rec(x)["status"]), (1, "new"))
+        self.assertEqual(M.main(["messages.py", "relayed", x, "WEB"]), 0)
+        self.assertEqual(rec(x)["status"], "relayed")
 
 class Serve(unittest.TestCase):
     @classmethod

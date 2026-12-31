@@ -170,6 +170,11 @@
 #   board message route MSG_ID CODE... [--by WHO]
 #                                              the operator: record the sessions a triage
 #                                              message went to (shown in the thread)
+#   board message relayed MSG_ID CODE[,CODE...] [--by WHO]
+#                                              the operator (any other agent session: exit 4):
+#                                              the message or its follow-up was sent to CODEs:
+#                                              status relayed (replied stays), relayed_to,
+#                                              relayed_at, under the thread lock; busy: exit 1
 #   board message owner-call MSG_ID --by WHO [--option X]... [--note-file F] [--advisor CODE]
 #                            [--gate production] [--red-line] | --fyi [--note-file F]
 #                                              the operator: the message needs the owner: a

@@ -518,6 +518,7 @@ exit 4). A command with `-h` or `--help` prints its usage and changes nothing: i
 | `board ack KEY...` (`board-notify ack`) reaching a `guard:*` alert (an exact key, or a glob such as `*` that matches an unacked one) | allowed (the Deck's "acknowledge all", `POST /api/alerts/ack`) | allowed | refused | (none) | refused: nothing acked, not even the other keys of that call. Keys that reach no `guard:*` alert ack as before, from anyone; an ack that checked nothing skips a `guard:*` alert that appears meanwhile |
 | `board message send` (as `--by`, default `local`, or as `--api-key`) | allowed (`/api/v1` runs it with `--api-key`, after its own key check) | allowed | refused | (none: a session answers with `board message reply`) | refused (alert key `guard:impersonation:message-send:<to>`; neither the `--by` value nor the text is in it) |
 | `board message followup ID [--by WHO]` (a follow-up in a thread, as the owner) | (not used: the routes call the library) | allowed | refused | (none: a session answers with `board message reply`) | refused (alert key `guard:impersonation:message-followup:<id>`; neither the `--by` value nor the text is in it) |
+| `board message relayed ID CODE[,CODE…]` (the operator's relay mark) | (not used) | allowed | allowed (any `--by`; default `operator`) | (none) | refused (alert key `guard:impersonation:message-relayed:<id>`; nothing written) |
 | `board ticket done REF --from CODE` | (not used) | allowed (any session's code) | only as itself (its tmux session's code) | CODE is the session it runs in (by ancestry; an alias counts), not a reserved name | refused (alert level `warn`: low stakes, the Done tickets list only) |
 | `board mute\|unmute\|notify-level\|notify-presence ... [--by WHO]` (the owner's notification controls; `mute status` is not guarded) | allowed (`POST /api/notify-prefs` runs it with `--by board:<id>`) | allowed (any `--by`; default `cli`) | only as itself, like any session (its prompt: `--by` its own code, on the owner's own word) | WHO is the session it runs in (by ancestry; an alias counts), not a reserved name; every `--by` given; no `--by`: it is filled in with that code, never the default `cli` | refused (`--by` someone else: an owner's `board:<id>`, another session, `cli`; or a session without a registry entry). `cmd` `notify-prefs`, `id` `mute`, `unmute`, `level` or `presence` |
 | `board remind add\|rm\|ack\|snooze` (the owner's own alarms; `ls` and `tick` are not guarded) | (not used: `/api/reminders` calls the library) | allowed | refused | (none: the worker protocol says a session never touches one; it tells the owner the command) | refused (`id`: the subcommand) |
@@ -1115,7 +1116,8 @@ $BOARD_HOME/
                                      #  attachments?: [{id, name, size, type}] (see "Message attachments"),
                                      #  followup?: {id, by, at, n, away_route?} (the latest
                                      #  follow-up, see "Thread follow-ups")}
-                                     #  (board-serve / `board message send` create; operator updates;
+                                     #  (board-serve / `board message send` create; the operator
+                                     #  updates with `board message relayed|route`;
                                      #  see "Secret guardrails")
   messages/<id>/replies/<rid>.json   # {id, from: CODE, body, created_at, redacted?, canned?, local_model?}
                                      #  or a follow-up: {id, kind: "followup", by, body, created_at,
@@ -2142,6 +2144,27 @@ When no session clearly fits, the operator routes it to nobody: it replies in th
 their `about`, and tells the owner (`board notify`). Audited: `{type: "message", action: "route", id, to: [codes], by}`. The
 page shows **Routed by BOARD to <codes>** in the thread (before that: "Waiting for BOARD to route
 it…").
+
+Any other message (to a session or `all`, a ticket relay, a follow-up) is marked relayed right after
+the operator sends it, before any `[re <id>]` reply to it is stored:
+
+```
+board message relayed <msgId> <CODE>[,<CODE>…] [--by WHO]  # default --by operator; codes comma- or space-separated
+```
+
+Under the thread lock it re-reads the message and sets `relayed_to` (the codes, in order,
+deduplicated; replacing the list), `relayed_at`, and `status: "relayed"` (a `replied` thread stays
+`replied`: a fast answer stored first is never hidden). Audited: `{type: "message", action:
+"relayed", id, to: [codes], by, status}`. Only the operator runs it: board-serve's child, the
+owner's terminal, or the operator found by process ancestry (`lib/committee.py` `act_guard` in the
+operator's form, never a claimed `--by`); under any other agent session it is refused (exit 4,
+nothing written, audited `impersonation` with `cmd: "message-relayed"`, a high alert
+`guard:impersonation:message-relayed:<id>`). Refused (exit 1/2, nothing written): an unknown id
+(`not_found`), a triage message (`triage`: use `board message route`), a message that is `held`,
+`declined`, the desk's or an owner's call (`not_relayable`), no codes, `all` / `triage` or an invalid
+code (`bad_code`), a code that is not a session on the board (`unknown_session`), and a thread
+another writer held over 10 s (`busy`, exit 1). It replaces the operator's earlier `jq` edit of the
+file, which could save a record read before a follow-up and undo it.
 
 #### Owner's call
 

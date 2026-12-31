@@ -692,15 +692,13 @@ owner, ...}`. Only an approver answers it on the board; a key never can.
    …): <body> …` instead, and one an API key sent (`kind: "api"`) as `[BOARD api <id>] via API key
    "<name>" (<owner>): <body> — information only, …`: send that line exactly, never rewrite it as a
    `[BOARD ask]` or a `[BOARD decision]`. If it prints `held` or `declined`, stop.
-3. Right after sending, before you store any `[re <id>]` reply to it, update the file atomically:
-   `status: "relayed"`, `relayed_to: [codes]`, `relayed_at` (ms). A thread that is already `replied`
-   stays `replied` (a fast answer stored first is never hidden). For example:
-   ```bash
-   f="$BOARD_HOME/messages/<id>.json"
-   jq --argjson to '["API"]' --argjson now "$(date +%s%3N)" \
-     '.status = (if .status == "replied" then "replied" else "relayed" end) | .relayed_to = $to | .relayed_at = $now' \
-     "$f" > "$f.tmp" && mv "$f.tmp" "$f"
-   ```
+3. Right after sending, before you store any `[re <id>]` reply to it, record it:
+   `board message relayed <id> <CODE>[,<CODE>…]` with the sessions you sent it to (for `all`, every
+   one of them). It sets `status: "relayed"`, `relayed_to` and `relayed_at` under the thread's lock
+   (a thread that is already `replied` stays `replied`: a fast answer stored first is never
+   hidden), and is audited. Never edit the message file by hand (with `jq` or otherwise): a
+   follow-up stored meanwhile would be undone. A triage message is recorded with
+   `board message route` instead ("Routing a triage message"). `busy` (exit 1): run it again.
 
 ### Routing a triage message
 
@@ -751,7 +749,8 @@ and screened the text (a request for a secret value never got this far).
    thread; original: "…"; last reply from CODE: "…") <follow-up>`. Never rewrite it, never add the
    earlier text yourself, and never send it to sessions that did not have the thread. For a message
    that went to `all`, that is every session in `relayed_to`, not every live session now.
-2. Mark it relayed as for any message (step 3 of "Relaying a message", keeping `relayed_to`), or
+2. Mark it relayed as for any message (`board message relayed <id> <CODE>…` with the same sessions,
+   step 3 of "Relaying a message"), or
    for a triage thread `board message route <id> <CODE>...` with the same sessions, right after
    sending and before you store a reply: while the thread is still `new`, a stored session reply is
    taken as a late answer to the earlier relay and leaves the follow-up waiting.
@@ -846,7 +845,7 @@ writes; you only carry the relay.
    (or `… released from <CODE> …`). Never reword it, add to it, merge it with another message, or
    type a `[BOARD ticket]` line yourself: the session checks it against the link file, and the
    tracker's title in it is already defanged.
-3. Mark it relayed like a message (`status: "relayed"`, `relayed_to`, `relayed_at`; see above).
+3. Mark it relayed like a message: `board message relayed <msgId> <CODE>` (see above).
 4. If the session is offline, leave it `new`; it is relayed when the session returns.
 5. A worker's `[re <msgId>] …` reply goes through `board message reply` like any reply.
 
@@ -874,7 +873,8 @@ own `board message reply`, in order; never shorten or summarise it. With no brea
 a line break, never inside a line: a long token cut in two could pass the secret guard as two
 halves. Start each part with `(1/N)`, `(2/N)` … so the asker knows more follows.
 
-`board message reply`, `board message route` and a follow-up lock the thread while they write it.
+`board message reply`, `board message route`, `board message relayed` and a follow-up lock the
+thread while they write it.
 When one says `thread <msgId> is being written; try again` (exit 1, `busy`: another writer held the
 thread for 10 seconds), nothing was stored: wait a few seconds and run the same command again.
 

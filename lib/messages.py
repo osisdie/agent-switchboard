@@ -51,6 +51,13 @@ CLI (bin/board message ...):
   messages.py route MSG_ID CODE [CODE...] [--by WHO]      the operator: record the sessions a
                                                           triage message was relayed to (routed_to,
                                                           relayed_to, status relayed), audited
+  messages.py relayed MSG_ID CODE[,CODE...] [--by WHO]   the operator (board-serve's child, the owner's
+                                                          terminal, or BOARD by process ancestry;
+                                                          any other agent session: exit 4): the
+                                                          message or its follow-up was sent to
+                                                          CODEs: status relayed (replied stays),
+                                                          relayed_to, relayed_at; under the thread
+                                                          lock, audited; a triage message: route
   messages.py owner-call MSG_ID --by WHO [--option X]... [--committee-option X]... [--note-file F]
                          [--advisor CODE] [--gate production] [--red-line] [--fyi]
                                                           the operator: the message is the owner's
@@ -701,6 +708,73 @@ def _route(home, mid, codes, by):
     return rec
 
 
+RELAYABLE = ("new", "relayed", "replied")
+
+
+def relayed(home, mid, codes, by="operator"):
+    """The operator sent message MID (or its follow-up) to CODES: status "relayed" ("replied" stays
+    "replied": a fast answer stored first is never hidden), relayed_to CODES (replacing the list),
+    relayed_at now. Audited (type message, action relayed). Under thread_lock: the record is read
+    and written inside it, so a follow-up or reply stored meanwhile is never undone (what the
+    operator's jq one-liner could not promise). Refused: not_found; a triage message (triage:
+    `route` records it); held, declined, the desk's, an owner's call (not_relayable: never relayed
+    by the operator); CODES not 1+ session codes on the board (bad_code, unknown_session)."""
+    with thread_lock(home, mid):
+        return _relayed(home, mid, codes, by)
+
+
+def _relayed(home, mid, codes, by):
+    rec = read(home, mid)
+    if rec is None:
+        raise MessageError("not_found", "no such message")
+    if rec.get("to") == TRIAGE:
+        raise MessageError("triage", "a triage message is recorded with `board message route %s CODE...`" % mid)
+    st = rec.get("status")
+    if st not in RELAYABLE:
+        raise MessageError("not_relayable", "a %s message is never relayed by the operator" % (st or "?"))
+    out = []
+    known = fleet.known_codes(home)
+    for c in codes or []:
+        if not isinstance(c, str) or not CODE_RE.fullmatch(c) or fleet.is_reserved(c):
+            raise MessageError("bad_code", "relayed to session codes, never all or triage")
+        if c not in known:
+            raise MessageError("unknown_session", "no session %s on this board" % c)
+        if c not in out:
+            out.append(c)
+    if not out:
+        raise MessageError("bad_code", "name the sessions it was sent to")
+    now = now_ms()
+    rec.update({"relayed_to": out, "relayed_at": now})
+    if st != "replied":
+        rec["status"] = "relayed"
+    _write(path_of(home, mid), rec)
+    audit(home, {"type": "message", "action": "relayed", "id": mid, "to": out, "by": by, "status": rec["status"]})
+    return rec
+
+
+def operator_guard(home, cmd, target):
+    """An operator's command that writes a thread for the board (`board message relayed`): allowed
+    from board-serve's child, the owner's terminal or the operator (found by process ancestry, never
+    by a claimed --by: lib/committee.py act_guard with the operator's form); any other agent session
+    is refused (audited, alert guard:impersonation:message-<cmd>:<id>), and so is a guard check that
+    fails. Returns True when allowed."""
+    committee = None
+    try:
+        import committee  # noqa: PLC0415 - lib/committee.py
+        ok, via, found = committee.act_guard(home, os.getppid(), operator_form=True)
+    except Exception as exc:  # noqa: BLE001 - fail closed, said as such
+        if committee is not None:
+            committee.refuse_check_failed(home, "message-" + cmd, target, type(exc).__name__)
+        sys.stderr.write("board message: refused — the guard check failed (%s); nothing recorded\n" % type(exc).__name__)
+        return False
+    if ok:
+        return True
+    sess = committee.refuse_impersonation(home, "message-" + cmd, target, via, found)
+    sys.stderr.write("board message: refused — %s is the operator's (BOARD) command, and this runs under another "
+                     "agent session (%s); nothing recorded\n" % (cmd, sess or "unregistered"))
+    return False
+
+
 def reply(home, mid, frm, text, extra=None):
     """Store a session's reply, scrubbed. Returns (reply record, redacted?). extra: fixed fields
     for the reply row (lib/desk.py: {"local_model": True}). Under thread_lock (the record is read
@@ -1201,6 +1275,12 @@ def main(argv):
     ro.add_argument("id")
     ro.add_argument("codes", nargs="*")
     ro.add_argument("--by", default="operator")
+    rl = sub.add_parser("relayed", help="the operator: the message (or its follow-up) was sent to these sessions: "
+                                        "status relayed (replied stays replied), relayed_to, relayed_at")
+    rl.add_argument("id")
+    rl.add_argument("codes", nargs="+", metavar="CODE[,CODE...]", help="the sessions it was sent to (comma- or "
+                    "space-separated)")
+    rl.add_argument("--by", default="operator")
     oc = sub.add_parser("owner-call", help="the operator: the message needs the owner: a pending owner decision")
     oc.add_argument("id")
     oc.add_argument("--by", required=True)
@@ -1286,6 +1366,15 @@ def main(argv):
                 raise MessageError("bad_by", "--by must be a session code, an email or board:/cli:<id>")
             rec = route(home, args.id, args.codes, args.by)
             print("routed %s to %s" % (rec["id"], ", ".join(rec["routed_to"])))
+            return 0
+        if args.cmd == "relayed":
+            if not BY_RE.fullmatch(args.by):
+                raise MessageError("bad_by", "--by must be a session code, an email or board:/cli:<id>")
+            codes = [c for arg in args.codes for c in arg.split(",") if c != ""]
+            if not operator_guard(home, "relayed", args.id):
+                return 4
+            rec = relayed(home, args.id, codes, args.by)
+            print("relayed %s to %s (%s)" % (rec["id"], ", ".join(rec["relayed_to"]), rec["status"]))
             return 0
         if args.cmd == "owner-call":
             if not BY_RE.fullmatch(args.by):
