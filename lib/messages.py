@@ -37,6 +37,12 @@ CLI (bin/board message ...):
   messages.py reply MSG_ID --from CODE [TEXT|--file PATH]
                                                           store a session's reply; prints the
                                                           reply id (and "redacted" when it was).
+                                                          An agent session only as itself (CODE
+                                                          its own code by process ancestry, any
+                                                          case; never BOARD); the operator, the
+                                                          owner's terminal and board-serve's
+                                                          child as any session (reply_guard:
+                                                          else exit 4, nothing stored).
                                                           At most MAX_REPLY (16000) characters
                                                           after trimming: a longer one is refused
                                                           whole (exit 2), never cut; split it
@@ -48,7 +54,8 @@ CLI (bin/board message ...):
                                                           status (new|declined)
   (no TEXT: stdin; a TEXT of "-" is the text "-")
   messages.py show MSG_ID [--json]                        print a message (scrubbed)
-  messages.py route MSG_ID CODE [CODE...] [--by WHO]      the operator: record the sessions a
+  messages.py route MSG_ID CODE [CODE...] [--by WHO]      the operator (as relayed: any other agent
+                                                          session: exit 4): record the sessions a
                                                           triage message was relayed to (routed_to,
                                                           relayed_to, status relayed), audited
   messages.py relayed MSG_ID CODE[,CODE...] [--by WHO]   the operator (board-serve's child, the owner's
@@ -571,8 +578,20 @@ def release(home, mid, by, cfg=None, note=None):
     (the owner's do-not-disturb, or compute is short: lib/availability.py, checked at release
     time): then it gets the canned reply and is never relayed, like one declined when sent.
     note: an optional note for the sender (clean_note), kept as release_note and shown in the
-    thread with the release notice."""
+    thread with the release notice. Under thread_lock: the record is read (and found still held)
+    and written inside it, so a writer in another process (another board-serve listener's decline,
+    the operator's reply or route) is never undone; the held alert is resolved and the images let
+    go after the lock (notify can take seconds)."""
     note = clean_note(note)
+    with thread_lock(home, mid):
+        rec, unmark = _release(home, mid, by, cfg, note)
+    if unmark:
+        _unmark(home, rec)
+    _resolve_held(mid)
+    return rec
+
+
+def _release(home, mid, by, cfg, note):
     rec = read(home, mid)
     if rec is None:
         raise MessageError("not_found", "no such message")
@@ -586,8 +605,7 @@ def release(home, mid, by, cfg=None, note=None):
         _write(path_of(home, mid), rec)
         _released(home, rec, note, now)
         audit(home, {"action": "release", "id": mid, "by": by, "reason": rec.get("held_reason"), "result": "new"})
-        _resolve_held(mid)
-        return rec
+        return rec, False
     if _to_desk(home, rec, cfg):
         rec.update(dict({"status": "desk", "desk": _desk_block(now, cfg), "released_by": by, "released_at": now},
                         **extra))
@@ -595,8 +613,7 @@ def release(home, mid, by, cfg=None, note=None):
         _write(path_of(home, mid), rec)
         _released(home, rec, note, now)
         audit(home, {"action": "release", "id": mid, "by": by, "reason": rec.get("held_reason"), "result": "desk"})
-        _resolve_held(mid)
-        return rec
+        return rec, False
     if asker_origin(rec, cfg):
         import availability  # noqa: WPS433
         cfg = cfg if cfg is not None else fleet.load_fleet()
@@ -611,17 +628,25 @@ def release(home, mid, by, cfg=None, note=None):
                      **({"result": "declined", "declined_reason": decline[0]} if decline else {})))
     if decline:
         _canned(home, rec, decline, now + 1)
-        _unmark(home, rec)
-    _resolve_held(mid)
-    return rec
+    return rec, bool(decline)
 
 
 def decline_held(home, mid, by, reason):
     """An owner declines a held message instead of releasing it (the caller checked who). REASON is
     required (clean_note): stored scrubbed as decline_note, shown to the sender in a thread note
     from BOARD, and audited. The message becomes "declined" (declined_reason "held_declined") and is
-    never relayed; its images are let go and the held alert is resolved. Returns the record."""
+    never relayed; its images are let go and the held alert is resolved. Returns the record. Under
+    thread_lock like release (re-read inside it: a message released meanwhile is not_held); the
+    images and the held alert after the lock."""
     note = clean_note(reason, required=True)
+    with thread_lock(home, mid):
+        rec = _decline_held(home, mid, by, note)
+    _unmark(home, rec)
+    _resolve_held(mid)
+    return rec
+
+
+def _decline_held(home, mid, by, note):
     rec = read(home, mid)
     if rec is None:
         raise MessageError("not_found", "no such message")
@@ -633,8 +658,6 @@ def decline_held(home, mid, by, reason):
     _write(path_of(home, mid), rec)
     notice(home, mid, "held_declined", NOTICE_HELD_DECLINED % note, {"reason": note}, now=now)
     audit(home, {"action": "decline", "id": mid, "by": by, "reason": rec.get("held_reason"), "note": note})
-    _unmark(home, rec)
-    _resolve_held(mid)
     return rec
 
 
@@ -673,18 +696,19 @@ def asker_origin(rec, cfg=None):
     return rec.get("kind") is None and asker_only_now(re.sub(r"^(board|cli):", "", str(rec.get("by") or "")), cfg)
 
 
-def route(home, mid, codes, by="operator"):
+def route(home, mid, codes, by="operator", via=None):
     """The operator relayed a triage message to CODES: record them (routed_to / routed_at, and
     relayed_to / relayed_at like any relay), so the thread shows who got it. A new message becomes
     "relayed"; a replied one stays "replied". Routing again replaces the list. Audited.
     CODES: 1 to TRIAGE_MAX sessions on the board (fleet.yaml or the snapshot), never all or
     triage in any case. When no session fits, the operator routes to nobody: it replies in the
-    thread asking the sender to name a session (prompts/board-operator.md). Under thread_lock."""
+    thread asking the sender to name a session (prompts/board-operator.md). Under thread_lock.
+    VIA: how the CLI's operator_guard let it run (board-serve, terminal or operator), audited."""
     with thread_lock(home, mid):
-        return _route(home, mid, codes, by)
+        return _route(home, mid, codes, by, via)
 
 
-def _route(home, mid, codes, by):
+def _route(home, mid, codes, by, via=None):
     rec = read(home, mid)
     if rec is None:
         raise MessageError("not_found", "no such message")
@@ -715,7 +739,8 @@ def _route(home, mid, codes, by):
     if rec.get("status") == "new":
         rec["status"] = "relayed"
     _write(path_of(home, mid), rec)
-    audit(home, {"type": "message", "action": "route", "id": mid, "to": out, "by": by})
+    audit(home, dict({"type": "message", "action": "route", "id": mid, "to": out, "by": by},
+                     **({"via": via} if via else {})))
     return rec
 
 
@@ -767,7 +792,7 @@ def _relayed(home, mid, codes, by, via=None):
 
 
 def operator_guard(home, cmd, target):
-    """An operator's command that writes a thread for the board (`board message relayed`): allowed
+    """An operator's command that writes a thread for the board (`board message relayed|route`): allowed
     from board-serve's child, the owner's terminal or the operator (found by process ancestry, never
     by a claimed --by: lib/committee.py act_guard with the operator's form); any other agent session
     is refused (audited, alert guard:impersonation:message-<cmd>:<id>), and so is a guard check that
@@ -786,6 +811,44 @@ def operator_guard(home, cmd, target):
     sess = committee.refuse_impersonation(home, "message-" + cmd, target, via, found)
     sys.stderr.write("board message: refused — %s is the operator's (BOARD) command, and this runs under another "
                      "agent session (%s); nothing recorded\n" % (cmd, sess or "unregistered"))
+    return None
+
+
+def reply_guard(home, mid, frm):
+    """`board message reply MSG_ID --from CODE`: board-serve's child, the owner's terminal and the
+    operator (lib/committee.py act_guard in the operator's form: it stores every session's reply
+    for it) may give any code; any other agent session only its own: CODE must be the session found
+    by ancestry (lib/committee.py caller_session, as `board ticket done --from`; an alias counts as
+    its code; compared case-insensitively), and never a reserved name (lib/committee.py
+    reserved_self: a session renamed BOARD, the operator's code, cli, an owner's or approver's id).
+    So a session never stores a reply as BOARD or as another session. Refused (and a guard check
+    that fails): audited, a high alert guard:impersonation:message-reply:<id> without CODE or the
+    text, nothing stored. Returns how it was allowed ("board-serve", "terminal", "operator" or
+    "self"), else None. lib/desk.py calls reply() itself: never through this guard."""
+    committee = None
+    reason, found = "agent-session", None
+    try:
+        import committee  # noqa: PLC0415 - lib/committee.py
+        ok, via, found = committee.act_guard(home, os.getppid(), operator_form=True)
+        if ok:
+            return str(via or "allowed")
+        if isinstance(found, str) and CODE_RE.fullmatch(found):
+            if committee.reserved_self(home, found):
+                reason = "reserved-name"
+            else:
+                m, _codes = committee.canon_map()
+                mine = {found.casefold(), str(committee.canon(m, found)).casefold()}
+                if isinstance(frm, str) and (frm.casefold() in mine
+                                             or str(committee.canon(m, frm)).casefold() in mine):
+                    return "self"
+    except Exception as exc:  # noqa: BLE001 - fail closed, said as such
+        if committee is not None:
+            committee.refuse_check_failed(home, "message-reply", mid, type(exc).__name__)
+        sys.stderr.write("board message: refused — the guard check failed (%s); nothing stored\n" % type(exc).__name__)
+        return None
+    sess = committee.refuse_impersonation(home, "message-reply", mid, reason, found)
+    sys.stderr.write("board message: refused — --from must be the session this runs in (%s); a session stores only "
+                     "its own reply (the operator stores the others'); nothing stored\n" % (sess or "unregistered"))
     return None
 
 
@@ -1273,7 +1336,9 @@ def main(argv):
     s.add_argument("--attach", action="append", default=[], metavar="PATH",
                    help="attach an image (PNG, JPEG, GIF, WebP; repeat for more, at most 4)")
     s.add_argument("text", nargs="?", default=None)
-    r = sub.add_parser("reply", help="store a session's reply (scrubbed; at most %d characters, never cut)" % MAX_REPLY)
+    r = sub.add_parser("reply", help="store a session's reply (scrubbed; at most %d characters, never cut); an "
+                                     "agent session only as itself (--from its own code), the operator and the "
+                                     "owner's terminal as any session" % MAX_REPLY)
     r.add_argument("id")
     r.add_argument("--from", dest="frm", required=True)
     r.add_argument("--file", help="read the text from this file")
@@ -1287,7 +1352,8 @@ def main(argv):
     sh = sub.add_parser("show", help="print a message and how to relay it")
     sh.add_argument("id")
     sh.add_argument("--json", action="store_true")
-    ro = sub.add_parser("route", help="the operator: record the sessions a triage message went to")
+    ro = sub.add_parser("route", help="the operator: record the sessions a triage message went to (any other agent "
+                                      "session: exit 4)")
     ro.add_argument("id")
     ro.add_argument("codes", nargs="*")
     ro.add_argument("--by", default="operator")
@@ -1363,6 +1429,8 @@ def main(argv):
                 sys.stderr.write("board message: with the local asker desk (lib/desk.py); never relay it\n")
             return 0
         if args.cmd == "reply":
+            if not reply_guard(home, args.id, args.frm):    # first: a bad --from is audited too
+                return 4
             row, redacted = reply(home, args.id, args.frm, _text(args.text, args.file))
             print(row["id"] + (" redacted" if redacted else ""))
             return 0
@@ -1378,9 +1446,12 @@ def main(argv):
                                  "never relayed\n" % row["declined"])
             return 0
         if args.cmd == "route":
+            via = operator_guard(home, "route", args.id)      # first, as relayed: a bad --by is audited too
+            if not via:
+                return 4
             if not BY_RE.fullmatch(args.by):
                 raise MessageError("bad_by", "--by must be a session code, an email or board:/cli:<id>")
-            rec = route(home, args.id, args.codes, args.by)
+            rec = route(home, args.id, args.codes, args.by, via=via)
             print("routed %s to %s" % (rec["id"], ", ".join(rec["routed_to"])))
             return 0
         if args.cmd == "relayed":

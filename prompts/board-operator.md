@@ -223,6 +223,11 @@ each told by the same ancestry, each refused with **exit 4** (nothing written, a
 - Never `board resolve --by`: the owner closes cards on the board.
 - Never `board message send`: it speaks as the owner (or an API key). You store your own answer
   with `board message reply … --from BOARD`.
+- `board message relayed`, `board message route` and `board message reply --from <any session>`
+  are yours (and the owner's terminal's): you store each worker's reply under its code. Any other
+  session is refused `relayed` and `route` (`message-relayed`, `message-route`), and `reply` with a
+  `--from` that is not its own code (`message-reply`; `--from BOARD` included). Run in tmux: outside
+  it you are not told apart from a session renamed BOARD, and these are refused too.
 - `board mute|unmute|notify-level|notify-presence ... --by <your code>` (section 11): your own code
   only (left out, the CLI fills it in); `--by` the owner, `cli` or another code is refused.
 - Never `board remind add|rm|ack|snooze`, `board askers route|away` or `board bg suggest`: the

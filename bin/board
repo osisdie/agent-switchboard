@@ -159,7 +159,10 @@
 #   board message reply MSG_ID --from CODE "text"|-
 #                                              store a session's reply (secrets redacted); at
 #                                              most 16000 characters: a longer one is refused
-#                                              (exit 2), never cut; split it into several
+#                                              (exit 2), never cut; split it into several. An
+#                                              agent session only as itself (CODE its own code,
+#                                              any case; never BOARD or another session: exit 4);
+#                                              the operator and the owner's terminal as anyone
 #   board message followup MSG_ID [--by WHO] "text"|-
 #                                              the owner (refused under an agent session, exit 4):
 #                                              ask again in the same thread (at most 16000
@@ -168,8 +171,9 @@
 #                                              with its context to the sessions that had it
 #   board message show MSG_ID [--json]         the relay text, or "held" (never relay it)
 #   board message route MSG_ID CODE... [--by WHO]
-#                                              the operator: record the sessions a triage
-#                                              message went to (shown in the thread)
+#                                              the operator (any other agent session: exit 4):
+#                                              record the sessions a triage message went to
+#                                              (shown in the thread); busy: exit 1
 #   board message relayed MSG_ID CODE[,CODE...] [--by WHO]
 #                                              the operator (any other agent session: exit 4):
 #                                              the message or its follow-up was sent to CODEs:
