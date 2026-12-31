@@ -138,6 +138,8 @@ jobs:
         run: python3 tests/test_bgwork.py -v
       - name: background work page check (skips without python playwright)
         run: python3 tests/test_page_bgwork.py -v
+      - name: message triage page check (chips, sender, pins, archive; skips without python playwright)
+        run: python3 tests/test_page_triage.py -v
       - name: askers tests
         env:
           ASKERS_REQUIRE_CRYPTO: "1"

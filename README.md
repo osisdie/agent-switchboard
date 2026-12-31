@@ -612,12 +612,22 @@ session filter and a search. Long messages and replies show their first 4 lines 
 a thread shows its latest 3 replies. On the self-hosted board the state carries the latest 20
 threads (plus every held one) and `GET /api/messages` pages the history; nothing is deleted on disk.
 
-Above the threads, a search box (text, session code, sender), a session picker and filter chips
-(**Unread**, **Awaiting reply**, **Held**) list every loaded thread that matches, not just the
-latest 5; the same search and session also drive History, which searches the older threads page
-by page. Each thread collapses to one line (▾ / ▸), with **Collapse all** and **Expand all**; what
-you collapsed is kept in your browser. The sticky section nav at the top jumps to each section
-(Messages included) and marks the one you are in.
+Above the threads, a search box (text, session code, sender), a session picker, a sender picker
+(an email shows masked) and filter chips (**Unread**, **Awaiting reply**, **Waiting on me**, **Sent
+by me**, **Held**, **Replied**, **Relayed**, **Declined**, one at a time, each with its count) list
+every loaded thread that matches, not just the latest 5; the same search and session also drive
+History, which searches the older threads page by page. The filters stay in the address bar
+(`#messages?chip=mine&from=you&to=API&q=…`), so a reload keeps them. Each thread collapses to one
+line (▾ / ▸), with **Collapse all** and **Expand all**; what you collapsed is kept in your browser.
+The sticky section nav at the top jumps to each section (Messages included) and marks the one you
+are in.
+
+Triage is yours alone, kept in this browser (another device or clearing site data loses it; the
+server never stores it): 📌 pins a thread to the top (at most 200; on the self-hosted board a pinned
+thread older than the state's 20 is fetched with `GET /api/messages?ids=…`; on the Artifact board a
+pin works on the threads the page has), **Archive** moves it to **Archived (n)** at the bottom
+(**Unarchive** brings it back, and a thread with news comes back by itself, unread), and **Select**
+archives several at once, as does **Archive all replied** (pinned ones stay); both ask first.
 
 On a phone the nav is a bar at the very top from the first screen: **☰ Sections** (with the
 needs-you count) opens a list of every section with its count, plus **↑ Top**, **Collapse all**

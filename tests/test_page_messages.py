@@ -299,7 +299,7 @@ def main():
                     more: document.querySelector('#thread-m-91-old .thread-exp').textContent, all: document.querySelector('#msg-hist-to option').textContent }; }""")
                 check("390 px, %s: no side scroll, nothing past the edge" % theme, r["sw"] <= r["vw"] and not r["out"], r)
                 check("  the composer above the threads", r["stacked"], r)
-                check("  zh-TW strings", r["hist"] == "歷史（9 則較舊）" and r["ph"] == "搜尋較舊的對話" and r["status"] == "顯示 9 則較舊的對話。"
+                check("  zh-TW strings", r["hist"] == "歷史（9 則較舊）" and r["ph"] == "搜尋較舊的對話串" and r["status"] == "顯示 9 個較舊的對話串。"
                       and r["more"] == "展開" and r["all"] == "所有 session", r)
                 cards = pg.evaluate(CARDS_JS)
                 check("  every collapsed card has the same height; the top line is not cut", len({x["h"] for x in cards}) == 1

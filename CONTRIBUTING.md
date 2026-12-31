@@ -47,8 +47,8 @@ sed -n 's/^ *run: \(\(python3 \)\{0,1\}tests\/.*\)$/\1/p' .github/workflows/ci.y
 - Some steps set an env var such as `ROLES_REQUIRE_CRYPTO=1` or `APIKEYS_REQUIRE_GITLEAKS=1`, so a
   missing dependency fails there instead of skipping those cases; see the step's `env:`.
 - Page and site checks (`tests/test_page_*.py`, `tests/test_site.py`) need python playwright and
-  skip without it. CI does not install it: the one it lists (`test_page_bgwork.py`) skips there,
-  so run the page checks for the parts you change locally.
+  skip without it. CI does not install it: the ones it lists (`test_page_bgwork.py`,
+  `test_page_triage.py`) skip there, so run the page checks for the parts you change locally.
 
 Shell scripts must pass `shellcheck -s bash` (CI checks the files listed in
 `.github/workflows/ci.yml`; add new scripts to that list).

@@ -199,7 +199,7 @@ def main():
             check("  search by sender label", len(v["shown"]) >= 1, v)
             pg.fill("#msg-q", "zzz-nothing")
             v = pg.evaluate(VIEW_JS)
-            check("  no match says so", v["shown"] == [] and "No loaded threads match." in v["empty"], v)
+            check("  no match says so", v["shown"] == [] and "No messages match." in v["empty"], v)
             pg.fill("#msg-q", "")
             pg.click("#msg-chips .fchip[data-chip='waiting']")
             v = pg.evaluate(VIEW_JS)

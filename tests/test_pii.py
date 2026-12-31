@@ -308,6 +308,42 @@ class Served(unittest.TestCase):
                 self.assertEqual(sorted(s["operator"]["approver_ids"]),
                                  sorted(["owner", "you" if who == BOSS else "approver", "local"]))
 
+    def test_message_ids(self):
+        """GET /api/messages?ids=: the page's pinned threads by id, through the same viewer filter as
+        the history (masking included); bad input is a 400, an unknown id is just left out."""
+        q = "/api/messages?ids=m-1-a,m-1-b,m-9-nothere"
+        st, raw = get_tickets(q, OWN)
+        self.assertEqual(st, 200)
+        self.assertIn(STRANGER, raw)                                   # an owner sees the emails
+        hist = {}
+        for who in (BOSS, RM, ANN, VIEWER):
+            with self.subTest(who=who):
+                st, raw = get_tickets(q, who)
+                self.assertEqual(st, 200)
+                self.assertEqual(emails_in(raw, but=who), [], who)     # masked like the history
+                j = json.loads(raw)
+                self.assertEqual(sorted(m["id"] for m in j["messages"]), ["m-1-a", "m-1-b"])
+                self.assertIsNone(j["next"])
+                # the same threads and the same masked fields as the history gives this viewer
+                hist = {m["id"]: m for m in json.loads(get_tickets("/api/messages", who)[1])["messages"]}
+                for m in j["messages"]:
+                    self.assertEqual(m, hist[m["id"]])
+        # an id with no thread: the same answer as any other missing id (nothing tells which exist)
+        a = get_tickets("/api/messages?ids=m-9-nothere", ANN)
+        b = get_tickets("/api/messages?ids=m-8-other", ANN)
+        self.assertEqual(a, b)
+        self.assertEqual(json.loads(a[1]), {"messages": [], "replies": {}, "next": None})
+        bad = {"a bad id": "ids=m-1-a,..%2Fx", "an empty value": "ids=", "a trailing comma": "ids=m-1-a,",
+               "201 ids": "ids=" + ",".join("m-%d-a" % i for i in range(201)),
+               "with q": "ids=m-1-a&q=hello", "with before": "ids=m-1-a&before=1.m-1-a", "with limit": "ids=m-1-a&limit=5",
+               "with to": "ids=m-1-a&to=API", "twice": "ids=m-1-a&ids=m-1-b"}
+        for why, qs in bad.items():
+            with self.subTest(why=why):
+                st, raw = get_tickets("/api/messages?" + qs, BOSS)
+                self.assertEqual((st, json.loads(raw)["error"]), (400, "bad_request"), raw)
+        st, raw = get_tickets("/api/messages?ids=" + ",".join("m-%d-a" % i for i in range(200)), BOSS)
+        self.assertEqual(st, 200)                                      # 200 ids is the cap, not over it
+
     def test_local_listener_and_lessons(self):
         # local is an approver, not an owner: labels, no "you" (everyone on it is `local`)
         st, raw = get("/api/state")

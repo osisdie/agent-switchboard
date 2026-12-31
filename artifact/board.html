@@ -664,6 +664,17 @@ dialog.notif { width: min(720px, calc(100vw - 24px)); }
 .fchip[aria-pressed="true"] { background: var(--cord-soft); color: var(--cord); border-color: color-mix(in srgb, var(--cord) 45%, var(--rule)); font-weight: 600; }
 .msg-fold-btns { display: inline-flex; gap: 4px; margin-left: auto; }
 .msg-filter-status { margin: 0; font-size: 13px; color: var(--muted); }
+.msg-tools .msg-triage-row { gap: 4px 10px; }
+.msg-tools .msg-triage-row .btn[hidden] { display: none; }
+.msg-local-note { flex: 1 1 220px; min-width: 0; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.msg-empty-clear { margin-top: 8px; }
+/* triage, per viewer in this browser: a pin, a selection box, the archived list */
+.thread-pin { flex: 0 0 auto; width: 26px; height: 26px; padding: 0; border-radius: 13px; border: 1px solid var(--rule); background: var(--paper); color: var(--muted); font: inherit; font-size: 12px; line-height: 1; cursor: pointer; filter: grayscale(1); opacity: .7; }
+.thread-pin:hover { border-color: var(--cord); opacity: 1; }
+.thread-pin[aria-pressed="true"] { filter: none; opacity: 1; border-color: color-mix(in srgb, var(--cord) 45%, var(--rule)); background: var(--cord-soft); }
+.thread-sel { flex: 0 0 auto; width: 18px; height: 18px; margin: 0; accent-color: var(--cord); }
+.thread.mpinned { border-color: color-mix(in srgb, var(--cord) 45%, var(--rule)); }
+.thread.selected { outline: 2px solid color-mix(in srgb, var(--cord) 55%, transparent); outline-offset: -1px; }
 /* a collapsed thread: its top line and a one-line preview only */
 .thread-fold { flex: 0 0 auto; width: 26px; height: 26px; padding: 0; border-radius: 13px; border: 1px solid var(--rule); background: var(--paper); color: var(--muted); font: inherit; font-size: 12px; line-height: 1; cursor: pointer; }
 .thread-fold:hover { border-color: var(--cord); color: var(--ink); }
@@ -2168,6 +2179,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
           <div class="msg-tools-row">
             <input type="search" id="msg-q" maxlength="200" placeholder="Search messages: text, session, sender" aria-label="Search messages" data-i18n-attr="placeholder aria-label">
             <select id="msg-to" aria-label="Session" data-i18n-attr="aria-label"></select>
+            <select id="msg-from" aria-label="Sender" data-i18n-attr="aria-label"></select>
           </div>
           <div class="msg-tools-row">
             <div class="chips" id="msg-chips" role="group" aria-label="Show" data-i18n-attr="aria-label"></div>
@@ -2175,6 +2187,19 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
               <button class="btn linkish" id="msg-fold-all" type="button" data-i18n>Fold all</button>
               <button class="btn linkish" id="msg-unfold-all" type="button" data-i18n>Unfold all</button>
             </span>
+          </div>
+          <div class="msg-tools-row msg-triage-row">
+            <button class="btn linkish" id="msg-select" type="button" data-i18n>Select</button>
+            <button class="btn linkish" id="msg-arch-sel" type="button" hidden></button>
+            <button class="btn linkish" id="msg-arch-replied" type="button" hidden></button>
+            <span class="msg-local-note" id="msg-local-note"></span>
+          </div>
+          <div class="msg-all-confirm" id="msg-triage-confirm" role="group" aria-labelledby="msg-triage-q" hidden>
+            <p id="msg-triage-q"></p>
+            <div class="row">
+              <button class="btn" id="msg-triage-cancel" type="button" data-i18n>Cancel</button>
+              <button class="btn primary" id="msg-triage-yes" type="button"></button>
+            </div>
           </div>
           <p class="msg-filter-status" id="msg-filter-status" role="status"></p>
         </div>
@@ -2191,6 +2216,12 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
             <p class="msg-hist-status" id="msg-hist-status" role="status"></p>
             <ol class="threads" id="msg-hist-list"></ol>
             <button class="btn" id="msg-hist-more" type="button" hidden data-i18n>Load more</button>
+          </div>
+        </div>
+        <div class="msg-hist msg-arch" id="msg-arch" hidden>
+          <button class="btn linkish msg-hist-btn" id="msg-arch-btn" type="button" aria-expanded="false" aria-controls="msg-arch-panel"><span id="msg-arch-t" data-i18n>Archived</span></button>
+          <div class="msg-hist-panel" id="msg-arch-panel" role="region" aria-labelledby="msg-arch-btn" hidden>
+            <ol class="threads" id="msg-arch-list"></ol>
           </div>
         </div>
       </div>
@@ -2327,7 +2358,9 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     msgShow: new Set(),          // threads a ?m= link asked for: shown with the recent ones
     msgVisible: new Set(),       // threads on screen (recent and History): the Artifact page follows their replies
     hist: { open: false, to: '', q: '', items: [], replies: new Map(), next: null, loading: false, err: null, count: 20, seq: 0, timer: 0 },
-    msgQ: '', msgTo: '', msgChip: '',  // Messages: search text, session, filter chip ('' | unread | waiting | held)
+    msgQ: '', msgTo: '', msgChip: '', msgFrom: '',  // Messages: search text, session, filter chip (MSG_CHIPS) and sender (senderKey)
+    pin: { items: [], replies: new Map(), asked: new Set(), loading: false },   // board-serve: pinned threads outside the state's window (GET /api/messages?ids=)
+    msgSelect: false, msgSel: new Set(), msgArchOpen: false, msgTriage: null,  // Messages: select mode, selected ids, Archived open, the pending bulk archive ({ids, what})
     allConfirm: null,            // the composer's pending "send to all" ({raw}) until confirmed or changed
     atts: [],                    // the composer's attached images [{name, size, id}] (id null while uploading)
     got: { sessions: false, decisions: false, messages: false, tasks: false, approvals: false, operator: false, consensus: false },
@@ -2722,7 +2755,11 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
         if (focusKey) {
           requestAnimationFrame(() => {
             const t = el.querySelector('[data-focus="' + focusKey + '"]');
-            if (t) { t.focus({ preventScroll: true }); if (typeof t.value === 'string' && t.setSelectionRange) t.setSelectionRange(t.value.length, t.value.length); }
+            if (t) {
+              t.focus({ preventScroll: true });
+              // the caret back at the end of a text field (a checkbox or a select has no caret)
+              if (typeof t.value === 'string' && t.setSelectionRange) { try { t.setSelectionRange(t.value.length, t.value.length); } catch (e) { /* no caret */ } }
+            }
           });
         }
       }
@@ -4827,6 +4864,15 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     if ((S.me && by === S.me) || by === 'you') return tr('you');
     return tr('an editor');
   }
+  // Did this viewer send the thread? The follow-up rule (board-serve's too): the sender compared
+  // case-insensitively, without a board: / cli: prefix; "you" is board-serve's mask of the viewer.
+  const bareBy = (by) => lc(str(by)).replace(/^(board|cli):/, '').trim();
+  function sentByMe(m) {
+    const by = bareBy(m.by);
+    return (!!S.me && by === lc(S.me).trim()) || by === 'you';
+  }
+  // A held message's Release / Decline (guardNote): an owner on board-serve, never the demo.
+  const canReleaseHeld = () => !S.demo && awayEditor() && !!adapter && typeof adapter.releaseMessage === 'function';
   // A message the secret guard held: never relayed. An approver can release a false positive
   // here (local mode), with a second click to confirm; board-serve checks and audits it.
   // The secret guard's reasons (lib/guard.py): known ones are translated, anything else is data.
@@ -4840,7 +4886,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     const box = h('div', { class: 'held', role: 'note' },
       h('strong', { text: tr('Held by the secret guard, not relayed.') }),
       h('span', { text: (m.held_reason ? trKnown(m.held_reason, GUARD_REASONS) : tr('It looks like a request for a secret value')) + '.' }));
-    if (S.demo || !awayEditor() || !adapter || typeof adapter.releaseMessage !== 'function') return box;
+    if (!canReleaseHeld()) return box;
     const rel = h('button', { type: 'button', class: 'btn', text: tr('Release…') });
     const dec = typeof adapter.declineMessage === 'function' ? h('button', { type: 'button', class: 'btn', text: tr('Decline…') }) : null;
     const keepOpen = () => {
@@ -5053,9 +5099,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     // as board-serve: an asker's thread is kind "asker", or an older one (no kind) whose sender is
     // asker-only now (asker_thread); the sender compared case-insensitively, without board:/cli:
     const asker = str(m.kind) === 'asker' || m.asker_thread === true;
-    const by = lc(str(m.by)).replace(/^(board|cli):/, '').trim();
-    const mine = (!!S.me && by === lc(S.me).trim()) || by === 'you';
-    return S.askerOnly ? asker && mine : !asker;
+    return S.askerOnly ? asker && sentByMe(m) : !asker;
   }
   const followUpOpen = (m) => ['relayed', 'replied'].includes(str(m.status));
   // Unsent follow-up text per thread (this page view): a re-render (a new reply, the next poll) keeps it.
@@ -5121,8 +5165,26 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     const relayedTo = listOf(m.relayed_to), routedTo = listOf(m.routed_to);
     const unread = isUnread(m), held = str(m.status) === 'held';
     const triage = str(m.to) === 'triage';
-    const li = h('li', { id: 'thread-' + id, class: 'thread' + (held || unread ? ' pinned' : '') + (unread ? ' unread' : ''), tabindex: '-1' });
+    const mpin = isPinned(m), arch = isArchived(m), sel = S.msgSelect && !arch && S.msgSel.has(id);
+    const li = h('li', { id: 'thread-' + id, class: 'thread' + (held || unread ? ' pinned' : '') + (unread ? ' unread' : '') + (mpin ? ' mpinned' : '') + (sel ? ' selected' : ''), tabindex: '-1' });
     const [fold, syncFold] = foldButton(li, id);
+    // triage (this viewer's, in this browser): select box, pin, archive
+    let selBox = null, pinBtn = null;
+    if (S.msgSelect && !arch) {
+      selBox = h('input', { type: 'checkbox', class: 'thread-sel', 'data-focus': 'sel', checked: sel, 'aria-label': tr('Select the thread to {to}', { to: '@' + (str(m.to) || '?') }) });
+      selBox.addEventListener('change', () => { if (selBox.checked) S.msgSel.add(id); else S.msgSel.delete(id); renderMessages(); });
+    }
+    if (!arch) {
+      pinBtn = h('button', { type: 'button', class: 'thread-pin', 'data-focus': 'pin', text: '📌', 'aria-pressed': mpin ? 'true' : 'false',
+        'aria-label': tr(mpin ? 'Unpin' : 'Pin to the top'), title: tr(mpin ? 'Unpin' : 'Pin to the top'), 'aria-describedby': 'thread-to-' + id });
+      pinBtn.addEventListener('click', () => { setPinned(id, !msgPins.has(id)); renderMessages(); });
+    }
+    const archBtn = h('button', { type: 'button', class: 'btn linkish thread-arch', 'data-focus': 'arch', text: tr(arch ? 'Unarchive' : 'Archive'),
+      'aria-describedby': 'thread-to-' + id });
+    archBtn.addEventListener('click', () => triageCard(m, () => {
+      if (arch) unarchive([m]); else archive([m]);
+      toast(tr(arch ? 'Back in the list.' : 'Archived: it is under Archived at the bottom, and comes back when the thread has news.'));
+    }));
     // routed (a triage message): who BOARD gave it to; else who it was relayed to
     const relayLine = routedTo.length
       ? h('span', { class: 'relay routed' }, tr('Routed by BOARD to {who}', { who: routedTo.join(', ') }), m.routed_at ? ' · ' : '', m.routed_at ? timeEl(m.routed_at) : null)
@@ -5173,7 +5235,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       // session code or sender is cut with an ellipsis (the whole one in the title)
       h('div', { class: 'thread-top' },
         h('span', { class: 'tt tt1' },
-          fold,
+          selBox, fold, pinBtn,
           h('span', { class: 'to', id: toId, text: '→ @' + (str(m.to) || '?'), title: '@' + (str(m.to) || '?') }),
           h('span', { class: 'status ' + str(m.status), text: str(m.status) === 'desk' ? tr('local model') : str(m.status) === 'awaiting_owner' ? tr('waiting for the owner')
             : str(m.status) === 'new' && m.followup && typeof m.followup === 'object' ? tr('follow-up waiting') : str(m.status) || 'new' }),
@@ -5190,7 +5252,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
           nAtts ? h('span', { class: 'ind', text: '📎 ' + nAtts, title: tr('Attached images') }) : null,
           nReplies ? h('span', { class: 'ind', text: '💬 ' + nReplies }) : null,
           relayLine),
-        markBtn, fuBtn, exp)].filter(Boolean));
+        markBtn, fuBtn, archBtn, exp)].filter(Boolean));
     const more = h('div', { class: 'thread-more' }, ...[atts].concat(notes).filter(Boolean));
     li.append(more);
     const fuBox = followUpBox(m);
@@ -5238,13 +5300,13 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     return !!((body && body.scrollHeight > body.clientHeight + 1) || (meta && meta.scrollWidth > meta.clientWidth + 1));
   }
   function syncCards(only) {
-    const lis = only ? [only] : [...document.querySelectorAll('#threads > li.thread, #msg-hist-list > li.thread')];
+    const lis = only ? [only] : [...document.querySelectorAll('#threads > li.thread, #msg-hist-list > li.thread, #msg-arch-list > li.thread')];
     const cuts = lis.map(cardCuts);   // measure every card first, then write: one layout
     lis.forEach((li, i) => { const b = li.querySelector(':scope > .thread-foot > .thread-exp'); if (b && cuts[i] !== null) b.hidden = !cuts[i]; });
   }
   // A card that was cut stays cut at the same size, so a width change is what to watch: the lists.
   const cardsRO = typeof ResizeObserver === 'function' ? new ResizeObserver(() => syncCards()) : null;
-  if (cardsRO) for (const sel of ['#threads', '#msg-hist-list']) { const el = $(sel); if (el) cardsRO.observe(el); }
+  if (cardsRO) for (const sel of ['#threads', '#msg-hist-list', '#msg-arch-list']) { const el = $(sel); if (el) cardsRO.observe(el); }
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => syncCards(), () => {});
   /* --------------------------------------------------------------- reminders */
   // The owner's own alarms (lib/reminders.py; GET/POST /api/reminders). Only the owner (fleet.yaml
@@ -6526,17 +6588,19 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     if (!ok) { try { localStorage.setItem(SEEN_KEY, JSON.stringify(out)); } catch (e) { /* this page view only */ } }
     return out;
   })();
-  const threadReplies = (id) => S.replies.get(id) || S.hist.replies.get(id) || [];
+  const threadReplies = (id) => S.replies.get(id) || S.hist.replies.get(id) || S.pin.replies.get(id) || [];
   // the latest reply to the sender (a follow-up row is the sender's own words, never a "new reply")
   function lastReplyAt(m) { let t = 0; for (const r of threadReplies(str(m.id))) if (str(r.kind) !== 'followup') t = Math.max(t, ts(r.created_at)); return t; }
   function activityOf(m) { return ts(m.last_activity_at) || Math.max(ts(m.created_at), ts(m.released_at), lastReplyAt(m)); }
   function isUnread(m) {
+    if (msgArch.u.has(str(m.id))) return true;   // back from the archive with news (until marked read)
     if (!S.replies.has(str(m.id))) return false;   // only threads of the live window
     const t = lastReplyAt(m);
     return t > Math.max(msgSeen.base, msgSeen.t[str(m.id)] || 0);
   }
   function markRead(list) {
-    for (const m of list) msgSeen.t[str(m.id)] = lastReplyAt(m);
+    for (const m of list) { msgSeen.t[str(m.id)] = lastReplyAt(m); msgArch.u.delete(str(m.id)); }
+    if (list.length) saveArch();
     const keep = new Set(S.messages.map((m) => str(m.id)));
     for (const k of Object.keys(msgSeen.t)) if (!keep.has(k)) delete msgSeen.t[k];
     try { localStorage.setItem(SEEN_KEY, JSON.stringify(msgSeen)); } catch (e) { /* this page view only */ }
@@ -6547,21 +6611,285 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     const hb = $('#msg-hist-btn');
     if (el) el.focus(); else if (!$('#msg-hist').hidden) hb.focus(); else { const hd = $('#h-messages'); hd.setAttribute('tabindex', '-1'); hd.focus(); }
   }
+  /* Triage, per viewer in this browser only: never sent to the server, never seen by another viewer
+     (the note beside Select says so). board-serve and the Artifact db page store it the same way:
+       switchboard.msgPins      {ids: [...]}, newest last, at most MSG_PIN_MAX (the oldest pin dropped)
+       switchboard.msgArchived  {t: {id: [archived_at ms, status then]}, u: [ids back from the archive,
+                                unread]}, at most MSG_ARCH_MAX (the oldest archived dropped)
+     Storage blocked (getItem / setItem throw, or it is full): this page view only. A value that is
+     not what the page wrote (bad JSON, another shape) is read as empty and overwritten on the next
+     change; it does not mean storage is blocked.
+     Where an archived thread's news comes from differs: board-serve sends every thread of its window
+     with last_activity_at and its replies, so a reply or a status change brings it back. The Artifact
+     db page follows replies only for the latest MSG_WINDOW threads and the ones on screen: an
+     archived thread older than that comes back on a change to its own message document (its status,
+     a relay), not on a reply alone. */
+  const PIN_KEY = 'switchboard.msgPins', ARCH_KEY = 'switchboard.msgArchived', MSG_PIN_MAX = 200, MSG_ARCH_MAX = 500;
+  const MSG_ID_RE = /^m-[0-9]+-[a-z0-9]+$/;
+  let triageStored = true;
+  function triageLoad(key) {
+    let raw = null;
+    try { raw = localStorage.getItem(key); } catch (e) { triageStored = false; return null; }
+    try { return JSON.parse(raw || 'null'); } catch (e) { return null; }   // not ours: read as empty
+  }
+  function triageSave(key, v) {
+    try { localStorage.setItem(key, JSON.stringify(v)); } catch (e) { triageStored = false; }
+  }
+  const msgPins = (() => {
+    const v = triageLoad(PIN_KEY);
+    return new Set(v && Array.isArray(v.ids) ? v.ids.filter((k) => typeof k === 'string' && MSG_ID_RE.test(k)).slice(-MSG_PIN_MAX) : []);
+  })();
+  // Over MSG_PIN_MAX the oldest pin is dropped (that thread just loses its pin). A pin of a thread
+  // that left the board stays until it is the oldest: the cap is what clears those.
+  function savePins() {
+    while (msgPins.size > MSG_PIN_MAX) msgPins.delete(msgPins.values().next().value);
+    triageSave(PIN_KEY, { ids: [...msgPins] });
+  }
+  function setPinned(id, on) { msgPins.delete(id); if (on) msgPins.add(id); savePins(); }
+  const isPinned = (m) => msgPins.has(str(m.id));
+  const msgArch = (() => {
+    const v = triageLoad(ARCH_KEY), t = new Map(), u = new Set();
+    const rows = v && v.t && typeof v.t === 'object' ? Object.entries(v.t) : [];
+    const ok = rows.filter(([k, x]) => MSG_ID_RE.test(k) && Array.isArray(x) && Number.isFinite(x[0]))
+      .sort((a, b) => a[1][0] - b[1][0]).slice(-MSG_ARCH_MAX);
+    for (const [k, x] of ok) t.set(k, [x[0], typeof x[1] === 'string' ? x[1].slice(0, 40) : '']);
+    if (v && Array.isArray(v.u)) for (const k of v.u) if (typeof k === 'string' && MSG_ID_RE.test(k)) u.add(k);
+    return { t, u };
+  })();
+  // Over MSG_ARCH_MAX the oldest archived threads are dropped: such a thread is simply back in the
+  // list, not marked unread (nothing new happened). Threads that left the board stay archived until
+  // they are the oldest: the cap is what clears those.
+  function saveArch() {
+    const rows = [...msgArch.t].sort((a, b) => a[1][0] - b[1][0]).slice(-MSG_ARCH_MAX);
+    msgArch.t = new Map(rows);
+    triageSave(ARCH_KEY, { t: Object.fromEntries(rows), u: [...msgArch.u].slice(-MSG_ARCH_MAX) });
+  }
+  // News for an archived thread: a reply or follow-up, a relay, a route, a release, a decline, the
+  // thread's latest activity (board-serve's last_activity_at), or another status (compared below).
+  function archActivity(m) {
+    let t = Math.max(activityOf(m), ts(m.relayed_at), ts(m.routed_at), ts(m.released_at), ts(m.declined_at), ts(m.away_at),
+      ts(m.followup && typeof m.followup === 'object' ? m.followup.at : 0));
+    for (const r of threadReplies(str(m.id))) t = Math.max(t, ts(r.created_at));
+    return t;
+  }
+  // One record per thread, the freshest: History's pages (S.hist.items, fetched once, never updated
+  // by the live feed and kept after History closes) first, then the pinned threads fetched by id
+  // (S.pin.items, fetched when a pin needs them), the live window (S.messages) over both.
+  function latestById() {
+    const out = new Map();
+    for (const m of S.hist.items) out.set(str(m.id), m);
+    for (const m of S.pin.items) out.set(str(m.id), m);
+    for (const m of S.messages) out.set(str(m.id), m);
+    return out;
+  }
+  // board-serve: a pinned thread the state's window does not carry (older than its latest 20) is
+  // fetched by id (GET /api/messages?ids=, at most MSG_PIN_MAX): once per id, when the pin is set or
+  // the page loads, never polled. A new reply brings the thread back into the window (its activity
+  // is the latest), and S.messages wins from then on. A change that only touches its status (a
+  // relay, a decline) does not: the card shows the status it had when it was fetched until the page
+  // is reloaded (acceptable without polling). An id the server does not return (gone from the
+  // board) is not asked again in this view.
+  // The Artifact db page has no such route: a pin works on the threads it holds (the latest
+  // MSG_WINDOW and the ones on screen).
+  function pinSync() {
+    if (!isLocal() || S.demo || S.mode !== 'live' || !S.got.messages || S.pin.loading || !adapter || typeof adapter.messageHistory !== 'function') return;
+    const have = new Set(S.messages.concat(S.pin.items).map((m) => str(m.id)));
+    const want = [...msgPins].filter((id) => !have.has(id) && !S.pin.asked.has(id)).slice(-MSG_PIN_MAX);
+    if (!want.length) return;
+    for (const id of want) S.pin.asked.add(id);
+    S.pin.loading = true;
+    adapter.messageHistory('ids=' + want.join(',')).then((j) => {
+      const got = Array.isArray(j.messages) ? j.messages.filter((m) => m && typeof m === 'object' && msgPins.has(str(m.id))) : [];
+      const ids = new Set(got.map((m) => str(m.id)));
+      S.pin.items = S.pin.items.filter((m) => !ids.has(str(m.id))).concat(got);
+      if (j.replies && typeof j.replies === 'object') for (const [k, x] of Object.entries(j.replies)) if (ids.has(k) && Array.isArray(x)) S.pin.replies.set(k, x.filter((r) => r && typeof r === 'object'));
+    }, () => { /* the pins stay; the threads the page has still show */ }).finally(() => { S.pin.loading = false; renderMessages(); });
+  }
+  // archived_at: the thread's own latest activity when the page has its replies (server times only,
+  // so this browser's clock never matters); when they have not loaded yet (the Artifact db page, a
+  // thread outside the followed window), this browser's now, so replies that load after the click
+  // never bring it straight back. board-serve sends a thread's replies with the thread itself (the
+  // state, a History page, GET /api/messages?ids=), only for threads that have some: any record it
+  // served counts as loaded. The status is the freshest record's, never a History snapshot's.
+  function archive(list) {
+    const now = Date.now(), latest = latestById();
+    for (const x of list) {
+      const id = str(x.id), m = latest.get(id) || x;
+      const loaded = isLocal() ? latest.has(id) : S.replies.has(id);
+      msgArch.t.set(id, [loaded ? archActivity(m) : Math.max(now, archActivity(m)), str(m.status)]);
+      msgArch.u.delete(id); msgPins.delete(id); S.msgSel.delete(id); S.msgShow.delete(id);
+    }
+    savePins(); saveArch();
+  }
+  function unarchive(list) { for (const m of list) msgArch.t.delete(str(m.id)); saveArch(); }
+  const isArchived = (m) => msgArch.t.has(str(m.id));
+  // An archived thread with news comes back to the list, as unread.
+  function archiveSweep(latest) {
+    let back = false;
+    for (const m of latest.values()) {
+      const id = str(m.id), a = msgArch.t.get(id);
+      if (!a || (archActivity(m) <= a[0] && str(m.status) === a[1])) continue;
+      msgArch.t.delete(id); msgArch.u.add(id); back = true;
+    }
+    if (back) saveArch();
+  }
+  const triageSig = (m) => '|' + isPinned(m) + isArchived(m) + S.msgSelect + S.msgSel.has(str(m.id));
+  // Manually pinned threads first (newest activity first among them), then the rest as before.
+  const pinFirst = (list) => list.filter(isPinned).concat(list.filter((m) => !isPinned(m)));
   function msgViews() {
-    const all = S.messages.slice().sort((a, b) => activityOf(b) - activityOf(a) || (str(b.id) > str(a.id) ? 1 : str(b.id) < str(a.id) ? -1 : 0));
-    const top = new Set(all.slice(0, MSG_RECENT).map((m) => str(m.id)));
-    const pinned = (m) => str(m.status) === 'held' || isUnread(m) || S.msgShow.has(str(m.id));
-    const shown = all.filter((m) => top.has(str(m.id)) || pinned(m));   // newest first, pinned ones in their place
-    const total = all.length + (isLocal() ? S.messagesOlder : 0);
-    return { all, shown, ids: new Set(shown.map((m) => str(m.id))), older: Math.max(0, total - shown.length), total,
-      boundary: all.length >= MSG_RECENT ? all[MSG_RECENT - 1] : null, unread: all.filter(isUnread) };
+    const latest = latestById();
+    archiveSweep(latest);
+    // the live window, and the pinned threads fetched by id that it does not carry (board-serve)
+    const inWin = new Set(S.messages.map((m) => str(m.id)));
+    const extra = S.pin.items.filter((m) => isPinned(m) && !inWin.has(str(m.id)));
+    const every = S.messages.concat(extra).sort((a, b) => activityOf(b) - activityOf(a) || (str(b.id) > str(a.id) ? 1 : str(b.id) < str(a.id) ? -1 : 0));
+    const all = every.filter((m) => !isArchived(m));
+    const archived = [...latest.values()].filter(isArchived).sort((a, b) => activityOf(b) - activityOf(a));
+    // the latest 5 and History's cursor come from the live window only: a pinned old thread fetched
+    // by id is never "recent", and History's next page must start right after the window's 5th
+    // (never after that old thread, which would skip every thread in between)
+    const win = all.filter((m) => inWin.has(str(m.id)));
+    const latest5 = win.slice(0, MSG_RECENT);
+    const top = new Set(latest5.map((m) => str(m.id)));
+    // History's cursor: the oldest of those 5 that is not held. The state carries every held thread
+    // however old (message_window): with fewer than 5 others left (the rest archived), an old held
+    // one is among the 5, and as the cursor it would skip every thread between the window and it.
+    // Held ones are shown anyway (auto, below); one History's page brings back is left out there.
+    const cursor = latest5.filter((m) => str(m.status) !== 'held').pop() || null;
+    const auto = (m) => str(m.status) === 'held' || isUnread(m) || S.msgShow.has(str(m.id));
+    // newest first, held / unread / linked ones in their place; pinned ones on top
+    const shown = pinFirst(all.filter((m) => top.has(str(m.id)) || auto(m) || isPinned(m)));
+    // the fetched pins are among the state's older threads (messages_older): not counted twice
+    const total = all.length + (isLocal() ? Math.max(0, S.messagesOlder - extra.length) : 0);
+    return { all, shown, archived, ids: new Set(shown.map((m) => str(m.id))), older: Math.max(0, total - shown.length), total,
+      boundary: cursor, unread: all.filter(isUnread) };
   }
   // Find messages: the search, session and chips filter the threads this page has (the state's
   // latest 20 and every held one; the Artifact page: what the db feed holds). While one is on, every
   // loaded thread that matches is listed, not just the latest 5; on board-serve the same text and
   // session go to History, which searches the older threads page by page (GET /api/messages).
-  const MSG_CHIPS = [['unread', 'Unread'], ['waiting', 'Awaiting reply'], ['held', 'Held']];
-  const msgFilterOn = () => !!(S.msgQ.trim() || S.msgTo || S.msgChip);
+  // One chip at a time (as before): the sender and session pickers and the search already combine
+  // with it, and one chip keeps each count exact for what clicking it shows. A chip with no thread
+  // hides unless it is on, except the ones a viewer looks for by name (Unread, Awaiting reply,
+  // Waiting on me, Sent by me).
+  const MSG_CHIPS = [['unread', 'Unread'], ['waiting', 'Awaiting reply'], ['needs', 'Waiting on me'], ['mine', 'Sent by me'],
+    ['held', 'Held'], ['replied', 'Replied'], ['relayed', 'Relayed'], ['declined', 'Declined']];
+  const MSG_CHIPS_KEEP = new Set(['unread', 'waiting', 'needs', 'mine']);
+  const msgFilterOn = () => !!(S.msgQ.trim() || S.msgTo || S.msgChip || S.msgFrom);
+  // "Waiting on me": the threads that wait on this viewer, from the fields the page already shows:
+  //   - held (the secret guard stopped it) and this viewer may Release / Decline it: canReleaseHeld,
+  //     guardNote's own test (an owner on board-serve; board-serve checks it again);
+  //   - awaiting_owner with an owner's call that is a decision (owner_call.fyi is not true; a missing
+  //     owner_call counts as one) and this viewer answers decisions: an approver (approverState) or
+  //     an owner. When the owner's call has a decision card on this page (S.decisions, by
+  //     owner_call.decision), that card's rule decides instead: an open card only, and a production
+  //     one (gate or stage "production", board-serve's is_production) only for a release manager
+  //     (rmState: release managers, else approvers, as board-serve's allowed_ids);
+  //   - an asker's work request the desk put to the owner (desk.forward "pending") and this viewer is
+  //     an owner (awayEditor: the one who forwards it).
+  // Never for someone who answers nothing (canAnswer: askers, readers, a read-only page). Anything
+  // else (a reply to read, a thread to follow up) is Unread or Sent by me, not this.
+  //   Held and the four-eyes rule: board-serve refuses an owner releasing their own message when the
+  //   board has more than one owner (self_release_refused). The page is never told how many owners
+  //   there are, so a held message the viewer sent still counts; with one owner (or `local`) the
+  //   viewer may release it, and that is the usual case.
+  function needsMe(m) {
+    if (!canAnswer()) return false;   // askers, readers, a read-only page
+    const st = str(m.status);
+    if (st === 'held') return canReleaseHeld();
+    if (st === 'awaiting_owner') {
+      const oc = m.owner_call && typeof m.owner_call === 'object' ? m.owner_call : null;
+      if (oc && oc.fyi === true) return false;
+      // the decisions not loaded yet: wait for the card (a production one may not be this viewer's)
+      if (oc && oc.decision && !S.demo && !S.got.decisions) return false;
+      const d = oc && oc.decision ? S.decisions.find((x) => str(x.id) === str(oc.decision)) : null;
+      // an owner always may: the card waits for the owner, who can mark it noted (canNote, board-serve's
+      // noted() checks is_owner only), whatever the decision's gate
+      if (d) return isOpen(d) && ((prodDecision(d) ? rmState() === true : approverState() === true) || (!!adapter && canNote()));
+      return approverState() === true || awayEditor();
+    }
+    const d = m.desk && typeof m.desk === 'object' ? m.desk : null;
+    return !!d && str(d.forward) === 'pending' && awayEditor();
+  }
+  // board-serve's is_production: gate or stage, trimmed and lowercased, is "production". Not
+  // isProdGate: that one is for display and also takes aliases (prod, release, production-gate,
+  // the stage index), which board-serve's allowed_ids does not treat as production.
+  const prodDecision = (d) => ['gate', 'stage'].some((k) => lc(d[k]).trim() === 'production');
+  // May this viewer answer a production decision? true / false, null while unknown. board-serve:
+  // GET /api/me's effective roles (release managers, else approvers); elsewhere the operator's lists.
+  function rmState() {
+    if (S.demo || !isLocal()) { const r = rolesFor(S.me); return r ? r.includes('release_manager') : null; }
+    return P.me && Array.isArray(P.me.roles) ? P.me.roles.map(str).includes('release_manager') : null;
+  }
+  // Waiting on me shows only to someone who could act on a thread at all (never an asker or a reader).
+  const mayAct = () => canAnswer() && (approverState() === true || rmState() === true || canReleaseHeld());
+  // The sender picker: a key per sender that never puts an email in the address bar (an email
+  // becomes "mail-" and a short hash of it) and a label that never shows one (chainPerson's words: a
+  // role, a session, "you"; an email an owner sees becomes its first letter and its domain).
+  function senderKey(by) {
+    const v = bareBy(by);
+    if (!v) return '';
+    if (v === 'you' || (!!S.me && v === lc(S.me).trim())) return 'you';
+    // an email, or anything that would not go into the address bar as it is (another script, a
+    // character outside the sender pattern, too long): a hash of the whole value, never a piece of it
+    // (a value that already looks like such a hash is hashed too, so the two never collide)
+    if (v.includes('@') || !MSG_FROM_RE.test(v) || /^(id|mail)-[0-9a-f]{8}$/.test(v)) {
+      let x = 0x811c9dc5;
+      for (const c of v) x = Math.imul(x ^ c.codePointAt(0), 0x01000193) >>> 0;
+      return (v.includes('@') ? 'mail-' : 'id-') + x.toString(16).padStart(8, '0');
+    }
+    return v;
+  }
+  function senderLabel(by) {
+    if (senderKey(by) === 'you') return tr('you');
+    const p = chainPerson(by, new Set());
+    return p.includes('@') ? p.charAt(0) + '…@' + p.split('@').pop() : p;
+  }
+  function senderOptions(list) {
+    const byKey = new Map();
+    for (const m of list) { const k = senderKey(m.by); if (k && !byKey.has(k)) byKey.set(k, senderLabel(m.by)); }
+    const rows = [...byKey].sort((a, b) => (b[0] === 'you') - (a[0] === 'you') || a[1].localeCompare(b[1]) || a[0].localeCompare(b[0]));
+    const n = new Map();
+    // two senders that read the same ("an editor") stay two choices
+    const out = rows.map(([k, label]) => { const i = (n.get(label) || 0) + 1; n.set(label, i); return [k, i > 1 ? label + ' (' + i + ')' : label]; });
+    return [['', tr('All senders')]].concat(out);
+  }
+  // The filters live in the address bar (#messages?chip=mine&from=you&to=WEB&q=…), so a reload or a
+  // link to oneself keeps them. Only known values are taken: a chip of MSG_CHIPS, a session code, a
+  // sender key, a search of at most 200 characters without control characters (always shown as text,
+  // never as markup); anything else is ignored.
+  const MSG_HASH = 'messages?';
+  const MSG_FROM_RE = /^[a-z0-9][a-z0-9 ._:-]{0,79}$/;
+  function msgHashParse(raw) {
+    if (!raw.startsWith(MSG_HASH)) return null;
+    let p;
+    try { p = new URLSearchParams(raw.slice(MSG_HASH.length)); } catch (e) { return null; }
+    const g = (k) => str(p.get(k));
+    const chip = g('chip'), to = g('to'), from = g('from');
+    return { chip: MSG_CHIPS.some((c) => c[0] === chip) ? chip : '', to: DLOG_CODE_RE.test(to) ? to : '',
+      from: MSG_FROM_RE.test(from) ? from : '', q: g('q').replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 200) };
+  }
+  function msgHashWrite() {
+    const p = new URLSearchParams();
+    if (S.msgChip) p.set('chip', S.msgChip);
+    if (S.msgFrom) p.set('from', S.msgFrom);
+    if (S.msgTo) p.set('to', S.msgTo);
+    if (S.msgQ.trim()) p.set('q', S.msgQ.trim().slice(0, 200));
+    const cur = location.hash.slice(1), qs = p.toString();
+    const next = qs ? MSG_HASH + qs : cur.startsWith(MSG_HASH) ? 'messages' : null;
+    if (next === null || next === cur) return;
+    try { history.replaceState(history.state, '', location.pathname + location.search + '#' + next); } catch (e) { /* a sandboxed frame may refuse */ }
+  }
+  function msgHashApply(f) {
+    S.msgChip = f.chip; S.msgTo = f.to; S.msgFrom = f.from; S.msgQ = f.q;
+    $('#msg-q').value = f.q;
+    msgToHistory();
+  }
+  function clearMsgFilters() {
+    S.msgChip = ''; S.msgTo = ''; S.msgFrom = ''; S.msgQ = '';
+    $('#msg-q').value = '';
+    msgToHistory(); msgHashWrite(); renderMessages();
+  }
   function sessionsOf(m) {
     return [m.to].concat(listOf(m.relayed_to), listOf(m.routed_to), threadReplies(str(m.id)).map((r) => r.from)).map(str).filter(Boolean);
   }
@@ -6570,10 +6898,14 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     if (chip === 'unread') return isUnread(m);
     if (chip === 'held') return st === 'held';
     if (chip === 'waiting') return ((st === 'new' || st === 'relayed') && !threadReplies(str(m.id)).length) || st === 'awaiting_owner';
+    if (chip === 'replied' || chip === 'relayed' || chip === 'declined') return st === chip;
+    if (chip === 'mine') return sentByMe(m);
+    if (chip === 'needs') return needsMe(m);
     return true;
   }
   function msgMatch(m) {
     if (S.msgTo && !sessionsOf(m).includes(S.msgTo)) return false;
+    if (S.msgFrom && senderKey(m.by) !== S.msgFrom) return false;
     if (S.msgChip && !chipMatch(m, S.msgChip)) return false;
     const q = lc(S.msgQ).trim();
     if (!q) return true;
@@ -6599,12 +6931,13 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     const tools = $('#msg-tools'), on = msgFilterOn();
     tools.hidden = !v.total && !on;
     if (tools.hidden) return;
-    fillSelect($('#msg-to'), sessionOptions(v.all.flatMap(sessionsOf)), S.msgTo);
+    fillSelect($('#msg-to'), sessionOptions(v.all.flatMap(sessionsOf).concat(S.msgTo ? [S.msgTo] : [])), S.msgTo);
+    fillSelect($('#msg-from'), v.senders, S.msgFrom);
     const box = $('#msg-chips');
     if (!box.children.length) {
       for (const [k] of MSG_CHIPS) {
         const b = h('button', { type: 'button', class: 'fchip', 'data-chip': k, 'aria-pressed': 'false' });
-        b.addEventListener('click', () => { S.msgChip = S.msgChip === k ? '' : k; renderMessages(); });
+        b.addEventListener('click', () => { S.msgChip = S.msgChip === k ? '' : k; msgHashWrite(); renderMessages(); });
         box.append(b);
       }
     }
@@ -6612,21 +6945,107 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       const k = b.dataset.chip, n = v.all.filter((m) => chipMatch(m, k)).length;
       b.textContent = tr(MSG_CHIPS.find((c) => c[0] === k)[1]) + ' · ' + n;
       b.setAttribute('aria-pressed', S.msgChip === k ? 'true' : 'false');
-      b.hidden = k === 'held' && !n && S.msgChip !== k;
+      b.hidden = (k === 'needs' ? !mayAct() && !n : !MSG_CHIPS_KEEP.has(k) && !n) && S.msgChip !== k;
     }
+    renderTriageBar(v);
     $('#msg-filter-status').textContent = !on ? ''
       : tr('{n} of the {total} loaded threads match.', { n: list.length, total: v.all.length })
         + (v.older ? ' ' + tr('History searches the older ones.') : '');
   }
+  // Select, Archive selected, Archive all replied (pinned ones stay), and the note that all of it
+  // is this browser's own. A bulk archive asks first, in the page (never confirm()).
+  const repliedToArchive = (v) => v.all.filter((m) => str(m.status) === 'replied' && !isPinned(m));
+  function renderTriageBar(v) {
+    const sb = $('#msg-select');
+    sb.textContent = tr(S.msgSelect ? 'Done selecting' : 'Select');
+    const as = $('#msg-arch-sel');
+    as.hidden = !S.msgSelect;
+    as.disabled = !S.msgSel.size;
+    as.textContent = tr('Archive selected ({n})', { n: S.msgSel.size });
+    const nr = repliedToArchive(v).length, ar = $('#msg-arch-replied');
+    ar.hidden = !nr;
+    ar.textContent = tr('Archive all replied ({n})', { n: nr });
+    $('#msg-local-note').textContent = tr(triageStored ? 'Pins and the archive are kept in this browser only, for you: another device or clearing site data loses them.'
+      : 'This browser blocks storage: pins and the archive last until you leave this page.');
+    const c = $('#msg-triage-confirm'), t = S.msgTriage;
+    c.hidden = !t;
+    if (t) {
+      const one = t.ids.length === 1;
+      $('#msg-triage-q').textContent = tr(t.what === 'replied'
+        ? (one ? 'Archive 1 replied thread? Pinned ones stay. It moves to Archived at the bottom, for you in this browser only; it comes back when the thread has news.'
+          : 'Archive {n} replied threads? Pinned ones stay. They move to Archived at the bottom, for you in this browser only; a thread with news comes back.')
+        : (one ? 'Archive 1 thread? It moves to Archived at the bottom, for you in this browser only; it comes back when the thread has news.'
+          : 'Archive {n} threads? They move to Archived at the bottom, for you in this browser only; a thread with news comes back.'), { n: t.ids.length });
+      $('#msg-triage-yes').textContent = tr('Archive {n}', { n: t.ids.length });
+    }
+  }
+  function openTriage(ids, what) {
+    if (!ids.length) return;
+    S.msgTriage = { ids, what };
+    renderMessages();
+    $('#msg-triage-yes').focus();
+  }
+  function closeTriage(back) { S.msgTriage = null; renderMessages(); if (back && !back.hidden) back.focus(); else $('#msg-select').focus(); }
+  $('#msg-select').addEventListener('click', () => {
+    S.msgSelect = !S.msgSelect;
+    if (!S.msgSelect) { S.msgSel.clear(); S.msgTriage = null; }
+    renderMessages();
+  });
+  $('#msg-arch-sel').addEventListener('click', () => openTriage([...S.msgSel], 'sel'));
+  $('#msg-arch-replied').addEventListener('click', () => openTriage(repliedToArchive(msgViews()).map((m) => str(m.id)), 'replied'));
+  $('#msg-triage-cancel').addEventListener('click', () => closeTriage(S.msgTriage && S.msgTriage.what === 'replied' ? $('#msg-arch-replied') : $('#msg-arch-sel')));
+  $('#msg-triage-confirm').addEventListener('keydown', (e) => { if (e.key === 'Escape' && S.msgTriage) { e.preventDefault(); $('#msg-triage-cancel').click(); } });
+  $('#msg-triage-yes').addEventListener('click', () => {
+    const t = S.msgTriage;
+    if (!t) return;
+    const latest = latestById(), list = t.ids.map((id) => latest.get(id)).filter(Boolean);
+    archive(list);
+    S.msgTriage = null; S.msgSel.clear();
+    toast(tr(list.length === 1 ? '1 thread archived.' : '{n} threads archived.', { n: list.length }));
+    renderMessages();
+    $('#msg-select').focus();
+  });
+  // One card's Pin / Archive / Unarchive: the focus goes on to the next card (the card itself may leave the list).
+  function triageCard(m, fn) {
+    const li = document.getElementById('thread-' + str(m.id));
+    const next = li && (li.nextElementSibling || li.previousElementSibling);
+    fn();
+    renderMessages();
+    const again = document.getElementById('thread-' + str(m.id));
+    if (again && again.isConnected && li && again.parentElement === li.parentElement) return;
+    if (next && next.isConnected) next.focus();
+    else { const hd = $('#h-messages'); hd.setAttribute('tabindex', '-1'); hd.focus(); }
+  }
+  function renderArchived(v) {
+    const box = $('#msg-arch'), n = v.archived.length;
+    box.hidden = !n;
+    if (!n) S.msgArchOpen = false;
+    $('#msg-arch-t').textContent = tr('Archived ({n})', { n });
+    $('#msg-arch-btn').setAttribute('aria-expanded', S.msgArchOpen ? 'true' : 'false');
+    $('#msg-arch-panel').hidden = !S.msgArchOpen;
+    const items = S.msgArchOpen ? v.archived : [];
+    reconcile($('#msg-arch-list'), items, (m) => m.id, (m) => JSON.stringify(m) + JSON.stringify(threadReplies(str(m.id))) + (S.me || '') + isFolded(m) + cardOpen(m) + triageSig(m), buildThread);
+    for (const m of items) S.msgVisible.add(str(m.id));
+  }
+  $('#msg-arch-btn').addEventListener('click', () => { S.msgArchOpen = !S.msgArchOpen; renderMessages(); });
   function renderMessages() {
-    const v = msgViews(), filtering = msgFilterOn(), list = filtering ? v.all.filter(msgMatch) : v.shown;
+    const v = msgViews();
+    v.senders = senderOptions(v.all.concat(v.archived));
+    // a sender from the address bar that no loaded thread has: dropped once the threads are in,
+    // before anything is drawn (no flash of "No messages match.")
+    if (S.msgFrom && !v.senders.some((o) => o[0] === S.msgFrom) && (S.demo || S.got.messages)) { S.msgFrom = ''; msgHashWrite(); }
+    const filtering = msgFilterOn(), list = filtering ? pinFirst(v.all.filter(msgMatch)) : v.shown;
     $('#nav-msg').textContent = v.total;
     $('#nav-msg').classList.toggle('hot', v.unread.length > 0);
     renderMsgTools(v, list);
     const e = $('#msg-empty');
     e.hidden = list.length > 0;
     e.textContent = '';
-    if (filtering && v.all.length) e.append(h('strong', { text: tr('No loaded threads match.') }), tr(v.older ? 'Open History to search the older ones.' : 'Clear the search or the filter to see every thread.'));
+    if (filtering && v.all.length) {
+      const clr = h('button', { type: 'button', class: 'btn msg-empty-clear', text: tr('Clear filters') });
+      clr.addEventListener('click', () => { clearMsgFilters(); $('#msg-q').focus(); });
+      e.append(h('strong', { text: tr('No messages match.') }), tr(v.older ? 'Open History to search the older ones.' : 'Clear the search or the filter to see every thread.'), h('div', null, clr));
+    }
     else if (S.mode === 'connecting' || (S.mode === 'live' && !S.got.messages)) e.append(h('strong', { text: tr('Loading messages…') }));
     else if (S.mode === 'offline') e.append(h('strong', { text: tr('No board data.') }), tr('Threads appear here once the page can reach the board.'));
     else e.append(h('strong', { text: tr('No messages yet.') }), tr(canMessage() ? 'Type @ and a session code to send the first one.' : 'Messages that editors send to sessions appear here.'));
@@ -6638,14 +7057,23 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       all.addEventListener('click', () => markRead(v.unread));
       un.append(h('span', { text: tr('{n} threads have new replies.', { n: v.unread.length }) }), all);
     }
-    reconcile($('#threads'), list, (m) => m.id, (m) => JSON.stringify(m) + JSON.stringify(threadReplies(str(m.id))) + (S.me || '') + isUnread(m) + isFolded(m) + cardOpen(m), buildThread);
-    syncCards();
+    reconcile($('#threads'), list, (m) => m.id, (m) => JSON.stringify(m) + JSON.stringify(threadReplies(str(m.id))) + (S.me || '') + isUnread(m) + isFolded(m) + cardOpen(m) + triageSig(m), buildThread);
     const was = [...S.msgVisible].join();
     S.msgVisible = new Set(list.map((m) => str(m.id)));
     // History never repeats a thread listed above (a search lists more than the latest 5)
     if (filtering) for (const m of list) v.ids.add(str(m.id));
     renderHistory(v);
+    renderArchived(v);
+    syncCards();
+    // Archive selected covers only cards on screen now (the list, an open History): a selected
+    // thread that left (archived, unpinned, History closed, gone from the board) is dropped
+    const onScreen = new Set([...document.querySelectorAll('#threads > li.thread, #msg-hist:not([hidden]) #msg-hist-panel:not([hidden]) #msg-hist-list > li.thread')]
+      .map((li) => li.id.replace('thread-', '')));
+    const before = S.msgSel.size;
+    for (const id of [...S.msgSel]) if (!onScreen.has(id)) S.msgSel.delete(id);
+    if (S.msgSel.size !== before && !$('#msg-tools').hidden) renderTriageBar(v);
     if (!isLocal() && !S.demo && [...S.msgVisible].join() !== was) syncReplySubs();
+    pinSync();
     const ok = canMessage();
     $('#composer').hidden = !ok;
     $('#msg-atts-row').hidden = !canAttach();
@@ -6694,7 +7122,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     }
     sel.value = H.to;
     let items, more;
-    if (isLocal()) { items = H.items.filter((m) => !v.ids.has(str(m.id))); more = !!H.next; }
+    if (isLocal()) { items = H.items.filter((m) => !v.ids.has(str(m.id)) && !isArchived(m)); more = !!H.next; }
     else {
       const top = new Set(v.all.slice(0, MSG_RECENT).map((m) => str(m.id)));
       const pool = v.all.filter((m) => !v.ids.has(str(m.id)) && !top.has(str(m.id)) && histMatch(m, H.to, lc(H.q).trim()));
@@ -6705,8 +7133,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       : H.loading && !items.length ? tr('Loading…')
       : !items.length ? tr(H.to || H.q.trim() ? 'No older threads match.' : 'No older threads.')
       : tr('Showing {n} older threads.', { n: items.length });
-    reconcile($('#msg-hist-list'), items, (m) => m.id, (m) => JSON.stringify(m) + JSON.stringify(threadReplies(str(m.id))) + (S.me || '') + isFolded(m) + cardOpen(m), buildThread);
-    syncCards();
+    reconcile($('#msg-hist-list'), items, (m) => m.id, (m) => JSON.stringify(m) + JSON.stringify(threadReplies(str(m.id))) + (S.me || '') + isFolded(m) + cardOpen(m) + triageSig(m), buildThread);
     for (const m of items) S.msgVisible.add(str(m.id));
     const mb = $('#msg-hist-more');
     mb.hidden = !more; mb.disabled = H.loading;
@@ -6754,10 +7181,14 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     $('#msg-hist-q').value = H.q;
     if (H.open) { clearTimeout(H.timer); H.timer = setTimeout(histReload, isLocal() ? 250 : 0); }
   }
-  $('#msg-q').addEventListener('input', (e) => { S.msgQ = e.target.value.slice(0, 200); msgToHistory(); renderMessages(); });
-  $('#msg-to').addEventListener('change', (e) => { S.msgTo = e.target.value; msgToHistory(); renderMessages(); });
+  $('#msg-q').addEventListener('input', (e) => { S.msgQ = e.target.value.slice(0, 200); msgToHistory(); msgHashWrite(); renderMessages(); });
+  $('#msg-to').addEventListener('change', (e) => { S.msgTo = e.target.value; msgToHistory(); msgHashWrite(); renderMessages(); });
+  $('#msg-from').addEventListener('change', (e) => { S.msgFrom = MSG_FROM_RE.test(e.target.value) ? e.target.value : ''; msgHashWrite(); renderMessages(); });
+  // opened (or re-pointed) with #messages?…: those filters
+  { const f = msgHashParse(location.hash.slice(1)); if (f) msgHashApply(f); }
+  window.addEventListener('hashchange', () => { const f = msgHashParse(location.hash.slice(1)); if (f) { msgHashApply(f); renderMessages(); } });
   $('#msg-fold-all').addEventListener('click', () => {
-    setFolded([...document.querySelectorAll('#threads > li.thread, #msg-hist-list > li.thread')].map((li) => li.id.replace('thread-', '')), true);
+    setFolded([...document.querySelectorAll('#threads > li.thread, #msg-hist-list > li.thread, #msg-arch-list > li.thread')].map((li) => li.id.replace('thread-', '')), true);
     renderMessages();
   });
   $('#msg-unfold-all').addEventListener('click', () => { msgFolded.clear(); saveFolded(); renderMessages(); });
@@ -8689,7 +9120,11 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   function ofGo(param, id) {
     const k = LINKS.find((x) => x.param === param);
     if (!k || !k.re.test(id)) return;
-    if (param === 'm' && S.messages.some((m) => str(m.id) === id)) { S.msgShow.add(id); S.msgOpen.add(id); renderMessages(); }
+    if (param === 'm' && S.messages.some((m) => str(m.id) === id)) {
+      const lm = S.messages.find((m) => str(m.id) === id);
+      if (isArchived(lm)) unarchive([lm]);   // asked for by name: back in the list
+      S.msgShow.add(id); S.msgOpen.add(id); renderMessages();
+    }
     const card = document.getElementById(k.el + id);
     // The card takes the focus; with no card the focus goes back to the character first, so a
     // notice leaves it there and a chain drawer opened from here goes back there (never <body>).
@@ -8884,7 +9319,11 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     // Wait for that feed (and, for a decision, for the viewer's rights: the answer controls).
     if (!S.demo && !(S.mode === 'live' && S.got[k.feed] && (k.feed !== 'decisions' || S.userReady))) return;
     linked = null;
-    if (k.feed === 'messages' && S.messages.some((m) => str(m.id) === id)) { S.msgShow.add(id); S.msgOpen.add(id); renderMessages(); }
+    if (k.feed === 'messages' && S.messages.some((m) => str(m.id) === id)) {
+      const lm = S.messages.find((m) => str(m.id) === id);
+      if (isArchived(lm)) unarchive([lm]);   // a link to it: back in the list
+      S.msgShow.add(id); S.msgOpen.add(id); renderMessages();
+    }
     try {
       const u = new URL(location.href);
       for (const x of LINKS) u.searchParams.delete(x.param);
@@ -10000,8 +10439,11 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   window.addEventListener('hashchange', () => {
     let id = '';
     try { id = decodeURIComponent(location.hash.slice(1)); } catch (err) { return; }
+    // the Messages filters (msgHashParse): the browser finds no such element, so the page scrolls
+    const filters = id.startsWith('messages?');
+    if (filters) id = 'messages';
     const el = id && document.getElementById(id);
-    if (el && unfoldFor(el)) el.scrollIntoView({ block: 'start' });
+    if (el && (unfoldFor(el) || filters)) el.scrollIntoView({ block: 'start' });
   });
   // a jump to a section lands below the sticky nav, however tall it is (it wraps on narrow screens)
   const navHeight = () => { document.documentElement.style.setProperty('--secnav-h', Math.round(nav.getBoundingClientRect().height) + 'px'); rowEdges(); };
@@ -10108,8 +10550,10 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   (() => {
     let id = '';
     try { id = decodeURIComponent(location.hash.slice(1)); } catch (e) { return; }
+    const filters = id.startsWith('messages?');   // the Messages filters (msgHashParse): no element, the page scrolls
+    if (filters) id = 'messages';
     const el = id && document.getElementById(id);
-    if (el && unfoldFor(el)) afterFragmentScroll(() => { if (!userActed) el.scrollIntoView({ block: 'start' }); });
+    if (el && (unfoldFor(el) || filters)) afterFragmentScroll(() => { if (!userActed) el.scrollIntoView({ block: 'start' }); });
   })();
 
   /* ----------------------------------------------------------- live data */
@@ -10523,7 +10967,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     P.loading = true; P.tried = true;
     fetch('/api/me', { credentials: 'same-origin', cache: 'no-store' })
       .then((r) => (r.ok ? r.json() : null)).catch(() => null)
-      .then((j) => { P.loading = false; if (j && typeof j === 'object' && j.identity) P.me = j; renderProfile(); rmLoad(); renderTickets(); renderBoard(); });
+      .then((j) => { P.loading = false; if (j && typeof j === 'object' && j.identity) P.me = j; renderProfile(); rmLoad(); renderTickets(); renderBoard(); renderMessages(); });
   }
   function loadClaudeMe() {
     if (P.claudeTried || !userNs || typeof userNs.me !== 'function') return;
@@ -11519,7 +11963,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       "History ({n} older)": "歷史（{n} 則較舊）",
       "Sent to": "傳給",
       "All sessions": "所有 session",
-      "Search older threads": "搜尋較舊的對話",
+      "Search older threads": "搜尋較舊的對話串",
       "Load more": "載入更多",
       "Show more": "顯示更多",
       "Show less": "收起",
@@ -11555,10 +11999,10 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       "Not sent: the follow-up is empty or too long (at most {max} characters).": "沒有送出：追問是空的或太長（最多 {max} 個字元）。",
       "Not sent: a Claude Code session may not follow up a thread as the owner.": "沒有送出：Claude Code session 不能代替主人追問。",
       "Mark all read": "全部標為已讀",
-      "{n} threads have new replies.": "{n} 則對話有新回覆。",
-      "No older threads.": "沒有較舊的對話。",
-      "No older threads match.": "沒有符合的較舊對話。",
-      "Showing {n} older threads.": "顯示 {n} 則較舊的對話。",
+      "{n} threads have new replies.": "{n} 個對話串有新回覆。",
+      "No older threads.": "沒有較舊的對話串。",
+      "No older threads match.": "沒有符合的較舊對話串。",
+      "Showing {n} older threads.": "顯示 {n} 個較舊的對話串。",
       "Could not load the history: {why}": "無法載入歷史：{why}",
       "Held by the secret guard, not relayed.": "已被機密防護攔下，未轉送。",
       "It looks like a request for a secret value": "看起來是在要機密的值",
@@ -11636,11 +12080,37 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       "Unread": "未讀",
       "Awaiting reply": "等待回覆",
       "Held": "已攔下",
-      "{n} of the {total} loaded threads match.": "已載入的 {total} 則對話中有 {n} 則符合。",
-      "History searches the older ones.": "較舊的對話請在「歷史」中搜尋。",
-      "No loaded threads match.": "已載入的對話沒有符合的。",
-      "Open History to search the older ones.": "打開「歷史」可以搜尋較舊的對話。",
-      "Clear the search or the filter to see every thread.": "清除搜尋或篩選即可看到所有對話。",
+      "{n} of the {total} loaded threads match.": "已載入的 {total} 個對話串中有 {n} 個符合。",
+      "History searches the older ones.": "較舊的對話串請在「歷史」中搜尋。",
+      "Open History to search the older ones.": "打開「歷史」可以搜尋較舊的對話串。",
+      "Clear the search or the filter to see every thread.": "清除搜尋或篩選即可看到所有對話串。",
+      "No messages match.": "沒有符合的訊息。",
+      "Waiting on me": "要我處理",
+      "Sent by me": "我發的",
+      "Replied": "已回覆",
+      "Sender": "寄件人",
+      "All senders": "所有寄件人",
+      "Done selecting": "完成選取",
+      "Archive selected ({n})": "封存所選（{n}）",
+      "Archive all replied ({n})": "封存所有已回覆（{n}）",
+      "Pins and the archive are kept in this browser only, for you: another device or clearing site data loses them.": "釘選和封存只存在這個瀏覽器、只對你有效；換裝置或清除網站資料就會消失。",
+      "This browser blocks storage: pins and the archive last until you leave this page.": "這個瀏覽器封鎖了儲存空間：釘選和封存只維持到離開這個頁面為止。",
+      "Archive {n} replied threads? Pinned ones stay. They move to Archived at the bottom, for you in this browser only; a thread with news comes back.": "要封存 {n} 個已回覆的對話串嗎？釘選的會留著。它們會移到底部的「已封存」，只在這個瀏覽器、只對你有效；對話串有新動靜就會自動回來。",
+      "Archive {n} threads? They move to Archived at the bottom, for you in this browser only; a thread with news comes back.": "要封存 {n} 個對話串嗎？它們會移到底部的「已封存」，只在這個瀏覽器、只對你有效；對話串有新動靜就會自動回來。",
+      "Archive 1 replied thread? Pinned ones stay. It moves to Archived at the bottom, for you in this browser only; it comes back when the thread has news.": "要封存 1 個已回覆的對話串嗎？釘選的會留著。它會移到底部的「已封存」，只在這個瀏覽器、只對你有效；對話串有新動靜就會自動回來。",
+      "Archive 1 thread? It moves to Archived at the bottom, for you in this browser only; it comes back when the thread has news.": "要封存 1 個對話串嗎？它會移到底部的「已封存」，只在這個瀏覽器、只對你有效；對話串有新動靜就會自動回來。",
+      "Archive {n}": "封存 {n} 個",
+      "1 thread archived.": "已封存 1 個對話串。",
+      "{n} threads archived.": "已封存 {n} 個對話串。",
+      "Archived": "已封存",
+      "Archived ({n})": "已封存（{n}）",
+      "Select the thread to {to}": "選取寄給 {to} 的對話串",
+      "Pin to the top": "釘選在最上面",
+      "Unpin": "取消釘選",
+      "Archive": "封存",
+      "Unarchive": "取消封存",
+      "Back in the list.": "已放回清單。",
+      "Archived: it is under Archived at the bottom, and comes back when the thread has news.": "已封存：放在底部的「已封存」裡，對話串有新動靜時會自動回來。",
       "Add your message after the mention.": "請在提及之後加上訊息內容。",
       "No session called @{name}. Pick one from the list that opens when you type @.": "沒有叫 @{name} 的 session。輸入 @ 時會出現清單，請從中挑選。",
       "Demo: message shown on this page only. Nothing was saved or sent.": "示範：訊息只顯示在這個頁面。沒有保存或送出任何東西。",
