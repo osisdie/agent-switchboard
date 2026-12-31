@@ -919,8 +919,8 @@ def message_page(home, before=None, limit=HISTORY_LIMIT, to=None, q=None, view=N
     never find text the viewer would not see. Returns {messages, replies, next}: `next` is the
     cursor for the following page, or None at the end.
     `ids` (a list, from ids_query): only those threads, every one of them in one answer (`next`
-    None), through the same viewer filter; an id with no thread is simply not in it, so the answer
-    never tells which ids exist."""
+    None), through the same viewer filter; an id with no thread is left out with no error, and every
+    unknown id gets the same answer."""
     threads = message_threads(home)
     if ids is not None:
         want = set(ids)

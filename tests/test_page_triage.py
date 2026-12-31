@@ -111,9 +111,12 @@ def main():
             for d in (os.path.join(home, "state"), cfg, fbin, os.path.join(tmp, "sessions")):
                 os.makedirs(d)
             port = free_port()
-            with open(os.path.join(cfg, "fleet.yaml"), "w", encoding="utf-8") as fh:
-                fh.write("owners: [local]\napprovers: [local]\nrelease_managers: [rm@example.com]\naskers: [asker@example.com]\nserve:\n  enabled: true\n  port: %d\n"
-                         "sessions:\n  - code: WEB\n    cwd: /w\n  - code: API\n    cwd: /a\n" % port)
+            def write_fleet(owners="[local]", approvers="[local]", rms="[rm@example.com]"):
+                with open(os.path.join(cfg, "fleet.yaml"), "w", encoding="utf-8") as fh:
+                    fh.write("owners: %s\napprovers: %s\n%saskers: [asker@example.com]\nserve:\n  enabled: true\n  port: %d\n"
+                             "sessions:\n  - code: WEB\n    cwd: /w\n  - code: API\n    cwd: /a\n"
+                             % (owners, approvers, "release_managers: %s\n" % rms if rms else "", port))
+            write_fleet()
             now = int(time.time() * 1000)
             msgs = os.path.join(home, "messages")
             # newest first: A B C D E F G H I J (G to J the oldest: not among the latest 5)
@@ -195,7 +198,7 @@ def main():
             pg = open_page(ctx)
             v = pg.evaluate(VIEW_JS)
             check("the latest 5 and the held one, no filter on", sorted(v["shown"]) == ids("A", "B", "C", "D", "E"), v["shown"])
-            want = {"unread": (), "waiting": ("B", "D", "F", "H", "J"), "needs": ("C", "D", "I"), "mine": ("A", "C", "D", "G", "H"),
+            want = {"unread": (), "waiting": ("B", "D", "F", "H", "J"), "needs": ("C", "D", "I", "J"), "mine": ("A", "C", "D", "G", "H"),
                     "held": ("C",), "replied": ("A", "G", "I"), "relayed": ("B",), "declined": ("E",)}
             for chip, exp in want.items():
                 c = v["chips"].get(chip)
@@ -209,9 +212,6 @@ def main():
                     check("    an empty chip says nothing matches, with Clear filters", "No messages match." in w["empty"]
                           and pg.locator("#msg-empty .msg-empty-clear").count() == 1, w["empty"])
                     pg.click("#msg-empty .msg-empty-clear")
-            check("  a production owner's call is not this approver's (release managers configured)", mid["J"] not in
-                  pg.evaluate("() => (document.querySelector('#msg-chips .fchip[data-chip=needs]').click(), [...document.querySelectorAll('#threads > li')].map((l) => l.id.replace('thread-', '')))"))
-            pg.click("#msg-chips .fchip[data-chip='needs']")
             v = pg.evaluate(VIEW_JS)
             check("  one chip at a time; all off again", not any(c["on"] for c in v["chips"].values()) and len(v["shown"]) == 5, v)
 
@@ -328,6 +328,14 @@ def main():
             pg.wait_for_timeout(100)
             check("  Archive selected (3), one of them from History", pg.evaluate("() => document.getElementById('msg-arch-sel').textContent") == "Archive selected (3)"
                   and pg.is_checked("#msg-hist-list #thread-%s .thread-sel" % mid["H"]))
+            # History closed: its card is off screen, so it is no longer selected (never archived unseen)
+            pg.click("#msg-hist-btn")
+            check("  History closed: Archive selected (2), only cards on screen", pg.evaluate("() => document.getElementById('msg-arch-sel').textContent") == "Archive selected (2)")
+            pg.click("#msg-hist-btn")
+            pg.wait_for_function("(id) => !!document.querySelector('#msg-hist-list #thread-' + id + ' .thread-sel')", arg=mid["H"], timeout=10000)
+            check("    and its box is clear again", not pg.is_checked("#msg-hist-list #thread-%s .thread-sel" % mid["H"]))
+            pg.check("#msg-hist-list #thread-%s .thread-sel" % mid["H"])
+            pg.wait_for_timeout(100)
             pg.click("#msg-arch-sel")
             v = pg.evaluate(VIEW_JS)
             check("  it asks first, in the page", v["confirm"] is not None and v["confirm"].startswith("Archive 3 threads?"), v["confirm"])
@@ -378,7 +386,7 @@ def main():
               fromLabel: document.getElementById('msg-from').getAttribute('aria-label'), note: document.getElementById('msg-local-note').textContent,
               arch: document.querySelector('#thread-' + id + ' .thread-arch').textContent, pin: document.querySelector('#thread-' + id + ' .thread-pin').getAttribute('aria-label'),
               rep: document.getElementById('msg-arch-replied').textContent })""", mid["A"])
-            check("  chips, picker, buttons and the note", "要我處理 · 3" in z["chips"] and "我發的 · 5" in z["chips"] and "已回覆 · 3" in z["chips"]
+            check("  chips, picker, buttons and the note", "要我處理 · 4" in z["chips"] and "我發的 · 5" in z["chips"] and "已回覆 · 3" in z["chips"]
                   and z["sel"] == "選取" and z["from0"] == "所有寄件人" and z["fromLabel"] == "寄件人" and z["note"].startswith("釘選和封存只存在這個瀏覽器")
                   and z["arch"] == "封存" and z["pin"] == "釘選在最上面" and z["rep"] == "封存所有已回覆（3）", z)
             pg.click("#msg-arch-replied")
@@ -469,9 +477,64 @@ def main():
             pg.close()
             ctx.close()
 
+            def needs_now(pg):
+                return pg.evaluate("""() => { const b = document.querySelector('#msg-chips .fchip[data-chip=needs]'); if (b.hidden) return null;
+                  b.click(); const ids = [...document.querySelectorAll('#threads > li')].map((l) => l.id.replace('thread-', '')); b.click(); return ids; }""")
+
+            def needs_settled(pg, want_j):
+                # the decisions and GET /api/me arrive after the threads: wait until J's place is decided
+                for _ in range(50):
+                    n = needs_now(pg) or []
+                    if (mid["J"] in n) == want_j and mid["D"] in n:
+                        return n
+                    pg.wait_for_timeout(100)
+                return needs_now(pg)
+
+            print("Waiting on me and an owner's call that is a production decision (J):")
+            # an approver who is neither an owner nor a release manager: not J (D, with no card, still is)
+            write_fleet(owners="[boss@example.com]", approvers="[local, boss@example.com]")
+            time.sleep(1.2)
+            ctx = new_ctx()
+            pg = open_page(ctx)
+            n = needs_settled(pg, False)
+            check("  an approver, not an owner, not a release manager: J is not theirs", n is not None and mid["J"] not in n and mid["D"] in n, n)
+            pg.close()
+            ctx.close()
+            # no release managers configured: approvers answer production decisions
+            write_fleet(owners="[boss@example.com]", approvers="[local, boss@example.com]", rms=None)
+            time.sleep(1.2)
+            ctx = new_ctx()
+            pg = open_page(ctx)
+            n = needs_settled(pg, True)
+            check("  no release managers: the approver answers it, J is theirs", n is not None and mid["J"] in n, n)
+            pg.close()
+            ctx.close()
+            # back to the owner (not a release manager); the decision answered: no longer waiting on anyone
+            write_fleet()
+            dpath = os.path.join(home, "decisions", "d-%d-prodcd.json" % now)
+            with open(dpath, encoding="utf-8") as fh:
+                drec = json.load(fh)
+            # owner_call_result set: the sweep has nothing to write back, so J's thread is left as it is
+            drec.update({"status": "answered", "answer": "approve", "answered_by": "rm@example.com", "answered_at": int(time.time() * 1000),
+                         "owner_call_result": "answered"})
+            write(dpath, drec)
+            time.sleep(1.2)
+            ctx = new_ctx()
+            pg = open_page(ctx)
+            pg.wait_for_timeout(800)
+            n = needs_settled(pg, False)
+            check("  the decision answered: J no longer waits on the owner", n is not None and mid["J"] not in n and mid["D"] in n, n)
+            pg.close()
+            ctx.close()
+            drec.update({"status": "pending", "answer": None, "answered_by": None, "answered_at": None})
+            drec.pop("owner_call_result", None)
+            write(dpath, drec)
+
             print("a pin older than the state's 20 threads (board-serve: GET /api/messages?ids=):")
+            fillers = []
             for i in range(15):   # 15 newer threads: 25 in all, J (the oldest) outside the window
                 t = int(time.time() * 1000) + i
+                fillers.append("m-%d-new%d" % (t, i))
                 write(os.path.join(msgs, "m-%d-new%d.json" % (t, i)), dict(base, id="m-%d-new%d" % (t, i), by="local", status="relayed",
                                                                           body="filler %d" % i, created_at=t))
             time.sleep(1.5)
@@ -493,6 +556,28 @@ def main():
             check("  no further requests while it sits there", len([u for u in asked if "ids=" in u]) == 2, asked)
             pg.click("#thread-%s .thread-pin" % mid["J"])
             check("  unpinned: it leaves the list (back among the older ones)", mid["J"] not in pg.evaluate(VIEW_JS)["shown"])
+            pg.close()
+            ctx.close()
+
+            print("History after the window, with few threads left there and an old pin (F7):")
+            # the window: the 15 fillers and A to E; all archived but 4 fillers, J pinned. The latest 5
+            # come from the window alone, and History starts right after its 5th, never after J.
+            def status_of(i):
+                with open(os.path.join(msgs, i + ".json"), encoding="utf-8") as fh:
+                    return json.load(fh)["status"]
+            gone = fillers[:11] + [mid[n] for n in "ABCDE"]
+            seed = {"t": {i: [int(time.time() * 1000) + 10 ** 7, status_of(i)] for i in gone}, "u": []}
+            ctx = new_ctx("try { if (!sessionStorage.getItem('seeded')) { localStorage.setItem('switchboard.msgArchived', %s); localStorage.setItem('switchboard.msgPins', %s);"
+                          " sessionStorage.setItem('seeded', '1'); } } catch (e) {}" % (json.dumps(json.dumps(seed)), json.dumps(json.dumps({"ids": [mid["J"]]}))))
+            pg = open_page(ctx)
+            pg.wait_for_function("(id) => !!document.querySelector('#threads > #thread-' + id)", arg=mid["J"], timeout=10000)
+            v = pg.evaluate(VIEW_JS)
+            check("  the list: J pinned on top, then the 4 window threads left", v["shown"][0] == mid["J"] and sorted(v["shown"][1:]) == sorted(fillers[11:]), v["shown"])
+            pg.click("#msg-hist-btn")
+            pg.wait_for_function("() => document.querySelectorAll('#msg-hist-list > li').length > 0 || /No older/.test(document.getElementById('msg-hist-status').textContent)", timeout=10000)
+            v = pg.evaluate(VIEW_JS)
+            check("  History lists the threads between the window and J (F to I)", all(mid[n] in v["hist"] for n in "FGHI") and mid["J"] not in v["hist"],
+                  (v["hist"], pg.evaluate("() => document.getElementById('msg-hist-status').textContent")))
             pg.close()
             ctx.close()
 

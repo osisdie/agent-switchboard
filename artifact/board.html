@@ -6684,8 +6684,11 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   }
   // board-serve: a pinned thread the state's window does not carry (older than its latest 20) is
   // fetched by id (GET /api/messages?ids=, at most MSG_PIN_MAX): once per id, when the pin is set or
-  // the page loads, never polled. When the thread has news again it is in the window and S.messages
-  // wins. An id the server does not return (gone from the board) is not asked again in this view.
+  // the page loads, never polled. A new reply brings the thread back into the window (its activity
+  // is the latest), and S.messages wins from then on. A change that only touches its status (a
+  // relay, a decline) does not: the card shows the status it had when it was fetched until the page
+  // is reloaded (acceptable without polling). An id the server does not return (gone from the
+  // board) is not asked again in this view.
   // The Artifact db page has no such route: a pin works on the threads it holds (the latest
   // MSG_WINDOW and the ones on screen).
   function pinSync() {
@@ -6721,9 +6724,9 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   function unarchive(list) { for (const m of list) msgArch.t.delete(str(m.id)); saveArch(); }
   const isArchived = (m) => msgArch.t.has(str(m.id));
   // An archived thread with news comes back to the list, as unread.
-  function archiveSweep() {
+  function archiveSweep(latest) {
     let back = false;
-    for (const m of latestById().values()) {
+    for (const m of latest.values()) {
       const id = str(m.id), a = msgArch.t.get(id);
       if (!a || (archActivity(m) <= a[0] && str(m.status) === a[1])) continue;
       msgArch.t.delete(id); msgArch.u.add(id); back = true;
@@ -6734,21 +6737,27 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   // Manually pinned threads first (newest activity first among them), then the rest as before.
   const pinFirst = (list) => list.filter(isPinned).concat(list.filter((m) => !isPinned(m)));
   function msgViews() {
-    archiveSweep();
+    const latest = latestById();
+    archiveSweep(latest);
     // the live window, and the pinned threads fetched by id that it does not carry (board-serve)
     const inWin = new Set(S.messages.map((m) => str(m.id)));
     const extra = S.pin.items.filter((m) => isPinned(m) && !inWin.has(str(m.id)));
     const every = S.messages.concat(extra).sort((a, b) => activityOf(b) - activityOf(a) || (str(b.id) > str(a.id) ? 1 : str(b.id) < str(a.id) ? -1 : 0));
     const all = every.filter((m) => !isArchived(m));
-    const archived = [...latestById().values()].filter(isArchived).sort((a, b) => activityOf(b) - activityOf(a));
-    const top = new Set(all.slice(0, MSG_RECENT).map((m) => str(m.id)));
+    const archived = [...latest.values()].filter(isArchived).sort((a, b) => activityOf(b) - activityOf(a));
+    // the latest 5 and History's cursor come from the live window only: a pinned old thread fetched
+    // by id is never "recent", and History's next page must start right after the window's 5th
+    // (never after that old thread, which would skip every thread in between)
+    const win = all.filter((m) => inWin.has(str(m.id)));
+    const top = new Set(win.slice(0, MSG_RECENT).map((m) => str(m.id)));
     const auto = (m) => str(m.status) === 'held' || isUnread(m) || S.msgShow.has(str(m.id));
     // newest first, held / unread / linked ones in their place; pinned ones on top
     const shown = pinFirst(all.filter((m) => top.has(str(m.id)) || auto(m) || isPinned(m)));
     // the fetched pins are among the state's older threads (messages_older): not counted twice
     const total = all.length + (isLocal() ? Math.max(0, S.messagesOlder - extra.length) : 0);
     return { all, shown, archived, ids: new Set(shown.map((m) => str(m.id))), older: Math.max(0, total - shown.length), total,
-      boundary: all.length >= MSG_RECENT ? all[MSG_RECENT - 1] : null, unread: all.filter(isUnread) };
+      // fewer than 5 left in the window (the rest archived): History starts after the last of them
+      boundary: win.length ? win[Math.min(win.length, MSG_RECENT) - 1] : null, unread: all.filter(isUnread) };
   }
   // Find messages: the search, session and chips filter the threads this page has (the state's
   // latest 20 and every held one; the Artifact page: what the db feed holds). While one is on, every
@@ -6789,13 +6798,17 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       // the decisions not loaded yet: wait for the card (a production one may not be this viewer's)
       if (oc && oc.decision && !S.demo && !S.got.decisions) return false;
       const d = oc && oc.decision ? S.decisions.find((x) => str(x.id) === str(oc.decision)) : null;
-      if (d) return isOpen(d) && (prodDecision(d) ? rmState() === true : approverState() === true);
+      // an owner always may: the card waits for the owner, who can mark it noted (canNote, board-serve's
+      // noted() checks is_owner only), whatever the decision's gate
+      if (d) return isOpen(d) && ((prodDecision(d) ? rmState() === true : approverState() === true) || (!!adapter && canNote()));
       return approverState() === true || awayEditor();
     }
     const d = m.desk && typeof m.desk === 'object' ? m.desk : null;
     return !!d && str(d.forward) === 'pending' && awayEditor();
   }
-  // board-serve's is_production: gate or stage, trimmed and lowercased, is "production"
+  // board-serve's is_production: gate or stage, trimmed and lowercased, is "production". Not
+  // isProdGate: that one is for display and also takes aliases (prod, release, production-gate,
+  // the stage index), which board-serve's allowed_ids does not treat as production.
   const prodDecision = (d) => ['gate', 'stage'].some((k) => lc(d[k]).trim() === 'production');
   // May this viewer answer a production decision? true / false, null while unknown. board-serve:
   // GET /api/me's effective roles (release managers, else approvers); elsewhere the operator's lists.
@@ -6938,10 +6951,6 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   // is this browser's own. A bulk archive asks first, in the page (never confirm()).
   const repliedToArchive = (v) => v.all.filter((m) => str(m.status) === 'replied' && !isPinned(m));
   function renderTriageBar(v) {
-    // a selected thread that left (archived elsewhere, gone from the board) is no longer selected;
-    // History's cards (board-serve's older pages) can be selected too
-    const live = new Set([...latestById().values()].filter((m) => !isArchived(m)).map((m) => str(m.id)));
-    for (const id of [...S.msgSel]) if (!live.has(id)) S.msgSel.delete(id);
     const sb = $('#msg-select');
     sb.textContent = tr(S.msgSelect ? 'Done selecting' : 'Select');
     const as = $('#msg-arch-sel');
@@ -7051,6 +7060,13 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     renderHistory(v);
     renderArchived(v);
     syncCards();
+    // Archive selected covers only cards on screen now (the list, an open History): a selected
+    // thread that left (archived, unpinned, History closed, gone from the board) is dropped
+    const onScreen = new Set([...document.querySelectorAll('#threads > li.thread, #msg-hist:not([hidden]) #msg-hist-panel:not([hidden]) #msg-hist-list > li.thread')]
+      .map((li) => li.id.replace('thread-', '')));
+    const before = S.msgSel.size;
+    for (const id of [...S.msgSel]) if (!onScreen.has(id)) S.msgSel.delete(id);
+    if (S.msgSel.size !== before && !$('#msg-tools').hidden) renderTriageBar(v);
     if (!isLocal() && !S.demo && [...S.msgVisible].join() !== was) syncReplySubs();
     pinSync();
     const ok = canMessage();
