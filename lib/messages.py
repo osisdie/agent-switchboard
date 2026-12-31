@@ -72,6 +72,7 @@ import sys
 import threading
 import time
 import unicodedata
+import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import fleet  # noqa: E402
@@ -166,18 +167,35 @@ def _write(path, data):
     os.replace(tmp, path)
 
 
+LOCK_STRIPES = 64      # messages/.locks/<n>.lock: a fixed set of lock files, never one per thread
+
+
+def lock_path(home, mid):
+    """The stripe lock file of thread MID: messages/.locks/<crc32(id) % LOCK_STRIPES>.lock (crc32,
+    not hash(): every process must pick the same file). Two threads may share a stripe; that only
+    makes one wait for the other's short write."""
+    return os.path.join(_dir(home), ".locks", "%d.lock" % (zlib.crc32(str(mid).encode("utf-8")) % LOCK_STRIPES))
+
+
 @contextlib.contextmanager
 def thread_lock(home, mid, timeout_s=10.0):
-    """flock messages/<id>.lock around a read-modify-write of one thread (followup, reply, route): the
-    page, /api/v1 and MCP run in board-serve under its write lock, but the operator's `board message
-    reply|route` and the terminal's `board message followup` are other processes, and a writer that
-    saved a record it read before another's write would undo it (a follow-up turned back into
-    "replied", never relayed). Waits up to TIMEOUT_S, then MessageError busy. A bad id or a message
-    that does not exist takes no lock (the caller's read says not_found; no lock file is left)."""
-    if not MSG_ID_RE.fullmatch(str(mid or "")) or not os.path.isfile(path_of(home, mid)):
+    """flock the thread's stripe lock (lock_path) around a read-modify-write of one thread (followup,
+    reply, route, relayed, and lib/owner_call.py's writes to the message): the page, /api/v1 and MCP
+    run in board-serve under its write lock, but the operator's `board message reply|route|relayed`
+    and the terminal's `board message followup` are other processes, and a writer that saved a
+    record it read before another's write would undo it (a follow-up turned back into "replied",
+    never relayed). Waits up to TIMEOUT_S, then MessageError busy. A bad id takes no lock (the
+    caller's read says bad_id / not_found).
+    Never nested: two different threads can share a stripe, and a second flock on another open of
+    the same file blocks even in the same process, so code under this lock never takes it again
+    (for any thread). The stripes are a fixed set: nothing to clean up. Lock files of the older
+    one-per-thread scheme (messages/<id>.lock) are no longer used; they may be deleted by hand."""
+    if not MSG_ID_RE.fullmatch(str(mid or "")):
         yield
         return
-    fd = os.open(os.path.join(_dir(home), mid + ".lock"), os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+    path = lock_path(home, mid)
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
     try:
         end = time.monotonic() + timeout_s
         while True:

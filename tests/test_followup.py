@@ -337,11 +337,18 @@ class Rules(unittest.TestCase):
         r = rec(mid)
         self.assertEqual((r["status"], r["followup"]["n"]), ("new", 1))
         self.assertEqual([x.get("kind", x.get("from")) for x in rows(mid)], ["WEB", "followup"])
-        self.assertTrue(os.path.isfile(os.path.join(HOME, "messages", mid + ".lock")))
-        self.assertFalse(os.path.exists(os.path.join(HOME, "messages", "m-1-nolock.lock")))
+        # a fixed set of stripe lock files: none per thread, nothing to clean up
+        self.assertTrue(os.path.isfile(M.lock_path(HOME, mid)))
+        self.assertEqual(os.path.dirname(M.lock_path(HOME, mid)), os.path.join(HOME, "messages", ".locks"))
+        self.assertFalse(os.path.exists(os.path.join(HOME, "messages", mid + ".lock")))
         with self.assertRaises(M.MessageError):
-            M.reply(HOME, "m-1-nolock", "WEB", "x")          # no such thread: no lock file left behind
-        self.assertFalse(os.path.exists(os.path.join(HOME, "messages", "m-1-nolock.lock")))
+            M.reply(HOME, "m-1-nolock", "WEB", "x")
+        with self.assertRaises(M.MessageError):
+            M.reply(HOME, "../../x", "WEB", "x")                # a bad id takes no lock
+        names = os.listdir(os.path.join(HOME, "messages", ".locks"))
+        self.assertTrue(names and len(names) <= M.LOCK_STRIPES, names)
+        self.assertTrue(all(n.endswith(".lock") and 0 <= int(n[:-5]) < M.LOCK_STRIPES for n in names), names)
+        self.assertFalse([n for n in os.listdir(os.path.join(HOME, "messages")) if n.endswith(".lock")])
 
     def test_alerts_go_out_after_the_lock(self):
         """notify can take seconds: the redaction alert (reply) and the held alert (followup) are sent
@@ -350,7 +357,7 @@ class Rules(unittest.TestCase):
         got = []
 
         def probe(key, title, board_id, background=False):
-            fd = os.open(os.path.join(HOME, "messages", board_id + ".lock"), os.O_WRONLY | os.O_CREAT, 0o600)
+            fd = os.open(M.lock_path(HOME, board_id), os.O_WRONLY | os.O_CREAT, 0o600)
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 got.append((key.split(":")[1], "free"))
@@ -368,6 +375,35 @@ class Rules(unittest.TestCase):
         finally:
             M.alert = saved
         self.assertEqual(got, [("redacted", "free"), ("held-followup", "free")])
+
+    def test_stripes(self):
+        """thread_lock takes one of LOCK_STRIPES fixed files (crc32 of the id): the same file in every
+        process; two threads on one stripe wait for each other (so the lock is never nested); a
+        symlink in a stripe's place is never followed."""
+        import zlib
+        mid = "m-1-abc123"
+        self.assertEqual(M.lock_path(HOME, mid), os.path.join(HOME, "messages", ".locks",
+                                                              "%d.lock" % (zlib.crc32(mid.encode()) % M.LOCK_STRIPES)))
+        other = next("m-2-%d" % i for i in range(10000)
+                     if M.lock_path(HOME, "m-2-%d" % i) == M.lock_path(HOME, mid))
+        with M.thread_lock(HOME, mid):
+            with self.assertRaises(M.MessageError) as cm:
+                with M.thread_lock(HOME, other, timeout_s=0.2):
+                    pass
+        self.assertEqual(cm.exception.code, "busy")
+        with M.thread_lock(HOME, other, timeout_s=0.2):     # let go: free again
+            pass
+        bad = next("m-3-%d" % i for i in range(10000)
+                   if not os.path.exists(M.lock_path(HOME, "m-3-%d" % i)))
+        target = os.path.join(TMP, "stripe-target")
+        os.symlink(target, M.lock_path(HOME, bad))
+        try:
+            with self.assertRaises(OSError):
+                with M.thread_lock(HOME, bad, timeout_s=0.2):
+                    pass
+            self.assertFalse(os.path.exists(target))
+        finally:
+            os.unlink(M.lock_path(HOME, bad))
 
     def test_chain_leaves_followups_out(self):
         import chain

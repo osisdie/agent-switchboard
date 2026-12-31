@@ -2066,10 +2066,16 @@ board only: the Artifact db has no follow-up, and the claude.ai board shows no f
   sessions that had the thread (`routed_to`, else `relayed_to`; stderr names them) and marks it
   relayed as usual. A session answers with `[re <id>]` as always, and the thread is `replied`
   again. A session's late reply to the earlier relay leaves a pending follow-up `new`; BOARD's own
-  reply (no session fits a triage follow-up) ends it. `followup`, `reply` and `route` read and write
-  the thread under `flock messages/<id>.lock` (other processes write it too: the operator's `board
-  message reply|route`, the terminal's `board message followup`), so none of them saves a record
-  read before another's write; one that waits over 10 s gets `busy` (503 on the routes).
+  reply (no session fits a triage follow-up) ends it. `followup`, `reply`, `route`, `relayed` and
+  the owner's-call writes (`lib/owner_call.py`: create, the answer sweep, noted) read and write the
+  thread under its stripe lock (other processes write it too: the operator's `board message
+  reply|route|relayed|owner-call`, the terminal's `board message followup`), so none of them saves
+  a record read before another's write; one that waits over 10 s gets `busy` (503 on the routes).
+  The stripe lock is `flock messages/.locks/<n>.lock`, n = crc32(id) mod 64: a fixed set of 64
+  files, so nothing piles up and nothing needs cleaning; two threads may share one (a short wait).
+  It is never taken twice by one writer. Older boards may still hold `messages/<id>.lock` files
+  from the one-file-per-thread lock: unused now, safe to delete by hand (board code never deletes
+  them).
 - **Declined.** An asker's follow-up (from the page or an asker's key) while askers are declined
   ("Owner availability": do not disturb, compute low, away with "decline") or while the owner is
   away with "wait": the row is stored with `declined: <reason>` (`owner_away` for "wait"), BOARD's
