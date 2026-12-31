@@ -35,7 +35,7 @@
 # in window "serve" of that tmux session, unless serve.port already answers. A window named
 # "serve" alone does not count (tmux-resurrect restores it as an empty shell after a reboot): it
 # skips only while board-serve really runs in one (start command or process tree: still starting),
-# else restarts the first idle "serve" window (dead pane or idle shell, one pane) with
+# else restarts the first idle "serve" window (one pane: dead, or a shell with no children) with
 # `respawn-window -k`, else opens a new one. Busy or extra "serve" windows are left alone (logged).
 # The collector needs no such check: board-collect holds $BOARD_HOME/collect.lock while it runs.
 #
@@ -193,26 +193,30 @@ if [ -z "$only" ] && [ "$(python3 "$FLEET" get collector true)" = true ]; then
 fi
 
 # serve_pane_state PID: what runs in the pane whose process is PID, from $ps_out (pid ppid args):
-#   serve  board-serve runs in its process tree (bin/board-serve, or the lib/serve.py it execs)
-#   idle   nothing but PID itself (an idle shell, e.g. one restored by tmux-resurrect)
-#   busy   something else runs there, or ps gave nothing (never reused then)
+#   serve  board-serve runs in its process tree: board-serve itself, a shell or env running
+#          bin/board-serve (its shebang), or python running the lib/serve.py it execs
+#   idle   PID is a shell with no children (e.g. the empty shell tmux-resurrect restores)
+#   busy   anything else (ssh, htop, vim, tail -f, a shell with a child, PID not found, no ps
+#          output): never reused
 serve_pane_state() {
   [ -n "$ps_out" ] || { echo busy; return; }
   printf '%s\n' "$ps_out" | awk -v root="$1" '
-    function base(s) { sub(/.*\//, "", s); return s }
+    function base(s) { sub(/.*\//, "", s); sub(/^-/, "", s); return s }  # -bash: a login shell
+    function shell(b) { return b ~ /^(ba|da|z|k|mk|tc|c|fi|a)?sh$/ }
     { n++; pid[n] = $1; par[$1] = $2
-      b0 = base($3); b1 = base($4)
-      srv[$1] = (b0 == "board-serve" || b1 == "board-serve" \
+      b0 = base($3); b1 = base($4); sh0[$1] = shell(b0)
+      srv[$1] = (b0 == "board-serve" \
+                 || (b1 == "board-serve" && (shell(b0) || b0 == "env")) \
                  || (b0 ~ /^python[0-9.]*$/ && $4 ~ /(^|\/)lib\/serve\.py$/)) }
     END {
-      if (!(root in par)) { print "idle"; exit }
+      if (!(root in par)) { print "busy"; exit }
       inr[root] = 1
       do { more = 0
            for (i = 1; i <= n; i++) { p = pid[i]; if (!(p in inr) && (par[p] in inr)) { inr[p] = 1; more = 1 } }
       } while (more)
       cnt = 0; hit = 0
       for (p in inr) { cnt++; if (srv[p]) hit = 1 }
-      print hit ? "serve" : (cnt > 1 ? "busy" : "idle")
+      print hit ? "serve" : ((cnt == 1 && sh0[root]) ? "idle" : "busy")
     }'
 }
 TAB="$(printf '\t')"
@@ -227,9 +231,10 @@ if [ -z "$only" ] && [ "$(python3 "$FLEET" get serve.enabled false)" = true ]; t
      && timeout 2 bash -c 'exec 3<>"/dev/tcp/127.0.0.1/$1"' _ "$serve_port" 2>/dev/null 8>&-; then
     log "serve: port $serve_port already answers — skip"
   else
-    serve_cmd="BOARD_HOME=$(printf '%q' "$BOARD_HOME")"
-    [ -n "${BOARD_CONFIG_DIR:-}" ] && serve_cmd="$serve_cmd BOARD_CONFIG_DIR=$(printf '%q' "$BOARD_CONFIG_DIR")"
-    serve_cmd="$serve_cmd $(printf '%q' "$REPO/bin/board-serve")"
+    # run by tmux's default-shell, which may not be bash: POSIX single quotes (sq), not %q
+    serve_cmd="BOARD_HOME=$(sq "$BOARD_HOME")"
+    [ -n "${BOARD_CONFIG_DIR:-}" ] && serve_cmd="$serve_cmd BOARD_CONFIG_DIR=$(sq "$BOARD_CONFIG_DIR")"
+    serve_cmd="$serve_cmd $(sq "$REPO/bin/board-serve")"
     # A window named "serve" proves nothing: tmux-resurrect brings it back after a reboot as an
     # empty shell. Look inside: skip only while board-serve really runs there (still starting),
     # else reuse the first idle one (a single-pane window whose pane is dead or an idle shell).
@@ -262,11 +267,12 @@ if [ -z "$only" ] && [ "$(python3 "$FLEET" get serve.enabled false)" = true ]; t
       if run tmux respawn-window -k -t "$serve_reuse" "$serve_cmd"; then
         # keep the name even where automatic-rename is on (a restored window may have it)
         run tmux rename-window -t "$serve_reuse" serve
+        serve_left=$((serve_windows - 1))
       else
         log "serve: respawn of $serve_reuse failed — starting board-serve in a new window"
         run tmux new-window -d -t "=switchboard:" -n serve "$serve_cmd"
+        serve_left=$serve_windows
       fi
-      serve_left=$((serve_windows - 1))
     elif tmux has-session -t "=switchboard" 2>/dev/null 8>&-; then
       log "serve: starting board-serve on 127.0.0.1:$serve_port in new window of tmux session switchboard"
       run tmux new-window -d -t "=switchboard:" -n serve "$serve_cmd"

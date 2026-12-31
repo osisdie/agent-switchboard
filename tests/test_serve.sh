@@ -1502,6 +1502,18 @@ grep -q "would run: tmux respawn-window -k -t @7 " <<<"$out" \
 out="$(FAKE_SB=1 FAKE_PANES='@7\tserve\t1\t0\t4242\t\n' fu --dry-run)"
 grep -q "would run: tmux new-window -d -t =switchboard: -n serve " <<<"$out" && ! grep -q "respawn-window" <<<"$out" \
   && ok "fleet-up never respawns a pane it cannot see into (ps gave nothing)" || bad "fleet-up never respawns a pane it cannot see into" "$out"
+# Only an idle shell is reused: a lone program with no children (ssh, htop, tail -f) is busy.
+out="$(FAKE_SB=1 FAKE_PANES='@7\tserve\t1\t0\t4242\t\n' FAKE_PS='4242 1 ssh host\n' fu --dry-run)"
+grep -q "would run: tmux new-window -d -t =switchboard: -n serve " <<<"$out" && ! grep -q "respawn-window" <<<"$out" \
+  && ok "fleet-up never respawns a serve pane running a lone program (ssh host)" || bad "fleet-up never respawns a pane running ssh" "$out"
+# Running means board-serve itself, a shell/env running it, or python running lib/serve.py; an
+# editor or pager with the file open is not it (and is busy, so not respawned either).
+out="$(FAKE_SB=1 FAKE_PANES='@7\tserve\t1\t0\t4242\t\n' FAKE_PS='4242 1 -bash\n4300 4242 vim /y/bin/board-serve\n' fu --dry-run)"
+grep -q "would run: tmux new-window -d -t =switchboard: -n serve " <<<"$out" && ! grep -q "respawn-window\|does not answer yet" <<<"$out" \
+  && ok "fleet-up does not take vim .../board-serve for a running board-serve" || bad "fleet-up does not take vim .../board-serve for board-serve" "$out"
+out="$(FAKE_SB=1 FAKE_PANES='@7\tserve\t1\t0\t4242\t\n' FAKE_PS='4242 1 -bash\n4300 4242 /bin/sh /y/bin/board-serve\n4301 4300 sleep 60\n' fu --dry-run)"
+grep -q "does not answer yet — skip" <<<"$out" && ! grep -q "would run" <<<"$out" \
+  && ok "fleet-up counts /bin/sh .../board-serve as running" || bad "fleet-up counts /bin/sh .../board-serve as running" "$out"
 # The same against a real tmux server of our own (private socket, never the user's): the format
 # strings, window ids and respawn-window -k really work. A copy of fleet-up in a scratch repo with a
 # stub bin/board-serve (it only sleeps: no port is bound).
@@ -1509,7 +1521,9 @@ REAL_TMUX="$(command -v tmux || true)"
 if [ -n "$REAL_TMUX" ]; then
   FR="$T/frepo"; mkdir -p "$FR/bin" "$T/rbin" "$T/tmuxsock"; ln -s "$REPO/lib" "$FR/lib"
   cp "$REPO/bin/fleet-up" "$FR/bin/fleet-up"
-  printf '#!/bin/sh\nsleep 60\n' > "$FR/bin/board-serve"; chmod +x "$FR/bin/board-serve"
+  printf '#!/bin/sh\nexec sleep 60\n' > "$FR/bin/board-serve"; chmod +x "$FR/bin/board-serve"
+  # typed by hand into a shell below: this one must stay "/bin/sh .../board-serve" (no exec) to be seen
+  mkdir -p "$T/hand"; printf '#!/bin/sh\nsleep 60\n' > "$T/hand/board-serve"; chmod +x "$T/hand/board-serve"
   RT_SOCK="fleetup-$$"
   printf '#!/bin/sh\nexec env -u TMUX TMUX_TMPDIR=%s %s -L %s -f /dev/null "$@"\n' "$T/tmuxsock" "$REAL_TMUX" "$RT_SOCK" > "$T/rbin/tmux"
   chmod +x "$T/rbin/tmux"
@@ -1536,9 +1550,9 @@ if [ -n "$REAL_TMUX" ]; then
   # started by hand in a shell of a serve window (process tree, not the start command)
   rt kill-window -t "$rwin"
   rwin="$(rt list-windows -t "=switchboard" -F '#{window_id} #{window_name}' | awk '$2 == "serve" { print $1; exit }')"
-  rt send-keys -t "$rwin" "$FR/bin/board-serve" Enter
+  rt send-keys -t "$rwin" "$T/hand/board-serve" Enter
   for _ in $(seq 1 30); do
-    ps -A -o args= | grep -q "^/bin/sh $FR/bin/board-serve" && break; sleep 0.1
+    ps -A -o args= | grep -q "^/bin/sh $T/hand/board-serve" && break; sleep 0.1
   done
   out="$(rfu --dry-run)"
   grep -q "does not answer yet — skip" <<<"$out" && ! grep -q "would run" <<<"$out" \
