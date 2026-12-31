@@ -891,7 +891,8 @@ class Api:
         if not b["body"].strip():
             raise ApiError(400, "bad_body", "body: empty")
         api = {"key_id": self.rec["id"], "name": str(self.rec.get("name") or ""), "owner": str(self.rec.get("owner") or "")}
-        status = {"not_found": 404, "not_sender": 403, "not_followable": 409, "followup_pending": 409}
+        status = {"not_found": 404, "not_sender": 403, "not_followable": 409, "followup_pending": 409,
+                  "followup_declined": 409, "busy": 503}
         cfg = fleet.load_fleet()
         try:
             with self.h.server.write_lock:

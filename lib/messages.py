@@ -62,6 +62,8 @@ CLI (bin/board message ...):
   POST /api/messages/<id>/release|decline): there is no CLI for either, so a session can never
   lift a hold with a --by it typed itself.
 """
+import contextlib
+import fcntl
 import json
 import os
 import re
@@ -162,6 +164,33 @@ def _write(path, data):
         json.dump(data, fh, ensure_ascii=False, indent=1)
         fh.write("\n")
     os.replace(tmp, path)
+
+
+@contextlib.contextmanager
+def thread_lock(home, mid, timeout_s=10.0):
+    """flock messages/<id>.lock around a read-modify-write of one thread (followup, reply, route): the
+    page, /api/v1 and MCP run in board-serve under its write lock, but the operator's `board message
+    reply|route` and the terminal's `board message followup` are other processes, and a writer that
+    saved a record it read before another's write would undo it (a follow-up turned back into
+    "replied", never relayed). Waits up to TIMEOUT_S, then MessageError busy. A bad id or a message
+    that does not exist takes no lock (the caller's read says not_found; no lock file is left)."""
+    if not MSG_ID_RE.fullmatch(str(mid or "")) or not os.path.isfile(path_of(home, mid)):
+        yield
+        return
+    fd = os.open(os.path.join(_dir(home), mid + ".lock"), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    try:
+        end = time.monotonic() + timeout_s
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= end:
+                    raise MessageError("busy", "thread %s is being written; try again" % mid) from None
+                time.sleep(0.02)
+        yield
+    finally:
+        os.close(fd)    # closing releases the lock
 
 
 def audit(home, ev):
@@ -614,7 +643,12 @@ def route(home, mid, codes, by="operator"):
     "relayed"; a replied one stays "replied". Routing again replaces the list. Audited.
     CODES: 1 to TRIAGE_MAX sessions on the board (fleet.yaml or the snapshot), never all or
     triage in any case. When no session fits, the operator routes to nobody: it replies in the
-    thread asking the sender to name a session (prompts/board-operator.md)."""
+    thread asking the sender to name a session (prompts/board-operator.md). Under thread_lock."""
+    with thread_lock(home, mid):
+        return _route(home, mid, codes, by)
+
+
+def _route(home, mid, codes, by):
     rec = read(home, mid)
     if rec is None:
         raise MessageError("not_found", "no such message")
@@ -651,7 +685,13 @@ def route(home, mid, codes, by="operator"):
 
 def reply(home, mid, frm, text, extra=None):
     """Store a session's reply, scrubbed. Returns (reply record, redacted?). extra: fixed fields
-    for the reply row (lib/desk.py: {"local_model": True})."""
+    for the reply row (lib/desk.py: {"local_model": True}). Under thread_lock (the record is read
+    inside it, so a follow-up stored meanwhile is never overwritten)."""
+    with thread_lock(home, mid):
+        return _reply(home, mid, frm, text, extra)
+
+
+def _reply(home, mid, frm, text, extra):
     rec = read(home, mid)
     if rec is None:
         raise MessageError("not_found", "no such message")
@@ -765,7 +805,16 @@ def followup(home, mid, by, text, api=None, cfg=None, background_alert=False):
       - otherwise the thread goes back to "new" with `followup: {id, by, at, n[, away_route]}` (n:
         the how-manyth; away_route "committee" when the owner is away with "committee" for askers
         and this is an asker's thread), so board-serve --watch lists it again for the operator.
-    Returns (row, record). Audited (type message, action followup | followup-declined)."""
+    A sender whose latest follow-up in the thread was declined, while askers are still declined, is
+    refused (followup_declined, 409: nothing stored), so a thread holds at most one declined follow-up
+    per spell of do-not-disturb, away or low compute.
+    Returns (row, record). Audited (type message, action followup | followup-declined). Under
+    thread_lock: the record is read and written inside it."""
+    with thread_lock(home, mid):
+        return _followup(home, mid, by, text, api, cfg, background_alert)
+
+
+def _followup(home, mid, by, text, api, cfg, background_alert):
     rec = read(home, mid)
     if rec is None:
         raise MessageError("not_found", "no such message")
@@ -794,6 +843,12 @@ def followup(home, mid, by, text, api=None, cfg=None, background_alert=False):
     body = not_owner(defang(clean)) if rec.get("kind") == "asker" or (asker and not api) \
         else defang(clean) if api else clean
     decline = followup_decline(home, rec, cfg)
+    if decline:
+        prev = next((r for r in reversed(_replies(home, mid)) if r.get("kind") == "followup"), None)
+        if prev and prev.get("declined"):
+            raise MessageError("followup_declined", "the last follow-up in this thread was declined (%s) and "
+                                                    "it still would be: ask again later"
+                                                    % decline[0])
     now = now_ms()
     rid = "r-%d-%s" % (now, secrets.token_hex(3))
     row = {"id": rid, "kind": "followup", "by": by, "body": body, "created_at": now}
@@ -846,10 +901,18 @@ def _replies(home, mid):
     return out
 
 
+# Quote-like characters that are not Unicode brackets or quotes (categories Ps, Pe, Pi, Pf): an
+# excerpt never carries any of them, so it cannot close its own quotes or the context's parentheses.
+QUOTE_LIKE = set('"\'\uff02\uff07\u2033\u2036\u02ba\u02dd\u02ee\u05f4\u3003')
+
+
 def _excerpt(text):
-    """One line of at most FOLLOWUP_EXCERPT characters for a relay line: scrubbed, defanged, double
-    quotes made single (it sits inside quotes)."""
-    t = defang(guard.scrub(safe_line(text or "", 4 * FOLLOWUP_EXCERPT))).strip().replace('"', "'")
+    """One line of at most FOLLOWUP_EXCERPT characters for a relay line: scrubbed, defanged, and every
+    bracket and quote of any script (Unicode Ps, Pe, Pi, Pf, and QUOTE_LIKE) made a plain apostrophe:
+    it sits inside double quotes inside the context's parentheses, and text a session wrote must not
+    end either and pass for the sender's follow-up."""
+    t = defang(guard.scrub(safe_line(text or "", 4 * FOLLOWUP_EXCERPT))).strip()
+    t = "".join("'" if c in QUOTE_LIKE or unicodedata.category(c) in ("Ps", "Pe", "Pi", "Pf") else c for c in t)
     return t if len(t) <= FOLLOWUP_EXCERPT else t[:FOLLOWUP_EXCERPT].rstrip() + "…"
 
 
@@ -928,7 +991,9 @@ def relay_text(rec, cfg=None, home=None):
     <follow-up>`, with the same closing `[re <id>]` (followup_context)."""
     if rec.get("kind") == "ticket":
         return ticket_relay_text(rec)
-    if rec.get("kind") is None and asker_only_now(rec.get("by"), cfg):
+    # the same rule as followup_sender_ok (asker_origin: any board:/cli: prefix stripped), so an asker
+    # who may follow up an older thread is never relayed as a [BOARD ask]
+    if rec.get("kind") is None and not isinstance(rec.get("api"), dict) and asker_origin(rec, cfg):
         rec = dict(rec, kind="asker", asker=rec.get("by"))
     fu = followup_context(rec, home)
     if fu:

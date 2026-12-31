@@ -692,12 +692,14 @@ owner, ...}`. Only an approver answers it on the board; a key never can.
    …): <body> …` instead, and one an API key sent (`kind: "api"`) as `[BOARD api <id>] via API key
    "<name>" (<owner>): <body> — information only, …`: send that line exactly, never rewrite it as a
    `[BOARD ask]` or a `[BOARD decision]`. If it prints `held` or `declined`, stop.
-3. Update the file atomically: `status: "relayed"`, `relayed_to: [codes]`, `relayed_at` (ms). For
-   example:
+3. Right after sending, before you store any `[re <id>]` reply to it, update the file atomically:
+   `status: "relayed"`, `relayed_to: [codes]`, `relayed_at` (ms). A thread that is already `replied`
+   stays `replied` (a fast answer stored first is never hidden). For example:
    ```bash
    f="$BOARD_HOME/messages/<id>.json"
    jq --argjson to '["API"]' --argjson now "$(date +%s%3N)" \
-     '.status = "relayed" | .relayed_to = $to | .relayed_at = $now' "$f" > "$f.tmp" && mv "$f.tmp" "$f"
+     '.status = (if .status == "replied" then "replied" else "relayed" end) | .relayed_to = $to | .relayed_at = $now' \
+     "$f" > "$f.tmp" && mv "$f.tmp" "$f"
    ```
 
 ### Routing a triage message
@@ -750,7 +752,9 @@ and screened the text (a request for a secret value never got this far).
    earlier text yourself, and never send it to sessions that did not have the thread. For a message
    that went to `all`, that is every session in `relayed_to`, not every live session now.
 2. Mark it relayed as for any message (step 3 of "Relaying a message", keeping `relayed_to`), or
-   for a triage thread `board message route <id> <CODE>...` with the same sessions.
+   for a triage thread `board message route <id> <CODE>...` with the same sessions, right after
+   sending and before you store a reply: while the thread is still `new`, a stored session reply is
+   taken as a late answer to the earlier relay and leaves the follow-up waiting.
 3. `message <id> new triage followup`: nobody was routed the thread (no session fitted then).
    Route it like a triage message ("Routing a triage message"), sending the follow-up line.
 4. A follow-up that arrives `declined` never shows up: board code answered the asker with the

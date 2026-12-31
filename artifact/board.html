@@ -5050,15 +5050,21 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   function followUpSender(m) {
     if (!isLocal() || S.demo || !adapter || typeof adapter.followUp !== 'function' || !canMessage()) return false;
     if (str(m.kind) === 'ticket' || str(m.kind) === 'api' || (m.api && typeof m.api === 'object') || deskThread(m)) return false;
-    const mine = (!!S.me && str(m.by) === S.me) || str(m.by) === 'you';
-    return S.askerOnly ? str(m.kind) === 'asker' && mine : str(m.kind) !== 'asker';
+    // as board-serve: an asker's thread is kind "asker", or an older one (no kind) whose sender is
+    // asker-only now (asker_thread); the sender compared case-insensitively, without board:/cli:
+    const asker = str(m.kind) === 'asker' || m.asker_thread === true;
+    const by = lc(str(m.by)).replace(/^(board|cli):/, '').trim();
+    const mine = (!!S.me && by === lc(S.me).trim()) || by === 'you';
+    return S.askerOnly ? asker && mine : !asker;
   }
   const followUpOpen = (m) => ['relayed', 'replied'].includes(str(m.status));
   // Unsent follow-up text per thread (this page view): a re-render (a new reply, the next poll) keeps it.
   const fuDrafts = new Map();
   const FU_ERRORS = {
     followup_pending: 'Not sent: BOARD hasn\'t relayed the last message in this thread yet. Follow up after it is relayed.',
-    not_followable: 'Not sent: this thread takes no follow-up ({why}). Send a new message instead.',
+    not_followable: 'Not sent: this thread takes no follow-up now (held, declined or waiting for the owner). Send a new message instead.',
+    followup_declined: 'Not sent: your last follow-up in this thread was declined automatically, and it still would be. Ask again later.',
+    busy: 'Not sent: this thread is being updated right now. Try again in a moment.',
     not_sender: 'Not sent: only the sender of this thread can follow it up (an asker\'s thread its asker; any other thread an approver).',
     held_followup: 'Not sent: the secret guard found a request for a secret value. Ask without it.',
     not_found: 'Not sent: this thread is no longer on the board.',
@@ -5066,10 +5072,15 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     bad_body: 'Not sent: the follow-up is empty or too long (at most {max} characters).',
     agent_session: 'Not sent: a Claude Code session may not follow up a thread as the owner.',
   };
+  // not_followable's reason in the page's own words (lib/messages.py followable: a ticket relay, the
+  // local model's thread, or a status that takes none), never board-serve's English detail
+  const FU_NOT_FOLLOWABLE = [[/local model/, 'Not sent: the local model answers this thread, and follow-ups there are not supported yet. Send a new message instead.'],
+    [/ticket relay/, 'Not sent: a ticket relay takes no follow-up. Send a new message instead.']];
   function followUpError(e) {
     const code = e && e.code;
     if (!Object.hasOwn(FU_ERRORS, code)) return false;
-    toast(tr(FU_ERRORS[code], { why: str(e.message) || code, max: String(MSG_FOLLOWUP_MAX) }), true);
+    const special = code === 'not_followable' ? FU_NOT_FOLLOWABLE.find(([re]) => re.test(str(e.message))) : null;
+    toast(tr(special ? special[1] : FU_ERRORS[code], { max: String(MSG_FOLLOWUP_MAX) }), true);
     return true;
   }
   function followUpBox(m) {
@@ -9058,7 +9069,8 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       const m = S.messages.find((y) => str(y.id) === id);
       if (!m) return null;
       add({ id: 'msg:' + id, type: 'message', at: ts(m.created_at), by: str(m.by), body: str(m.body), to: str(m.to) });
-      objs(threadReplies(id)).forEach((r, i) => add({ id: 'rp:' + id + ':' + i, type: 'reply', at: ts(r.created_at), by: str(r.from), body: str(r.body) }));
+      // a follow-up row is the sender asking again, not a session's reply: left out, as lib/chain.py does
+      objs(threadReplies(id)).forEach((r, i) => { if (r.kind !== 'followup') add({ id: 'rp:' + id + ':' + i, type: 'reply', at: ts(r.created_at), by: str(r.from), body: str(r.body) }); });
       root = { id, kind: 'message', title: str(m.body).split('\n')[0], from: str(m.by), status: str(m.status), answer: null, committee: false, red_line: false, production: false, created_at: ts(m.created_at) };
     } else return null;
     nodes.sort((a, b) => (a.at ? 0 : 1) - (b.at ? 0 : 1) || a.at - b.at);
@@ -11517,7 +11529,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       "Hide earlier replies": "隱藏較早的回覆",
       "New reply": "新回覆",
       "Mark read": "標為已讀",
-      "Ask a follow-up in this thread…": "在這個 thread 繼續追問…",
+      "Ask a follow-up in this thread…": "在這個對話串繼續追問…",
       "Follow-up for {to}": "追問 {to}",
       "Send follow-up": "送出追問",
       "Follow up": "追問",
@@ -11525,16 +11537,20 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       "follow-up waiting": "追問等待轉送",
       "declined, not relayed": "已婉拒，未轉送",
       "Follow-up #{n} is waiting for BOARD to relay it.": "第 {n} 則追問正在等 BOARD 轉送。",
-      "BOARD relays it with this thread's context to {who}.": "BOARD 會附上這個 thread 的前文，轉給 {who}。",
+      "BOARD relays it with this thread's context to {who}.": "BOARD 會附上這個對話串的前文，轉給 {who}。",
       "Follow-up sent. BOARD relays it to the same sessions.": "追問已送出，BOARD 會轉給同一批 session。",
-      "Follow-up declined automatically, not relayed: compute is busy. The automatic reply is in the thread.": "追問已自動婉拒，沒有轉送：目前運算資源吃緊。自動回覆在 thread 裡。",
-      "Follow-up declined automatically, not relayed: the owner is away and not taking requests. The automatic reply is in the thread.": "追問已自動婉拒，沒有轉送：主人不在，暫不受理請求。自動回覆在 thread 裡。",
-      "Follow-up declined automatically, not relayed: the owner isn't taking requests. The automatic reply is in the thread.": "追問已自動婉拒，沒有轉送：主人目前不受理請求。自動回覆在 thread 裡。",
-      "Not sent: BOARD hasn't relayed the last message in this thread yet. Follow up after it is relayed.": "沒有送出：BOARD 還沒轉送這個 thread 的上一則訊息，等轉送後再追問。",
-      "Not sent: this thread takes no follow-up ({why}). Send a new message instead.": "沒有送出：這個 thread 不能追問（{why}），請改送一則新訊息。",
-      "Not sent: only the sender of this thread can follow it up (an asker's thread its asker; any other thread an approver).": "沒有送出：只有這個 thread 的寄件人可以追問（asker 的 thread 限 asker 本人；其他 thread 限 approver）。",
+      "Follow-up declined automatically, not relayed: compute is busy. The automatic reply is in the thread.": "追問已自動婉拒，沒有轉送：目前運算資源吃緊。自動回覆在對話串裡。",
+      "Follow-up declined automatically, not relayed: the owner is away and not taking requests. The automatic reply is in the thread.": "追問已自動婉拒，沒有轉送：主人不在，暫不受理請求。自動回覆在對話串裡。",
+      "Follow-up declined automatically, not relayed: the owner isn't taking requests. The automatic reply is in the thread.": "追問已自動婉拒，沒有轉送：主人目前不受理請求。自動回覆在對話串裡。",
+      "Not sent: BOARD hasn't relayed the last message in this thread yet. Follow up after it is relayed.": "沒有送出：BOARD 還沒轉送這個對話串的上一則訊息，等轉送後再追問。",
+      "Not sent: this thread takes no follow-up now (held, declined or waiting for the owner). Send a new message instead.": "沒有送出：這個對話串目前不能追問（已攔下、已婉拒，或在等主人決定），請改送一則新訊息。",
+      "Not sent: the local model answers this thread, and follow-ups there are not supported yet. Send a new message instead.": "沒有送出：這個對話串由本機模型回答，目前還不支援追問，請改送一則新訊息。",
+      "Not sent: a ticket relay takes no follow-up. Send a new message instead.": "沒有送出：工單轉送不能追問，請改送一則新訊息。",
+      "Not sent: your last follow-up in this thread was declined automatically, and it still would be. Ask again later.": "沒有送出：你在這個對話串的上一則追問已被自動婉拒，現在送出也一樣會被婉拒，請稍後再問。",
+      "Not sent: this thread is being updated right now. Try again in a moment.": "沒有送出：這個對話串正在更新，請稍後再試。",
+      "Not sent: only the sender of this thread can follow it up (an asker's thread its asker; any other thread an approver).": "沒有送出：只有這個對話串的寄件人可以追問（提問者的對話串限提問者本人；其他對話串限核准者）。",
       "Not sent: the secret guard found a request for a secret value. Ask without it.": "沒有送出：機密防護發現內容在索取機密值，請拿掉那部分再問。",
-      "Not sent: this thread is no longer on the board.": "沒有送出：這個 thread 已經不在看板上。",
+      "Not sent: this thread is no longer on the board.": "沒有送出：這個對話串已經不在看板上。",
       "Not sent: the follow-up is too long. Split it into several.": "沒有送出：追問太長，請拆成幾則。",
       "Not sent: the follow-up is empty or too long (at most {max} characters).": "沒有送出：追問是空的或太長（最多 {max} 個字元）。",
       "Not sent: a Claude Code session may not follow up a thread as the owner.": "沒有送出：Claude Code session 不能代替主人追問。",

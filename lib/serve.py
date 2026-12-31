@@ -48,7 +48,8 @@ client that can't be told is allowed, audited peer_unresolved, except the presen
                                        characters; a secret request is refused (400 held_followup);
                                        only a relayed or replied thread (409 not_followable,
                                        followup_pending); an asker's while askers are declined: 201
-                                       status "declined" with the canned reply; loopback: 403
+                                       status "declined" with the canned reply, then 409
+                                       followup_declined while they still are; loopback: 403
                                        agent_session for a client under an agent session
   POST /api/uploads                    the raw bytes of one image (Content-Type image/png|jpeg|gif|webp,
                                        X-Filename: the percent-encoded file name, display text only;
@@ -846,8 +847,12 @@ def _reply_times(home, mid):
 def message_threads(home):
     """Every message thread, latest activity first: [{"m": record + last_activity_at, "at"}].
     Activity is the latest of the message's creation, its release and its replies, so a new reply
-    brings an old thread back up. Ties: the higher id first (stable for the history cursor)."""
+    brings an old thread back up. Ties: the higher id first (stable for the history cursor).
+    `asker_thread: true` on a message stored without a `kind` whose sender is asker-only now
+    (lib/messages.py asker_origin), so the page offers its follow-up to that asker, never to an
+    approver, as board-serve decides."""
     out = []
+    cfg = None
     for path in glob.glob(os.path.join(home, "messages", "*.json")):
         m = read_json(path)
         if not isinstance(m, dict) or not MSG_ID_RE.fullmatch(str(m.get("id") or "")):
@@ -856,6 +861,10 @@ def message_threads(home):
         row = {k: m[k] for k in MESSAGE_KEYS if k in m}
         if isinstance(m.get("desk"), dict):     # the local asker desk's progress (lib/desk.py)
             row["desk"] = desk.public(m["desk"])
+        if m.get("kind") is None and not isinstance(m.get("api"), dict) and m.get("by"):
+            cfg = cfg if cfg is not None else fleet.load_fleet()
+            if messages.asker_origin(m, cfg):
+                row["asker_thread"] = True
         row["last_activity_at"] = at
         out.append({"m": row, "at": at})
     out.sort(key=lambda t: (t["at"], t["m"]["id"]), reverse=True)
@@ -2515,7 +2524,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             raise Refused(403, "not_approver", "only approvers, release managers and askers send messages")
         self.refuse_agent_client(ident, via, "message-followup", "a Claude Code session may not follow up a board "
                                  "thread as the owner; a session answers with board message reply", id=mid)
-        status = {"not_found": 404, "not_sender": 403, "not_followable": 409, "followup_pending": 409}
+        status = {"not_found": 404, "not_sender": 403, "not_followable": 409, "followup_pending": 409,
+                  "followup_declined": 409, "busy": 503}
         with self.server.write_lock:
             try:
                 row, rec = messages.followup(self.server.home, mid, ident, text, cfg=cfg, background_alert=True)

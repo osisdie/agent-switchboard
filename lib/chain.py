@@ -302,11 +302,12 @@ def message_row(m, reader):
 
 def thread_replies(home, mid):
     """(the latest REPLIES_PER_THREAD replies through REPLY_KEYS, oldest first; how many older ones
-    were left out)."""
+    were left out). A follow-up row (kind "followup", lib/messages.py followup) is the sender
+    asking again, not a session's reply: a chain leaves it out (it has no session to draw it on)."""
     rs = []
     for f in glob.glob(os.path.join(home, "messages", mid, "replies", "*.json")):
         r = _read_json(f)
-        if isinstance(r, dict):
+        if isinstance(r, dict) and r.get("kind") != "followup":
             r.setdefault("id", os.path.basename(f)[:-5])
             rs.append({k: r[k] for k in REPLY_KEYS if k in r})
     rs.sort(key=lambda r: _ms(r.get("created_at")))

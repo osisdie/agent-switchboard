@@ -582,15 +582,15 @@ session on the board is refused (400 `unknown_session`).
 sessions"), and askers can't use it at all: their messages default to triage, and board-serve,
 `board message send`, `/api/v1` and MCP refuse `all` for them (403 `asker_no_all`, audited).
 
-**Follow up.** On the self-hosted board, once a thread was relayed (say you asked `@CHORE` and CHORE
+**Follow up.** On the self-hosted board, once a thread was relayed (say you asked `@WEB` and WEB
 replied), **Follow up** on the card opens a box under the replies: what you send goes into the same
 thread, back to "follow-up waiting", and BOARD relays it to the same sessions with the thread's
 context (the original question and the last reply), under the same `[re <msgId>]`, so the session
 answers in the same thread. Only the thread's sender may (an asker their own thread, an API key its
 own thread through `/api/v1` or MCP `follow_up_message`, any other thread an approver); at most
-16000 characters; a follow-up that asks for a secret is refused; one still waiting for BOARD must be
+16000 characters on the page (4000 through `/api/v1` and MCP, like a message); a follow-up that asks for a secret is refused; one still waiting for BOARD must be
 relayed before the next; an asker's follow-up is declined like a new message while the owner is on
-do not disturb or away. Threads the local asker desk answers take no follow-up yet. From a terminal:
+do not disturb or away (and while that lasts, one declined follow-up per thread). Threads the local asker desk answers take no follow-up yet. From a terminal:
 `board message followup <msgId>` (the owner only). See
 [docs/contract.md, "Thread follow-ups"](docs/contract.md#thread-follow-ups).
 

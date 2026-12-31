@@ -1158,7 +1158,7 @@ $BOARD_HOME/
 | `POST /api/uploads/<id>/delete` `{}` | the composer's ✕: deletes the caller's own upload that no message carries yet → 204, audited (`upload-delete`). Same Host / identity / CSRF checks, and like an upload only `approvers` ∪ `release_managers` ∪ `askers` (else 403 `not_approver`, audited); the lock not free within 5 s → 503 `busy`; an invalid id → 400 `bad_id`; an unknown id and someone else's alike → 404 `not_found`; one a message carries → 409 `in_use` (it ages out) |
 | `POST /api/messages` `{to, body, attachments?}` | `attachments`: at most 4 distinct upload ids, each uploaded by this same identity and still stored; anything else (an unknown id or someone else's, a duplicate, a fifth, not a list) → 400 `bad_attachments`, audited, nothing written. The image store's lock not free within 5 s → 503 `busy` with `Retry-After`, nothing written (the images are marked as carried before the message is written), so a retry never duplicates it. `to`: a session code, `"triage"` (the operator routes it, see "Message routing") or `"all"`. Only for `approvers` ∪ `release_managers` ∪ `askers` (else 403 `not_approver`); an asker who is not an approver or release manager may not send to `"all"` (403 `asker_no_all`, audited, nothing written); `all` / `triage` in another case → 400 `bad_to`, a code that is not a session on the board → 400 `unknown_session`; writes `messages/<id>.json` (`^m-[0-9]+-[a-z0-9]+$`) with `by: <identity>`, the body scrubbed, and `status: "new"`, or `"held"` when the secret guard flags it → 201 `{id, status, reason?}` (see "Secret guardrails"). From an asker while the owner is on do-not-disturb or compute is short: `status: "declined"`, the canned reply added from BOARD, never relayed → 201 `{id, status: "declined", reason: "owner_dnd"\|"owner_away"\|"compute_low", reply}` (after the rate limit, which still applies; the secret guard's hold comes first) (see "Owner availability") On the loopback listener a client under an agent session → 403 `agent_session`, audited, nothing written ("Who may act for someone else"). |
 | `POST /api/messages/<id>/decline` `{confirm: "decline", reason}` | declines a `held` message: never relayed. The same rules as release (owners only, the two verified listeners only → else 403 `decline_refused`, the sender with more than one owner → 403 `self_decline`, 400 `confirm_required`, 404, 409 `not_held`). `reason` is required, at most 500 characters (else 400 `bad_reason`), scrubbed by the secret guard and defanged. Sets `status: "declined"`, `declined_reason: "held_declined"`, `declined_at`, `declined_by`, `decline_note`; writes a BOARD thread note to the sender ("A board owner did not relay this message: <reason>", `notice: "held_declined"`); audited (`guard` `decline` with the note, `serve` `message-decline`); resolves the held alert → 200 `{id, status: "declined"}` |
-| `POST /api/messages/<id>/followup` `{body}` | a follow-up in a thread (see "Thread follow-ups"): `lib/messages.py` `followup`. The body may be up to 192 KiB (16000 characters of any script, JSON-escaped), else 413 `too_large`; `body` a non-empty string, else 400 `bad_body`. Only for `approvers` ∪ `release_managers` ∪ `askers` (else 403 `not_approver`, audited); on the loopback listener a client under an agent session → 403 `agent_session`, audited, nothing written ("Who may act for someone else"). Then: no such message → 404 `not_found`; not this thread's sender → 403 `not_sender`; still `new` → 409 `followup_pending`; held, declined, with the local desk, an owner's call or a ticket relay → 409 `not_followable`; over 16000 characters after trimming → 400 `bad_body` (never cut); a request for a secret value → 400 `held_followup` (audited `held-followup`, alert `guard:held-followup:<id>`, nothing stored). Otherwise 201 `{id, followup: <reply id>, status: "new"}`, or `{id, followup, status: "declined", reason, reply}` for an asker's follow-up while askers are declined. Audited (`message-followup`). |
+| `POST /api/messages/<id>/followup` `{body}` | a follow-up in a thread (see "Thread follow-ups"): `lib/messages.py` `followup`. The body may be up to 192 KiB (16000 characters of any script, JSON-escaped), else 413 `too_large`; `body` a non-empty string, else 400 `bad_body`. Only for `approvers` ∪ `release_managers` ∪ `askers` (else 403 `not_approver`, audited); on the loopback listener a client under an agent session → 403 `agent_session`, audited, nothing written ("Who may act for someone else"). Then: no such message → 404 `not_found`; not this thread's sender → 403 `not_sender`; still `new` → 409 `followup_pending`; held, declined, with the local desk, an owner's call or a ticket relay → 409 `not_followable`; over 16000 characters after trimming → 400 `bad_body` (never cut); a request for a secret value → 400 `held_followup` (audited `held-followup`, alert `guard:held-followup:<id>`, nothing stored); the sender's last follow-up declined and askers still declined → 409 `followup_declined`; the thread locked by another writer over 10 s → 503 `busy`. Otherwise 201 `{id, followup: <reply id>, status: "new"}`, or `{id, followup, status: "declined", reason, reply}` for an asker's follow-up while askers are declined. Audited (`message-followup`). |
 | `POST /api/messages/<id>/release` `{confirm: "release", note?}` | releases a `held` message. `note` (optional, at most 500 characters, else 400 `bad_note`): scrubbed, kept as `release_note` and shown to the sender in the BOARD thread note `notice: "released"`. Approvers only (empty `approvers` → 403 `no_approvers`; else 403 `not_approver`, audited). Without the confirm body → 400 `confirm_required`; unknown id → 404; not held → 409 `not_held`. A channel other than the two verified listeners (a future API key) → 403 `release_refused`; with more than one approver, the message's own sender → 403 `self_release` (except `local`: on the loopback listener the identity is always `local`, the owner at this machine). Sets `status: "new"`, `released_by`, `released_at` → 200 `{id, status: "new"}`, audited (`message-release`). An asker's message (see "Owner availability") released while askers are declined (checked at release time, not when it was sent) becomes `status: "declined"` instead, with the canned reply, never relayed → 200 `{id, status: "declined", reason}`, audited (`result: "declined"`) |
 | `POST /api/notify-prefs` `{op, ...}` | Notification controls. `op` is `mute` `{channel, for?\|until?, include_urgent?}`, `unmute` `{channel}`, `level` `{channel, level}` or `presence` `{reduce, level?}`. `channel` is `slack`, `desktop`, `email`, `line`, `sns`, `webhook` or `all`; `for` matches `^[1-9][0-9]{0,4}[mhd]$` (at most 30 days); `until` is `HH:MM` or an ISO time in the next 30 days (a string of at most 64 characters); `include_urgent` and `reduce` are booleans; `level` is `info\|warn\|high\|urgent\|default` (`presence`: `warn\|high\|urgent`). Anything else → 400 `bad_op` / `bad_channel` / `bad_duration` / `bad_level` / `bad_body`, nothing run. Empty `approvers` → 403 `no_approvers`; identity not in `approvers` → 403 `not_approver`, audited. Otherwise `board mute\|unmute\|notify-level\|notify-presence … --by board:<identity>` (argv, no shell) → 200 `{status: "ok", notify}` (the new `notify` state). Failure → 500 `prefs_failed`. On the loopback listener a client under an agent session → 403 `agent_session`, audited, nothing written ("Who may act for someone else"). |
 | `POST /api/presence` `{visible, idle_ms?}` | The page's presence heartbeat. `visible` boolean; `idle_ms` integer ms since the viewer last clicked, tapped, scrolled or typed, at most 86400000 (a day), or null (else 400 `bad_body`). The server records `interaction_at = <server now> − max(0, idle_ms)`, so a page clock that runs fast changes nothing. Any time the page sends (`interaction_at` in the body) is ignored: without `idle_ms` the last interaction is unknown, so the viewer does not count as watching. Same approver rule as `/api/notify-prefs`. Recorded in `presence.json` under the listener's verified identity, never one from the body → 200 `{status: "ok", visible}`. Audited only when the identity's `visible` changes. On the loopback listener a client under an agent session → 403 `agent_session`, audited, nothing written ("Who may act for someone else"). |
@@ -1204,9 +1204,11 @@ State (`/api/state` and every SSE frame):
                  last_activity_at and only these fields: id, to, body, by, created_at, status,
                  relayed_to, relayed_at, held_reason, held_at, released_by, released_at, kind,
                  asker, event, ticket, task_id, api, via, routed_to, routed_at, declined_reason,
-                 declined_at ],
+                 declined_at, followup; asker_thread: true on a message stored without a kind whose
+                 sender is asker-only now ("Thread follow-ups") ],
   "replies":   { "<msgId>": [ the latest 50, oldest first: id, from, body, created_at, redacted,
-                 canned? (owner_dnd|owner_away|compute_low: BOARD's automatic reply to a declined message) ] },
+                 canned? (owner_dnd|owner_away|compute_low: BOARD's automatic reply to a declined message);
+                 a follow-up row: kind "followup", by, via?, declined? instead of from ] },
   "messages_older": n (threads not in "messages": GET /api/messages pages them),
   "operator":  { heartbeat_at, version, operator_session, account_hint, approver_ids,
                  release_manager_ids, usage: {five_hour, seven_day, updated_at,
@@ -2046,7 +2048,9 @@ board only: the Artifact db has no follow-up, and the claude.ai board shows no f
   asker desk answers (`status: "desk"`, or `desk.state` queued, delivered, answered or withheld and
   not forwarded) and a ticket relay: `not_followable` (409). Follow-ups in a desk thread are not
   supported yet: send a new message.
-- **The text.** At most `MAX_REPLY` (16000) characters after trimming, refused whole, never cut.
+- **The text.** At most `MAX_REPLY` (16000) characters after trimming, refused whole, never cut;
+  through `/api/v1` and MCP at most 4000, like a message (their request body is at most 16 KiB:
+  413 `too_large` over it), and the page's route takes up to 192 KiB.
   The secret guard screens it: a request for a secret value is refused (`held_followup`, audited
   `held-followup` without the text, a high alert `guard:held-followup:<id>`, nothing stored).
   Otherwise it is scrubbed and stored as a reply row `{id, kind: "followup", by, body, created_at}`
@@ -2062,20 +2066,28 @@ board only: the Artifact db has no follow-up, and the claude.ai board shows no f
   sessions that had the thread (`routed_to`, else `relayed_to`; stderr names them) and marks it
   relayed as usual. A session answers with `[re <id>]` as always, and the thread is `replied`
   again. A session's late reply to the earlier relay leaves a pending follow-up `new`; BOARD's own
-  reply (no session fits a triage follow-up) ends it.
+  reply (no session fits a triage follow-up) ends it. `followup`, `reply` and `route` read and write
+  the thread under `flock messages/<id>.lock` (other processes write it too: the operator's `board
+  message reply|route`, the terminal's `board message followup`), so none of them saves a record
+  read before another's write; one that waits over 10 s gets `busy` (503 on the routes).
 - **Declined.** An asker's follow-up (from the page or an asker's key) while askers are declined
   ("Owner availability": do not disturb, compute low, away with "decline") or while the owner is
   away with "wait": the row is stored with `declined: <reason>` (`owner_away` for "wait"), BOARD's
   canned reply follows, the thread keeps its status and nothing is relayed (201 `status:
-  "declined"`); audited `followup-declined`. Approvers' follow-ups are never declined, as their
-  messages are not.
+  "declined"`); audited `followup-declined`. While that still holds, the sender's next follow-up in
+  the thread (its latest follow-up row is a declined one) is refused, nothing stored:
+  `followup_declined` (409). Approvers' follow-ups are never declined, as their messages are not.
 - **Rate.** A follow-up waits for the previous relay (`followup_pending`), so a thread carries at
-  most one unrelayed follow-up; askers' 10-in-10-minutes limit counts messages only.
+  most one unrelayed follow-up, and at most one declined follow-up per spell of declining
+  (`followup_declined`); askers' 10-in-10-minutes limit counts messages only.
 - **The page.** A `relayed` or `replied` card the viewer may follow up has **Follow up** in its foot:
   it opens the card and puts the cursor in the box under the replies (Ctrl/⌘+Enter sends). The
   typed text survives a re-render. The follow-up shows among the replies as the sender's, labelled
   "follow-up" (a declined one also "declined, not relayed"); while it waits the status reads
-  "follow-up waiting" and the box gives way to a note. A refusal names its reason.
+  "follow-up waiting" and the box gives way to a note. A refusal names its reason in the page's own
+  words. Who sees the box follows board-serve's rule: an asker's thread (`kind: "asker"` or
+  `asker_thread`) shows it to its asker only (compared case-insensitively, without `board:`/`cli:`),
+  any other thread to approvers and release managers.
 
 ## Message routing
 
@@ -2433,7 +2445,7 @@ and messages; **nothing a key writes carries authority**:
 | `/api/v1/tasks/{id}/progress` `{}` | `tasks:write` | `board task progress` |
 | `/api/v1/tasks/{id}/pr` `{url, state: open\|closed, head?, method?}` | `tasks:write` | `board task pr` |
 | `/api/v1/messages` `{to, body}` | `write:messages` | a board message from the key (201 `{id, status}`); `to`: a session on the board, `"triage"` or `"all"` (a key issued to an asker: 403 `asker_no_all`, audited); see below |
-| `/api/v1/messages/{id}/followup` `{body}` | `write:messages` | a follow-up in a thread this key started (201 `{id, followup, status: "new"\|"declined"}`), relayed under the same `[BOARD api <id>]` tag; another key's or a person's thread: 403 `not_sender`; see "Thread follow-ups" (its 409s, 400 `held_followup`; the 16 KiB body limit of every write) |
+| `/api/v1/messages/{id}/followup` `{body}` | `write:messages` | a follow-up in a thread this key started (201 `{id, followup, status: "new"\|"declined"}`), relayed under the same `[BOARD api <id>]` tag; another key's or a person's thread: 403 `not_sender`; `body` at most 4000 characters (the 16 KiB body limit of every write: 413 over it); see "Thread follow-ups" (its 409s, 400 `held_followup`) |
 | `/api/v1/tickets/{ref}/take` `{session, note?}` | `tickets:take` | a **pending** board decision, see below (202 `{decision_id, status: "pending"}`) |
 
 - A key may create a task in, or move it to, `plan`, `design`, `build` or `test` only. `deploy`,
@@ -4482,8 +4494,9 @@ in the list only when it was discussed, and so only for a reader of notes.
 the same viewer mask as the state (emails for owners only). Nothing outside the allowlists reaches
 the output. A decision gives its question, options, kind, source, tool name, status, task, stage,
 gate and times: never its `context`, a permission prompt's tool `summary` or tool input. A message
-gives its API key's display name only (no key id) and the number of attachments (no file names). A
-task gives its id, title, status, gates, PR and ticket `{provider, key, url}`, not its owner.
+gives its API key's display name only (no key id) and the number of attachments (no file names); its
+thread's follow-up rows ("Thread follow-ups") are left out, being the sender asking again, not a
+session's reply. A task gives its id, title, status, gates, PR and ticket `{provider, key, url}`, not its owner.
 
 - **Notes** are for the deciders (approvers and release managers) by default. fleet.yaml
   `chain.notes_visible_to: viewers` lets every board reader see them; any other value, or none,

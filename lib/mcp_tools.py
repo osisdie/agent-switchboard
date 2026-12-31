@@ -157,9 +157,10 @@ WRITE_TOOLS = [
                 "follow-up reaches the same sessions with the thread's context, information only, and they "
                 "answer in the same thread (get_message shows it). Only a relayed or replied thread (one "
                 "still waiting to be relayed: followup_pending); never another key's or a person's thread "
-                "(not_sender). At most 16000 characters. One asking for a secret value is refused "
-                "(held_followup). A key issued to an asker, while the owner is on do-not-disturb, away or "
-                "compute is short, gets status \"declined\" with a canned reply: never relayed."),
+                "(not_sender). At most 4000 characters, like send_message. One asking for a secret value is "
+                "refused (held_followup). A key issued to an asker, while the owner is on do-not-disturb, away "
+                "or compute is short, gets status \"declined\" with a canned reply: never relayed; another "
+                "one while that still holds: followup_declined, nothing stored."),
     _write_tool("ticket_take_request", "Ask to start a ticket", "/api/v1/tickets/{ref}/take",
                 "Ask an approver to start a tracker ticket in a session. This only creates a PENDING board "
                 "decision (\"Start KEY in CODE?\") and returns its id; nothing runs until an approver "
