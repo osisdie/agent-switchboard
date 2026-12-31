@@ -9,6 +9,8 @@ every text node and every title / placeholder / aria-label is checked:
   - in English, none matches a Chinese one;
   - data (questions, titles, session codes) stays as it is in both;
   - the choice persists (localStorage), sets <html lang>, and works with storage blocked.
+Before any of that, a static check that runs without a browser: the dictionary lists no key twice
+(JS keeps the later one silently, so two translations of one string could disagree unnoticed).
 
 Needs python playwright and a Chromium it can launch; without them it prints "skipped" and
 exits 0, so it never blocks anyone. CI does not run it.
@@ -28,10 +30,36 @@ PAGE_FILE = os.path.join(REPO, "artifact", "board.html")
 PAGE = "file://" + PAGE_FILE + "?demo=1"
 VERBOSE = "-v" in sys.argv[1:]
 
+
+
+def duplicate_keys():
+    """Keys the zh-TW dictionary lists more than once (a later one silently wins in JS): [(key, [values])].
+    Static: no browser needed, so it runs even where playwright is not installed."""
+    src = open(PAGE_FILE, encoding="utf-8").read()
+    body = src[src.index("function ZH_TW() {"):]
+    body = body[body.index("return {") + len("return "):body.index("\n    };") + 6]
+    seen = {}
+
+    def pairs(ps):
+        for k, v in ps:
+            seen.setdefault(k, []).append(v)
+        return dict(ps)
+    json.loads(re.sub(r",\s*}$", "}", body.strip()), object_pairs_hook=pairs)
+    return [(k, vs) for k, vs in seen.items() if len(vs) > 1]
+
+
+DUPS = duplicate_keys()
+if DUPS:
+    print("  FAIL the zh-TW dictionary has no duplicate keys")
+    print("       " + "; ".join("%s -> %s" % (json.dumps(k, ensure_ascii=False), " / ".join(vs)) for k, vs in DUPS)[:600])
+    sys.exit(1)
+if VERBOSE:
+    print("  ok   the zh-TW dictionary has no duplicate keys")
+
 try:
     from playwright.sync_api import sync_playwright
 except ImportError:
-    print("skipped: python playwright is not installed")
+    print("skipped: python playwright is not installed (the duplicate-key check passed)")
     sys.exit(0)
 
 passed = failed = 0
