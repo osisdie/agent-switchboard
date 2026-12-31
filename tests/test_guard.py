@@ -857,7 +857,11 @@ class EndToEnd(unittest.TestCase):
         """The page releases a held message only from the second (confirm) click, approvers only."""
         page = slurp(os.path.join(REPO, "artifact", "board.html"))
         fn = page.split("function guardNote(m) {", 1)[1].split("\n  function ", 1)[0]
-        self.assertIn("awayEditor()", fn)
+        # approvers only, never in the demo: guardNote asks canReleaseHeld(), whose one line says so
+        self.assertIn("if (!canReleaseHeld()) return box;", fn)
+        rule = page.split("const canReleaseHeld = ", 1)[1].split("\n", 1)[0]
+        for part in ("!S.demo", "awayEditor()", "adapter.releaseMessage"):
+            self.assertIn(part, rule)
         self.assertLess(fn.index("rel.addEventListener('click'"), fn.index("adapter.releaseMessage(m.id"))
         self.assertIn("yes.addEventListener('click'", fn)
         self.assertIn("{ confirm: 'release' }", page)
