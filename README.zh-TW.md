@@ -1432,6 +1432,9 @@ bin/board-serve              # local: http://127.0.0.1:39410
 ```
 
 或者讓 `fleet-up` 在 tmux session `switchboard` 的 `serve` 視窗裡啟動它（`serve.enabled: true`）。
+只有 port 已經有回應，或某個 `serve` 視窗裡確實在跑 board-serve（還在啟動中）時，它才會略過。
+tmux-resurrect 還原出來的空 shell `serve` 視窗不算數：fleet-up 會在第一個閒置的視窗裡重新啟動 board-serve
+（`respawn-window -k`），忙碌中或多出來的視窗則保持原樣。
 
 - **即時且不耗 token。**`board-serve` 讀取 `$BOARD_HOME`，並透過 Server-Sent Events 把每個變更推送到開著的頁面。
   回到分頁時（切回來、從睡眠喚醒、重新連上網路），頁面會追上最新狀態：重新讀取一次狀態；離開很久的話則改開

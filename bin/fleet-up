@@ -32,7 +32,12 @@
 # board-collect, after `board-collect --baseline` when $BOARD_HOME/alerts.json does not exist
 # yet (no alert storm for conditions already open).
 # With `serve.enabled: true` it also runs bin/board-serve (the self-hosted board, 127.0.0.1 only)
-# in window "serve" of that tmux session, unless serve.port already answers.
+# in window "serve" of that tmux session, unless serve.port already answers. A window named
+# "serve" alone does not count (tmux-resurrect restores it as an empty shell after a reboot): it
+# skips only while board-serve really runs in one (start command or process tree: still starting),
+# else restarts the first idle "serve" window (one pane: dead, or a shell with no children) with
+# `respawn-window -k`, else opens a new one. Busy or extra "serve" windows are left alone (logged).
+# The collector needs no such check: board-collect holds $BOARD_HOME/collect.lock while it runs.
 #
 # Only one fleet-up runs at a time ($BOARD_HOME/fleet-up.lock); a second one exits 0 at once,
 # silently, so it is safe to call from a shell rc file, systemd and a logon task together.
@@ -187,6 +192,35 @@ if [ -z "$only" ] && [ "$(python3 "$FLEET" get collector true)" = true ]; then
   fi
 fi
 
+# serve_pane_state PID: what runs in the pane whose process is PID, from $ps_out (pid ppid args):
+#   serve  board-serve runs in its process tree: board-serve itself, a shell or env running
+#          bin/board-serve (its shebang), or python running the lib/serve.py it execs
+#   idle   PID is a shell with no children (e.g. the empty shell tmux-resurrect restores)
+#   busy   anything else (ssh, htop, vim, tail -f, a shell with a child, PID not found, no ps
+#          output): never reused
+serve_pane_state() {
+  [ -n "$ps_out" ] || { echo busy; return; }
+  printf '%s\n' "$ps_out" | awk -v root="$1" '
+    function base(s) { sub(/.*\//, "", s); sub(/^-/, "", s); return s }  # -bash: a login shell
+    function shell(b) { return b ~ /^(ba|da|z|k|mk|tc|c|fi|a)?sh$/ }
+    { n++; pid[n] = $1; par[$1] = $2
+      b0 = base($3); b1 = base($4); sh0[$1] = shell(b0)
+      srv[$1] = (b0 == "board-serve" \
+                 || (b1 == "board-serve" && (shell(b0) || b0 == "env")) \
+                 || (b0 ~ /^python[0-9.]*$/ && $4 ~ /(^|\/)lib\/serve\.py$/)) }
+    END {
+      if (!(root in par)) { print "busy"; exit }
+      inr[root] = 1
+      do { more = 0
+           for (i = 1; i <= n; i++) { p = pid[i]; if (!(p in inr) && (par[p] in inr)) { inr[p] = 1; more = 1 } }
+      } while (more)
+      cnt = 0; hit = 0
+      for (p in inr) { cnt++; if (srv[p]) hit = 1 }
+      print hit ? "serve" : ((cnt == 1 && sh0[root]) ? "idle" : "busy")
+    }'
+}
+TAB="$(printf '\t')"
+
 # The self-hosted board (bin/board-serve) in window "serve" of tmux session switchboard.
 if [ -z "$only" ] && [ "$(python3 "$FLEET" get serve.enabled false)" = true ]; then
   serve_port="$(python3 "$FLEET" get serve.port 39410)"
@@ -196,19 +230,58 @@ if [ -z "$only" ] && [ "$(python3 "$FLEET" get serve.enabled false)" = true ]; t
   if command -v timeout >/dev/null 2>&1 \
      && timeout 2 bash -c 'exec 3<>"/dev/tcp/127.0.0.1/$1"' _ "$serve_port" 2>/dev/null 8>&-; then
     log "serve: port $serve_port already answers — skip"
-  elif tmux list-windows -t "=switchboard" -F '#{window_name}' 2>/dev/null 8>&- | grep -qx serve; then
-    log "serve: window switchboard:serve exists — skip"
   else
-    serve_cmd="BOARD_HOME=$(printf '%q' "$BOARD_HOME")"
-    [ -n "${BOARD_CONFIG_DIR:-}" ] && serve_cmd="$serve_cmd BOARD_CONFIG_DIR=$(printf '%q' "$BOARD_CONFIG_DIR")"
-    serve_cmd="$serve_cmd $(printf '%q' "$REPO/bin/board-serve")"
+    # run by tmux's default-shell, which may not be bash: POSIX single quotes (sq), not %q
+    serve_cmd="BOARD_HOME=$(sq "$BOARD_HOME")"
+    [ -n "${BOARD_CONFIG_DIR:-}" ] && serve_cmd="$serve_cmd BOARD_CONFIG_DIR=$(sq "$BOARD_CONFIG_DIR")"
+    serve_cmd="$serve_cmd $(sq "$REPO/bin/board-serve")"
+    # A window named "serve" proves nothing: tmux-resurrect brings it back after a reboot as an
+    # empty shell. Look inside: skip only while board-serve really runs there (still starting),
+    # else reuse the first idle one (a single-pane window whose pane is dead or an idle shell).
+    serve_running=""; serve_reuse=""; serve_seen=" "; serve_windows=0; serve_left=0
     if tmux has-session -t "=switchboard" 2>/dev/null 8>&-; then
+      ps_out="$(ps -A -o pid= -o ppid= -o args= 2>/dev/null 8>&-)"
+      while IFS=$'\t' read -r s_win s_name s_npanes s_dead s_pid s_start; do
+        [ "$s_name" = serve ] || continue
+        case "$serve_seen" in *" $s_win "*) ;; *) serve_seen="$serve_seen$s_win "; serve_windows=$((serve_windows + 1)) ;; esac
+        s_state=dead
+        if [ "$s_dead" != 1 ]; then
+          case "$s_start" in
+            *board-serve*) s_state=serve ;;
+            *) s_state="$(serve_pane_state "$s_pid")" ;;
+          esac
+        fi
+        if [ "$s_state" = serve ]; then
+          [ -n "$serve_running" ] || serve_running="$s_win"
+        elif [ -z "$serve_reuse" ] && [ "$s_npanes" = 1 ] && { [ "$s_state" = dead ] || [ "$s_state" = idle ]; }; then
+          serve_reuse="$s_win"
+        fi
+      done < <(tmux list-panes -s -t "=switchboard" \
+                 -F "#{window_id}${TAB}#{window_name}${TAB}#{window_panes}${TAB}#{pane_dead}${TAB}#{pane_pid}${TAB}#{pane_start_command}" \
+                 2>/dev/null 8>&-)
+    fi
+    if [ -n "$serve_running" ]; then
+      log "serve: board-serve runs in window switchboard:serve ($serve_running) but port $serve_port does not answer yet — skip (still starting?)"
+    elif [ -n "$serve_reuse" ]; then
+      log "serve: window switchboard:serve ($serve_reuse) has no board-serve — starting board-serve on 127.0.0.1:$serve_port in it"
+      if run tmux respawn-window -k -t "$serve_reuse" "$serve_cmd"; then
+        # keep the name even where automatic-rename is on (a restored window may have it)
+        run tmux rename-window -t "$serve_reuse" serve
+        serve_left=$((serve_windows - 1))
+      else
+        log "serve: respawn of $serve_reuse failed — starting board-serve in a new window"
+        run tmux new-window -d -t "=switchboard:" -n serve "$serve_cmd"
+        serve_left=$serve_windows
+      fi
+    elif tmux has-session -t "=switchboard" 2>/dev/null 8>&-; then
       log "serve: starting board-serve on 127.0.0.1:$serve_port in new window of tmux session switchboard"
       run tmux new-window -d -t "=switchboard:" -n serve "$serve_cmd"
+      serve_left=$serve_windows
     else
       log "serve: starting board-serve on 127.0.0.1:$serve_port in tmux session switchboard"
       run tmux new-session -d -s switchboard -n serve "$serve_cmd"
     fi
+    [ "$serve_left" -gt 0 ] && log "serve: $serve_left other window(s) named serve without board-serve left as they are (busy, or not needed); close them by hand"
   fi
 fi
 
