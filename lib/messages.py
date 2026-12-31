@@ -581,7 +581,10 @@ def release(home, mid, by, cfg=None, note=None):
     thread with the release notice. Under thread_lock: the record is read (and found still held)
     and written inside it, so a writer in another process (another board-serve listener's decline,
     the operator's reply or route) is never undone; the held alert is resolved and the images let
-    go after the lock (notify can take seconds)."""
+    go after the lock (notify can take seconds). An asker's message may run the desk's health check
+    inside the lock (_to_desk: lib/desk.py route_ok, a network probe of the local model when its
+    cached state is stale), so the lock can be held for that long; other writers wait (up to 10 s,
+    then busy)."""
     note = clean_note(note)
     with thread_lock(home, mid):
         rec, unmark = _release(home, mid, by, cfg, note)
@@ -823,15 +826,18 @@ def reply_guard(home, mid, frm):
     reserved_self: a session renamed BOARD, the operator's code, cli, an owner's or approver's id).
     So a session never stores a reply as BOARD or as another session. Refused (and a guard check
     that fails): audited, a high alert guard:impersonation:message-reply:<id> without CODE or the
-    text, nothing stored. Returns how it was allowed ("board-serve", "terminal", "operator" or
-    "self"), else None. lib/desk.py calls reply() itself: never through this guard."""
+    text, nothing stored. Returns (how it was allowed, the code to store): ("board-serve" |
+    "terminal" | "operator", FRM as given) or ("self", the session's own code as the fleet spells
+    it: `--from qa` in session QA is stored as QA, so it matches routed_to / relayed_to); else
+    None. A session outside tmux is told by its registered name (/rename can set it), as for
+    `board ticket done --from`. lib/desk.py calls reply() itself: never through this guard."""
     committee = None
     reason, found = "agent-session", None
     try:
         import committee  # noqa: PLC0415 - lib/committee.py
         ok, via, found = committee.act_guard(home, os.getppid(), operator_form=True)
         if ok:
-            return str(via or "allowed")
+            return str(via or "allowed"), frm
         if isinstance(found, str) and CODE_RE.fullmatch(found):
             if committee.reserved_self(home, found):
                 reason = "reserved-name"
@@ -840,7 +846,7 @@ def reply_guard(home, mid, frm):
                 mine = {found.casefold(), str(committee.canon(m, found)).casefold()}
                 if isinstance(frm, str) and (frm.casefold() in mine
                                              or str(committee.canon(m, frm)).casefold() in mine):
-                    return "self"
+                    return "self", str(committee.canon(m, found))
     except Exception as exc:  # noqa: BLE001 - fail closed, said as such
         if committee is not None:
             committee.refuse_check_failed(home, "message-reply", mid, type(exc).__name__)
@@ -887,7 +893,7 @@ def _reply(home, mid, frm, text, extra):
     _write(os.path.join(_dir(home), mid, "replies", rid + ".json"), row)
     # a follow-up still waiting to be relayed stays "new" when a session's late reply to the earlier
     # relay arrives (else the watch would never list it); BOARD's own reply (no session fits) ends it
-    pending = rec.get("status") == "new" and isinstance(rec.get("followup"), dict) and frm != "BOARD"
+    pending = rec.get("status") == "new" and isinstance(rec.get("followup"), dict) and frm.casefold() != "board"
     if rec.get("status") not in ("held", "declined", AWAITING_OWNER) and not pending:
         rec["status"] = "replied"
         _write(path_of(home, mid), rec)
@@ -1429,9 +1435,14 @@ def main(argv):
                 sys.stderr.write("board message: with the local asker desk (lib/desk.py); never relay it\n")
             return 0
         if args.cmd == "reply":
-            if not reply_guard(home, args.id, args.frm):    # first: a bad --from is audited too
+            allowed = reply_guard(home, args.id, args.frm)    # first: a bad --from is audited too
+            if not allowed:
                 return 4
-            row, redacted = reply(home, args.id, args.frm, _text(args.text, args.file))
+            via, frm = allowed
+            row, redacted = reply(home, args.id, frm, _text(args.text, args.file))
+            if via != "self":       # stored for another session (the operator's relay): who let it run
+                audit(home, {"type": "message", "action": "reply", "id": args.id, "reply": row["id"], "from": frm,
+                             "via": via})
             print(row["id"] + (" redacted" if redacted else ""))
             return 0
         if args.cmd == "followup":

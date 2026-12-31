@@ -520,7 +520,7 @@ exit 4). A command with `-h` or `--help` prints its usage and changes nothing: i
 | `board message followup ID [--by WHO]` (a follow-up in a thread, as the owner) | (not used: the routes call the library) | allowed | refused | (none: a session answers with `board message reply`) | refused (alert key `guard:impersonation:message-followup:<id>`; neither the `--by` value nor the text is in it) |
 | `board message relayed ID CODE[,CODE…]` (the operator's relay mark) | (not used) | allowed | allowed (any `--by`; default `operator`) | (none) | refused (alert key `guard:impersonation:message-relayed:<id>`; nothing written) |
 | `board message route ID CODE…` (the operator's record of a triage relay) | (not used) | allowed | allowed (any `--by`; default `operator`) | (none) | refused (alert key `guard:impersonation:message-route:<id>`; nothing written) |
-| `board message reply ID --from CODE` (store a session's reply) | (not used: the routes and `lib/desk.py` call the library) | allowed (any session's code) | allowed (any code: it stores each worker's reply under the worker's code, and its own as `BOARD`) | CODE is the session it runs in (by ancestry; an alias counts; compared case-insensitively), not a reserved name | refused: another session's code, `BOARD`, the operator's code or any reserved name (alert key `guard:impersonation:message-reply:<id>`; neither CODE nor the text is in it; nothing stored) |
+| `board message reply ID --from CODE` (store a session's reply) | (not used: the routes and `lib/desk.py` call the library) | allowed (any session's code) | allowed (any code: it stores each worker's reply under the worker's code, and its own as `BOARD`) | CODE is the session it runs in (by ancestry; an alias counts; compared case-insensitively, so two tmux sessions whose names differ only in case count as one; a session outside tmux is told by its registered name, which `/rename` can set, as for `board ticket done --from`), not a reserved name; stored under the session's own code as the fleet spells it (`--from qa` in session QA is stored as `QA`) | refused: another session's code, `BOARD`, the operator's code or any reserved name (alert key `guard:impersonation:message-reply:<id>`; neither CODE nor the text is in it; nothing stored) |
 | `board ticket done REF --from CODE` | (not used) | allowed (any session's code) | only as itself (its tmux session's code) | CODE is the session it runs in (by ancestry; an alias counts), not a reserved name | refused (alert level `warn`: low stakes, the Done tickets list only) |
 | `board mute\|unmute\|notify-level\|notify-presence ... [--by WHO]` (the owner's notification controls; `mute status` is not guarded) | allowed (`POST /api/notify-prefs` runs it with `--by board:<id>`) | allowed (any `--by`; default `cli`) | only as itself, like any session (its prompt: `--by` its own code, on the owner's own word) | WHO is the session it runs in (by ancestry; an alias counts), not a reserved name; every `--by` given; no `--by`: it is filled in with that code, never the default `cli` | refused (`--by` someone else: an owner's `board:<id>`, another session, `cli`; or a session without a registry entry). `cmd` `notify-prefs`, `id` `mute`, `unmute`, `level` or `presence` |
 | `board remind add\|rm\|ack\|snooze` (the owner's own alarms; `ls` and `tick` are not guarded) | (not used: `/api/reminders` calls the library) | allowed | refused | (none: the worker protocol says a session never touches one; it tells the owner the command) | refused (`id`: the subcommand) |
@@ -2079,7 +2079,9 @@ board only: the Artifact db has no follow-up, and the claude.ai board shows no f
   none of them saves a record read before another's write (a release and a decline at once: one
   wins, the other gets `not_held`); one that waits over 10 s gets `busy` (503 on the follow-up
   route, 409 `busy` on release and decline). Alerts (and a release's or decline's resolve of the
-  held alert) go out after the lock is let go.
+  held alert) go out after the lock is let go. A release of an asker's message may run the local
+  desk's health check inside the lock (`lib/desk.py` `route_ok`: a network probe of the local model
+  when its cached state is older than `health.cache_s`), so it can hold the lock that long.
   The stripe lock is `flock messages/.locks/<n>.lock`, n = crc32(id) mod 64: a fixed set of 64
   files, so nothing piles up and nothing needs cleaning; two threads may share one (a short wait).
   It is never taken twice by one writer. Older boards may still hold `messages/<id>.lock` files
@@ -2862,8 +2864,14 @@ passes the file; it never quotes such text into a command, not even in a heredoc
   `reserved-name`, the session found, never CODE or the text) with the high alert
   `guard:impersonation:message-reply:<msgId>`; a guard check that fails refuses too
   (`guard:check-failed:message-reply:<msgId>`). The guard runs before `--from` is checked, so a
-  malformed one from an agent session is audited too. The local asker desk (`lib/desk.py`) stores
-  its answers through the library, not this command.
+  malformed one from an agent session is audited too. A session's own reply is stored under its
+  code as the fleet spells it (`--from qa` in session QA: `from: "QA"`). Case-insensitive means two
+  tmux sessions whose names differ only in case are one session here; a session outside tmux is
+  told by its registered name (`/rename` can set it), the same limit as `board ticket done --from`.
+  A reply the operator, the terminal or board-serve's child stores for another session is audited
+  `{type: "message", action: "reply", id, reply, from, via}` (`via`: `operator`, `terminal` or
+  `board-serve`, as for `route`). The local asker desk (`lib/desk.py`) stores its answers through
+  the library, not this command.
 - `board message reply` scrubs the reply. When something had to be redacted, it marks the reply
   `redacted: true`, audits it (`reply-redacted`) and raises a high alert `guard:redacted:<msgId>`
   that does not echo the text. The guard reads the whole reply, and the whole scrubbed reply is

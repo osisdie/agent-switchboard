@@ -736,8 +736,28 @@ class Guards(unittest.TestCase):
             rc, seen, refused = self.run_as(agent, ["messages.py", "reply", mid, "--from", frm, "mine (%s)" % frm])
             self.assertEqual((rc, refused), (0, []), frm)
             self.assertEqual(seen, [{"operator_form": True}])
-        self.assertEqual([r["from"] for r in rows(mid)], ["QA", "qa"])
+        # stored under the session's own code, never the spelling it typed; no reply audit row for self
+        self.assertEqual([r["from"] for r in rows(mid)], ["QA", "QA"])
         self.assertEqual(rec(mid)["status"], "replied")
+        self.assertEqual([e for e in events() if e.get("action") == "reply" and e.get("id") == mid], [])
+        # an alias spelling of a fleet session is stored as its fleet code
+        import committee
+        saved_map = committee.canon_map
+        committee.canon_map = lambda cfg=None: ({"web-alias": "WEB", "WEB": "WEB"}, {"WEB"})
+        try:
+            y = thread(status="relayed", reply=None)
+            rc, _seen, refused = self.run_as((False, "agent-session", "web-alias"),
+                                             ["messages.py", "reply", y, "--from", "Web", "as the alias"])
+        finally:
+            committee.canon_map = saved_map
+        self.assertEqual((rc, refused, [r["from"] for r in rows(y)]), (0, [], ["WEB"]))
+        # `--from board` (any case) by the operator ends a pending follow-up like BOARD
+        z = thread(status="relayed")
+        M.followup(HOME, z, "local", "and DEMO-124?")
+        self.assertEqual(rec(z)["status"], "new")
+        rc, _seen, _refused = self.run_as((True, "operator", "BOARD"), ["messages.py", "reply", z, "--from", "board",
+                                                                         "no session fits"])
+        self.assertEqual((rc, rec(z)["status"]), (0, "replied"))
         # another session, BOARD (any case), the operator's other code, cli, an approver: exit 4,
         # nothing stored, one audit row and one alert each
         with open(os.path.join(HOME, "operator.json"), "w", encoding="utf-8") as fh:
@@ -778,6 +798,11 @@ class Guards(unittest.TestCase):
             rc, seen, refused = self.run_as(ret, ["messages.py", "reply", mid, "--from", frm, "stored for " + frm])
             self.assertEqual((rc, refused, seen), (0, [], [{"operator_form": True}]), (ret, frm))
         self.assertEqual([r["from"] for r in rows(mid)], ["WEB", "BOARD", "API", "WEB"])
+        # each stored for another session: audited with how the guard let it run (as route)
+        ev = [e for e in events() if e.get("action") == "reply" and e.get("id") == mid]
+        self.assertEqual([(e["type"], e["from"], e["via"], e["reply"]) for e in ev],
+                         [("message", r["from"], v, r["id"]) for r, v in
+                          zip(rows(mid), ("operator", "operator", "terminal", "board-serve"))])
         # the real guard from this test (no agent ancestor: the owner's terminal), through bin/board
         r = subprocess.run([os.path.join(REPO, "bin", "board"), "message", "reply", mid, "--from", "API"],
                            input="from the terminal", capture_output=True, text=True)
