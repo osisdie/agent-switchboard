@@ -161,6 +161,16 @@ echo "page:"
 # 8 KB (the Artifact title scan).
 head -c 1024 "$REPO/artifact/board.html" | grep -q '<meta charset="utf-8">' && ok "board.html: charset in the first 1024 bytes" || bad "board.html: charset in the first 1024 bytes"
 head -c 8192 "$REPO/artifact/board.html" | grep -q '<title>' && ok "board.html: <title> in the first 8 KB" || bad "board.html: <title> in the first 8 KB"
+# The zh-TW dictionary lists no key twice (JS keeps the later one silently); the check itself
+# catches a duplicate in a copy that has one.
+out="$(python3 "$REPO/scripts/check-i18n-dups.py" "$REPO/artifact/board.html" 2>&1)" \
+  && ok "board.html: no duplicate zh-TW keys" || bad "board.html: no duplicate zh-TW keys" "$out"
+awk '{ print } /function ZH_TW\(\) \{/ { f = 1 } f && /return \{/ { print "      \"Done tickets\": \"x\","; f = 0 }' \
+  "$REPO/artifact/board.html" > "$T/board-dup.html"
+python3 "$REPO/scripts/check-i18n-dups.py" "$T/board-dup.html" 2>"$T/board-dup.err"; rc=$?
+eq "check-i18n-dups: a duplicate key exits 1" "$rc" "1"
+grep -q '"Done tickets" is listed 2 times' "$T/board-dup.err" && ok "check-i18n-dups: names the key" \
+  || bad "check-i18n-dups: names the key" "$(cat "$T/board-dup.err")"
 
 echo "collector:"
 "$REPO/bin/board-collect" --once --no-notify

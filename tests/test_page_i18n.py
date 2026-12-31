@@ -23,6 +23,7 @@ playwright expects is not installed.
 import json
 import os
 import re
+import runpy
 import sys
 
 REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
@@ -30,25 +31,9 @@ PAGE_FILE = os.path.join(REPO, "artifact", "board.html")
 PAGE = "file://" + PAGE_FILE + "?demo=1"
 VERBOSE = "-v" in sys.argv[1:]
 
-
-
-def duplicate_keys():
-    """Keys the zh-TW dictionary lists more than once (a later one silently wins in JS): [(key, [values])].
-    Static: no browser needed, so it runs even where playwright is not installed."""
-    src = open(PAGE_FILE, encoding="utf-8").read()
-    body = src[src.index("function ZH_TW() {"):]
-    body = body[body.index("return {") + len("return "):body.index("\n    };") + 6]
-    seen = {}
-
-    def pairs(ps):
-        for k, v in ps:
-            seen.setdefault(k, []).append(v)
-        return dict(ps)
-    json.loads(re.sub(r",\s*}$", "}", body.strip()), object_pairs_hook=pairs)
-    return [(k, vs) for k, vs in seen.items() if len(vs) > 1]
-
-
-DUPS = duplicate_keys()
+# Static, before any browser: the dictionary lists no key twice (scripts/check-i18n-dups.py, which
+# tests/run.sh runs in CI too), so it is checked even where playwright is not installed.
+DUPS = runpy.run_path(os.path.join(REPO, "scripts", "check-i18n-dups.py"))["duplicate_keys"](PAGE_FILE)
 if DUPS:
     print("  FAIL the zh-TW dictionary has no duplicate keys")
     print("       " + "; ".join("%s -> %s" % (json.dumps(k, ensure_ascii=False), " / ".join(vs)) for k, vs in DUPS)[:600])
