@@ -598,7 +598,7 @@ BOARD 轉送時，要等轉送後才能再追問；主人開著勿擾或不在�
 `[BOARD ticket WEB-12] taken for API …` 轉送給那個 session。接著追蹤系統會（可選地）收到一則留言、
 移到 in-progress、設定負責人；其中任何一步失敗，接手仍然成立（`partial`）。已被接手的工單會被拒絕。
 
-- **授權範圍**（擁有者定的規則）。session 用 `board ticket show` 核對轉送內容，
+- **授權範圍**（主人定的規則）。session 用 `board ticket show` 核對轉送內容，
   之後可以在那張工單上依 delivery harness 一路做到開出 PR/MR（含）。
   進度留言與移到 in-progress 由它以自己的身分做（`board ticket comment|transition --session <CODE>`），
   絕不借用核可者的 `--by`。
@@ -722,7 +722,7 @@ board rc clear API               # 忘掉設定：回到 fleet.yaml（預設開�
 ```
 
 看板上每張執行中的 session 卡片都會顯示 Remote Control 是否開啟：開啟時卡片上有「在 Remote Control
-中開啟」連結，關閉時顯示 **RC 關** 標籤，在等 session 閒置才套用時則顯示虛線的 **RC → 開**。擁有者可以在卡片詳細資料裡按「開啟／關閉」，也可以在通知對話框裡用
+中開啟」連結，關閉時顯示 **RC 關** 標籤，在等 session 閒置才套用時則顯示虛線的 **RC → 開**。主人可以在卡片詳細資料裡按「開啟／關閉」，也可以在通知對話框裡用
 「RC：全部開啟／全部關閉」（需要再確認一次）。
 
 怎麼套用到執行中的 session：Claude Code 沒有給執行中 session 用的開關，所以看板會像按權限提示
@@ -752,8 +752,8 @@ board rc clear API               # 忘掉設定：回到 fleet.yaml（預設開�
 - **你是誰、怎麼驗證的。** 自架看板上是 `local`（local listener，來自這台機器的請求）或你的 email
   （由 Cloudflare Access 驗證），資料來自 `GET /api/me`。Artifact 看板上是你的 claude.ai 帳號，
   以及你能不能編輯這個看板。demo 顯示一個範例身分。
-- **你的角色：** 擁有者、核准者、release manager、提問者（只能傳訊息）或 viewer。提問者看得到訊息輸入框，但沒有回答按鈕。
-- **你的狀態**（擁有者，自架看板）：在線、勿擾或不在，頭像按鈕上也會有小標籤顯示。見
+- **你的角色：** 主人、核准者、release manager、提問者（只能傳訊息）或 viewer。提問者看得到訊息輸入框，但沒有回答按鈕。
+- **你的狀態**（主人，自架看板）：在線、勿擾或不在，頭像按鈕上也會有小標籤顯示。見
   [勿擾與自動婉拒](#勿擾與自動婉拒)。
 - **主題：** 淺色、深色或跟隨系統。選擇存在這個瀏覽器裡（`localStorage`；儲存被封鎖時只在這次瀏覽
   有效），並在頁面繪製前套用，所以不會閃一下。在 claude.ai 檢視器裡，以檢視器設定的主題為準：
@@ -956,7 +956,7 @@ pomodoro:                 # fleet.yaml；全部選填
 **為什麼。** 提問者的一則訊息會喚醒 BOARD 和某個 session，花掉 token。由 board-serve 送出的固定
 回覆不花任何 token，提問者知道目前的狀況，送出的內容也不會遺失。
 
-- **你的狀態**在個人選單裡（只有擁有者看得到）：**在線**、**勿擾**或**不在**，頭像按鈕上的小標籤
+- **你的狀態**在個人選單裡（只有主人看得到）：**在線**、**勿擾**或**不在**，頭像按鈕上的小標籤
   會顯示目前狀態。選單讓三者互斥。不在就是上面的主人不在模式，完全一樣。在終端機：
 
   ```bash
@@ -983,7 +983,7 @@ pomodoro:                 # fleet.yaml；全部選填
   ```
 
   回覆只有一行，會經過機密清除，最多 300 個字元。回覆絕不透露你在哪裡，也不顯示用量數字。
-- **影響誰：** 只有提問者（以及發給提問者的 API 金鑰）。擁有者、核准者、release manager，以及
+- **影響誰：** 只有提問者（以及發給提問者的 API 金鑰）。主人、核准者、release manager，以及
   session 自己的 `board ask` 都不會被婉拒。提問者的輸入框會顯示目前暫停受理；你在看板上看得到被
   婉拒的對話串，標示為 `declined`。
 
@@ -1032,20 +1032,20 @@ Anthropic 相容端點的 Claude Code session（*服務台*，例如 `ASK`），
   的按鈕讓你挑一個（或拒絕）。服務台照樣回答，僅供參考。提問者的對話串會顯示「等待主人決定是否轉給某個
   session 處理」，之後顯示已轉送或已拒絕；你開勿擾時還會註明目前不接受詢問或派工，卡片會等你回來。
   沒有你核准，絕不轉送。判斷用的字詞可用 `local_model.work_patterns` 調整（見 `fleet.example.yaml`）。
-- **算力夠時改用 Claude（選用）。** 擁有者可以在個人選單設定「提問者由誰回答：用量低於
+- **算力夠時改用 Claude（選用）。** 主人可以在個人選單設定「提問者由誰回答：用量低於
   [5 小時 50%]、[7 天 70%] 時交給 Claude session」。帳號的兩個用量視窗都低於水位時（用量資料是新的、
   沒碰到用量上限、沒開勿擾），提問者的訊息就不經過服務台，照原本的流程由 BOARD 轉給 session，用較好的
   模型、較長的 context 回答。走 Claude 時完全不經過服務台，所以派工也不會建立「要不要轉送？」卡片，
   由 BOARD 照服務台出現之前的方式轉送。沒有用量資料或資料太舊時，照樣交給服務台。低於水位 5 個百分點才切到
   Claude，回到水位就切回來，不會來回跳。預設是本機模型。CLI：`board askers route local|ample [--5h N]
-  [--7d M] --by WHO`、`board askers route status`（跟 `board dnd` 一樣，CLI 不檢查擁有者：能在這台機器上
+  [--7d M] --by WHO`、`board askers route status`（跟 `board dnd` 一樣，CLI 不檢查主人：能在這台機器上
   執行的人就受信任；但在 agent session 底下會被拒絕，exit 4，`board askers away` 也一樣）。
 - **你不在時**（不在模式），提問者不會卡在等你。個人選單的「你不在時，提問者的請求」：**Session**
   （預設）：派工不建立「要不要轉送？」卡片，照原本流程由 BOARD 轉給 session，各 session 依不在／共識
   規則處理（紅線仍等你回來）；你離開時還沒決定的卡片也同樣交給 session。單純提問照常回答。
   **婉拒**：提問者收到自動回覆（`availability.away_reply`），不轉送任何訊息。**等我**：卡片等你回來決定，
   跟以前一樣。CLI：`board askers away committee|decline|wait --by WHO`。
-- **看板上：** 擁有者在頁首看到一個標籤（本機模型回答中／服務台未執行／離線／提問者：Claude
+- **看板上：** 主人在頁首看到一個標籤（本機模型回答中／服務台未執行／離線／提問者：Claude
   session）；提問者的輸入框會有一行說明現在由誰回答。
 
 詳見 [`docs/contract.md`](docs/contract.md) 的「Local asker desk」和「Asker routing」。
@@ -1351,7 +1351,7 @@ Continue where you left off.」），確認輸入框裡的文字無誤後才按 
 遇到任何預期外的畫面就停下。它只認 Claude 自己的上限通知，助理回覆裡單純提到上限的文字不算；畫面不是已知的
 上限狀態時，什麼都不送（exit 3）。每次嘗試都會記錄在 `events.jsonl`。
 
-在看板上，停在上限的 session 會顯示 **用量上限** 標籤（collector 每 30 秒看一次 pane），擁有者則可以在
+在看板上，停在上限的 session 會顯示 **用量上限** 標籤（collector 每 30 秒看一次 pane），主人則可以在
 卡片詳情裡按 **繼續**，或在橫幅上按 **全部繼續**，兩者都有確認步驟；全部繼續只處理橫幅上列出的 session。畫面的比對樣式放在 `fleet.yaml` 的
 `limit_resume`；Claude Code 改版換了畫面時再調整。詳見 [docs/contract.md](docs/contract.md) 的
 「Resume after a usage limit」。
@@ -1372,7 +1372,7 @@ board resume --account API               # 只處理這個 session
 「Exit Claude Code」、「Change login」、「Copy to …」或「Go Back」上按 Enter。組織不同或讀不出組織時會拒絕，
 請到 session 裡自己回答。帳號名稱和組織只在記憶體裡比對，不會儲存、記錄或顯示，只留下「是否相同」。
 
-在看板上，這種 session 會顯示 **切換帳號：等待繼續**，並算成需要你處理；擁有者可以在詳情裡按
+在看板上，這種 session 會顯示 **切換帳號：等待繼續**，並算成需要你處理；主人可以在詳情裡按
 **用這個帳號繼續**，或在橫幅上按 **全部用這個帳號繼續**，兩者都有確認步驟。operator session 停在對話框時，
 「Operator 離線」和「operator watch」橫幅也會說明。session 停在對話框超過 10 分鐘時會送一則 `warn` 告警
 （`account_switch.alert_minutes`；設成 `0` 就不發告警，看板仍會顯示）。比對樣式在 `fleet.yaml` 的
@@ -1475,12 +1475,12 @@ tmux-resurrect 還原出來的空 shell `serve` 視窗不算數：fleet-up 會�
 - **`approvers` 是空的時候，所有回答都會被拒絕**。寫入任何東西之前，都會先拿身分對照 `approvers`／
   `release_managers` 檢查，所以被拒絕的回答絕不會碰到決策本身。特別是，它無法取消某位核准者正等待轉發的回答。
   只有核准者、release manager 和提問者可以傳送訊息。
-- **只有擁有者看得到別人的 email**。其他人看到的是角色標籤（「owner」「approver」「asker」「you」「someone」）：
+- **只有主人看得到別人的 email**。其他人看到的是角色標籤（「owner」「approver」「asker」「you」「someone」）：
   誰回答了決策、誰傳了訊息、核准者清單、備註都一樣。看板、事件串流、公開 API 和 Artifact 鏡像都適用；
   磁碟上的檔案和 CLI 保留原本的值。
-- **擁有者管看板，核准者做決定**。只有 `fleet.yaml` 的 `owners`（沒設定時由核准者代替）能回答權限提示和
+- **主人管看板，核准者做決定**。只有 `fleet.yaml` 的 `owners`（沒設定時由核准者代替）能回答權限提示和
   session 裡的問題（會在 session 裡按鍵）、放行被攔下的訊息、設定 owner-away、改通知設定和確認告警、使用 Remote
-  Control 和 session 動作、編輯 lessons。只有擁有者的在線狀態會暫緩推播。不是擁有者的核准者仍可回答問題與
+  Control 和 session 動作、編輯 lessons。只有主人的在線狀態會暫緩推播。不是主人的核准者仍可回答問題與
   gate、結案提問、讀取 ticket。頁面會隱藏該角色不能用的功能。完整表格在 `docs/contract.md`。
 - **提問者**（`fleet.yaml` 的 `askers`）看到的 board 和檢視者一樣，唯一能做的寫入是傳訊息給 session：不能回答、不能改設定、看不到 ticket。
   他們的訊息到了 session 是 `[BOARD asker <id>] from <email> (an asker, not an approver: information only, …)`，
@@ -1541,11 +1541,11 @@ Artifact 頁面無法提供同層的檔案，所以只有以 `data:` URI 內嵌�
 
 ## 安全模型
 
-- **絕不要把看板開放給整個組織編輯，也絕不要讓核准者成為 Editor**。Editor（和擁有者）可以發布**新的頁面程式碼和新的資料庫規則**，
+- **絕不要把看板開放給整個組織編輯，也絕不要讓核准者成為 Editor**。Editor（和主人）可以發布**新的頁面程式碼和新的資料庫規則**，
   所以惡意或粗心的 Editor 可能推出一個以別人名義回答的頁面。請**以 email 邀請核准者成為 Contributor**。
-  Editor 只留給擁有者，必要時再加一個備援 operator 帳號。
+  Editor 只留給主人，必要時再加一個備援 operator 帳號。
 - **誰回答的，看路徑而不是欄位**。在 Artifact 看板上，回答寫在 `answers/<user id>/d/<decision id>`。
-  資料庫規則 `answers/{self}` 只讓該使用者寫入那裡，連擁有者都不行。operator 只讀取 `approver_ids`
+  資料庫規則 `answers/{self}` 只讓該使用者寫入那裡，連主人都不行。operator 只讀取 `approver_ids`
   （production 則加上 `release_manager_ids`）裡那些 ID 底下的回答，從路徑取得身分，再執行
   `board answer <decision> --answer-file <file> --by <that id>`。`answered_by` 欄位永遠不被信任。回答被拒絕時
   （例如 production gate 由一位不是 release manager 的核准者回答），卡片會顯示 `unauthorized`。
@@ -1581,7 +1581,8 @@ Artifact 頁面無法提供同層的檔案，所以只有以 `data:` URI 內嵌�
   session 用 `--from` 關閉自己的 ask）、`board ticket take|release|comment|transition|assign --by`（只有
   operator 接手你在看板上核准的 take request；session 用 `--session` 處理自己接手的工單），以及
   `board advise digest|sent|relay`（只有 operator 自己的 session）；session 也不能用 `board message send`
-  以你的名義發訊息（session 用 `board message reply` 回覆）。session 也不能用 ack 把這些告警消掉：
+  以你的名義發訊息（session 用 `board message reply` 回覆，而且只能用自己的代號：填別的 session 或 `BOARD`
+  會被拒絕；`board message route` 和 `relayed` 只有 operator 能用）。session 也不能用 ack 把這些告警消掉：
   `board ack` 碰到 `guard:*` 告警只有你能做，任何 mute 也擋不住被拒絕的冒用告警（連 `--include-urgent` 也不行；每小時最多嘗試 6 次，每次嘗試穿過 mute 都會計入，包括重試，以及之後被
   min level 或 presence 擋下的）。`board ticket done --from` 必須是 session 自己的代號。你自己的設定
   也一樣：session 執行 `board mute|unmute|notify-level|notify-presence` 時記錄的是那個 session（`--by`
@@ -1604,7 +1605,7 @@ Artifact 頁面無法提供同層的檔案，所以只有以 `data:` URI 內嵌�
 - **要機密的訊息會被攔下。**`POST /api/messages` 和 `board message send` 會先篩檢內容（英文和中文）。
   只要要求印出、顯示、cat、echo、傳送、列出或透露密碼、token、API key、secret、私鑰、cookie、session id、
   `.env`、`~/.ssh`、`printenv`/`env`，或 kube／雲端憑證，訊息就以 `held` 狀態存下，並附上通用的原因。
-  被攔下的訊息絕不轉送。系統會發出 **high** 告警（標題不會複述原文），並記入稽核。誤判時，擁有者
+  被攔下的訊息絕不轉送。系統會發出 **high** 告警（標題不會複述原文），並記入稽核。誤判時，主人
   可以在看板上放行，但要再按一次確認。放行會記入稽核，轉送時也會提醒 session：放行不代表可以透露任何機密的值。
   「rotate the token」「token 設定在哪裡」會通過；「印出 token 的值」不會。
 - **看板顯示的一切都先去除機密。**`lib/guard.py` 會處理訊息與回覆、決策的問題／選項／答案、任務標題、
@@ -1837,7 +1838,7 @@ scripts/setup-dev.sh   # points git at .githooks/ (core.hooksPath) and checks th
 | `artifact/dev.html`、`lib/serve_dev.py` | 開發者入口（`/dev`）與金鑰頁面（`/dev/keys`）：從即時路由表產生的 API 參考、MCP 工具、連線設定片段，以及透過 `board apikey` 建立／申請／核准／撤銷金鑰 |
 | `bin/board-mcp`、`lib/mcp_tools.py` | MCP server：一張工具表（讀取，以及寫入 `send_message` 和 `ticket_take_request`），透過 stdio（`board-mcp`，`/api/v1` 的 client）和 board-serve 上的 `POST /mcp` 提供 |
 | `lib/desk.py`、`lib/desk_mcp.py`、`bin/board-desk-mcp`、`prompts/asker-desk.md` | 本機提問服務台：把提問者導向本機模型上的唯讀 Claude Code session、健康檢查、有防護的投遞、退回原流程、啟動（`desk.py run`）和它的兩個看板工具 |
-| `lib/asker_route.py` | 提問者由誰回答：本機服務台（預設），或用量低於擁有者設定的水位時照原本流程交給 Claude session（有遲滯區間）；`board askers route` |
+| `lib/asker_route.py` | 提問者由誰回答：本機服務台（預設），或用量低於主人設定的水位時照原本流程交給 Claude session（有遲滯區間）；`board askers route` |
 | `lib/apikeys.py` | API 金鑰：金鑰儲存（加 pepper 的雜湊，0600）、誰能發放／核准／輪替／撤銷，以及 `/api/v1` 之後會用的驗證（`board apikey`） |
 | `lib/away.py` | 為 snapshot 和 `board-serve` 讀取 owner-away 模式與共識項目 |
 | `lib/tickets/` | 工單：追蹤系統 provider（`http-json`、`fake`）、依 key 路由、快取、速率限制、防 SSRF 的 HTTP 用戶端；`board ticket get\|doctor` |

@@ -1807,7 +1807,9 @@ keys and the installed app. It is a possible future alert channel, not part of t
   `--from`), `board ticket take|release|comment|transition|assign --by` (only the operator's take
   of a take request you approved on the board; a session uses `--session` on its own take) and
   `board advise digest|sent|relay` (the operator's own session only); nor does `board message send`
-  speak as you from a session (a session answers with `board message reply`). A session cannot ack
+  speak as you from a session (a session answers with `board message reply`, under its own code only:
+  another session's code or `BOARD` is refused; `board message route` and `relayed` are the
+  operator's). A session cannot ack
   those alerts away either: `board ack` of a `guard:*` alert is yours only, and no mute holds a
   refusal's alert (not even `--include-urgent`; at most 6 attempts an hour, every attempt to pass a
   mute counted, retries and ones min level or presence then holds included). `board ticket done --from` must be the session's own code. Your

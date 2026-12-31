@@ -23,6 +23,13 @@ POST /api/messages/<id>/followup, `board message followup`; docs/contract.md "Th
     that read the record before a follow-up was stored never writes it back over the follow-up;
   - `board message relayed` (the operator's relay mark): new -> relayed, replied stays, refused
     states and codes, the operator-only guard, busy;
+  - `board message route` is the operator's too (the same guard); `board message reply --from`:
+    an agent session only as itself (any case, never BOARD, another session or a reserved name),
+    the operator and the owner's terminal as anyone; a refusal writes nothing, one audit row and
+    one alert; a guard that fails refuses;
+  - release / decline of a held message re-read it under the thread lock: a writer in another
+    process is never undone, a release and a decline at once leave one of them (the other
+    not_held), the held alert is resolved after the lock;
   - a chain leaves follow-up rows out;
   - board-serve: the route's codes, the body limit, a non-messager's 403, and the CLI's agent-session
     guard.
@@ -684,6 +691,323 @@ class Rules(unittest.TestCase):
         self.assertEqual((rc, rec(x)["status"]), (1, "new"))
         self.assertEqual(M.main(["messages.py", "relayed", x, "WEB"]), 0)
         self.assertEqual(rec(x)["status"], "relayed")
+
+def alerts():
+    try:
+        return rj(os.path.join(HOME, "alerts.json"))
+    except (OSError, ValueError):
+        return {}
+
+
+class Guards(unittest.TestCase):
+    """`board message reply|route` under an agent session (lib/messages.py reply_guard and
+    operator_guard; lib/committee.py act_guard is stubbed as in test_cli_relayed_guard_and_busy)."""
+
+    def run_as(self, ret, argv):
+        """M.main(argv) with act_guard answering RET; -> (exit code, act_guard kwargs, refusals)."""
+        import committee
+        seen, refused = [], []
+        saved_guard, saved_refuse = committee.act_guard, committee.refuse_impersonation
+
+        def guard(home, pid, **kw):
+            seen.append(kw)
+            if isinstance(ret, Exception):
+                raise ret
+            return ret
+
+        def refuse(*a, **kw):
+            refused.append(a[1:3])
+            return saved_refuse(*a, **kw)
+        committee.act_guard, committee.refuse_impersonation = guard, refuse
+        try:
+            rc = M.main(argv)
+        finally:
+            committee.act_guard, committee.refuse_impersonation = saved_guard, saved_refuse
+        return rc, seen, refused
+
+    def guard_rows(self):
+        return [e for e in events() if e.get("type") == "guard" and e.get("action") in ("impersonation", "check-failed")]
+
+    def test_reply_as_itself_only(self):
+        agent = (False, "agent-session", "QA")
+        mid = thread(status="relayed", reply=None)
+        # its own code, in any case: stored
+        for frm in ("QA", "qa"):
+            rc, seen, refused = self.run_as(agent, ["messages.py", "reply", mid, "--from", frm, "mine (%s)" % frm])
+            self.assertEqual((rc, refused), (0, []), frm)
+            self.assertEqual(seen, [{"operator_form": True}])
+        # stored under the session's own code, never the spelling it typed; no reply audit row for self
+        self.assertEqual([r["from"] for r in rows(mid)], ["QA", "QA"])
+        self.assertEqual(rec(mid)["status"], "replied")
+        self.assertEqual([e for e in events() if e.get("action") == "reply" and e.get("id") == mid], [])
+        # an alias spelling of a fleet session is stored as its fleet code
+        import committee
+        saved_map = committee.canon_map
+        committee.canon_map = lambda cfg=None: ({"web-alias": "WEB", "WEB": "WEB"}, {"WEB"})
+        try:
+            y = thread(status="relayed", reply=None)
+            rc, _seen, refused = self.run_as((False, "agent-session", "web-alias"),
+                                             ["messages.py", "reply", y, "--from", "Web", "as the alias"])
+        finally:
+            committee.canon_map = saved_map
+        self.assertEqual((rc, refused, [r["from"] for r in rows(y)]), (0, [], ["WEB"]))
+        # `--from board` (any case) by the operator ends a pending follow-up like BOARD
+        z = thread(status="relayed")
+        M.followup(HOME, z, "local", "and DEMO-124?")
+        self.assertEqual(rec(z)["status"], "new")
+        rc, _seen, _refused = self.run_as((True, "operator", "BOARD"), ["messages.py", "reply", z, "--from", "board",
+                                                                         "no session fits"])
+        self.assertEqual((rc, rec(z)["status"]), (0, "replied"))
+        # another session, BOARD (any case), the operator's other code, cli, an approver: exit 4,
+        # nothing stored, one audit row and one alert each
+        with open(os.path.join(HOME, "operator.json"), "w", encoding="utf-8") as fh:
+            json.dump({"operator_session": "OPS"}, fh)
+        try:
+            for frm in ("WEB", "BOARD", "board", "OPS", "cli", APPROVER, "not a code!"):
+                x = thread(status="relayed", reply=None)
+                n_ev, before = len(self.guard_rows()), set(alerts())
+                rc, _seen, refused = self.run_as(agent, ["messages.py", "reply", x, "--from", frm, "as someone else"])
+                self.assertEqual((rc, rows(x), rec(x)["status"]), (4, [], "relayed"), frm)
+                self.assertEqual(refused, [("message-reply", x)], frm)
+                ev = self.guard_rows()[n_ev:]
+                self.assertEqual(len(ev), 1, frm)
+                self.assertEqual((ev[0]["action"], ev[0]["cmd"], ev[0]["id"], ev[0]["reason"], ev[0].get("session")),
+                                 ("impersonation", "message-reply", x, "agent-session", "QA"), frm)
+                self.assertNotIn(frm, json.dumps(ev[0]))       # never the claimed --from
+                self.assertNotIn("someone else", json.dumps(ev[0]))
+                new = sorted(k for k in set(alerts()) - before if k.startswith("guard:"))
+                self.assertEqual(new, ["guard:impersonation:message-reply:%s" % x], frm)
+            # a session whose own name is reserved (renamed BOARD, OPS, cli): never itself under it
+            for found in ("BOARD", "OPS", "cli"):
+                x = thread(status="relayed", reply=None)
+                rc, _seen, refused = self.run_as((False, "agent-session", found),
+                                                 ["messages.py", "reply", x, "--from", found, "as the operator"])
+                self.assertEqual((rc, rows(x)), (4, []), found)
+                self.assertEqual(self.guard_rows()[-1]["reason"], "reserved-name", found)
+        finally:
+            os.remove(os.path.join(HOME, "operator.json"))
+        # no session found (a Claude Code ancestor without a registry entry): refused
+        x = thread(status="relayed", reply=None)
+        rc, _seen, refused = self.run_as((False, "agent-session", None), ["messages.py", "reply", x, "--from", "QA", "?"])
+        self.assertEqual((rc, rows(x), refused), (4, [], [("message-reply", x)]))
+
+    def test_reply_operator_and_terminal_as_anyone(self):
+        mid = thread(status="relayed", reply=None)
+        for ret, frm in (((True, "operator", "BOARD"), "WEB"), ((True, "operator", "BOARD"), "BOARD"),
+                         ((True, "terminal", None), "API"), ((True, "board-serve", None), "WEB")):
+            rc, seen, refused = self.run_as(ret, ["messages.py", "reply", mid, "--from", frm, "stored for " + frm])
+            self.assertEqual((rc, refused, seen), (0, [], [{"operator_form": True}]), (ret, frm))
+        self.assertEqual([r["from"] for r in rows(mid)], ["WEB", "BOARD", "API", "WEB"])
+        # each stored for another session: audited with how the guard let it run (as route)
+        ev = [e for e in events() if e.get("action") == "reply" and e.get("id") == mid]
+        self.assertEqual([(e["type"], e["from"], e["via"], e["reply"]) for e in ev],
+                         [("message", r["from"], v, r["id"]) for r, v in
+                          zip(rows(mid), ("operator", "operator", "terminal", "board-serve"))])
+        # the real guard from this test (no agent ancestor: the owner's terminal), through bin/board
+        r = subprocess.run([os.path.join(REPO, "bin", "board"), "message", "reply", mid, "--from", "API"],
+                           input="from the terminal", capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(rows(mid)[-1]["body"], "from the terminal")
+        # a bad --from from the terminal: still the usage error (exit 2), nothing stored
+        n = len(rows(mid))
+        self.assertEqual(self.run_as((True, "terminal", None), ["messages.py", "reply", mid, "--from", "bad code!", "x"])[0], 2)
+        self.assertEqual(len(rows(mid)), n)
+
+    def test_reply_guard_fails_closed(self):
+        x = thread(status="relayed", reply=None)
+        n_ev, before = len(self.guard_rows()), set(alerts())
+        rc, _seen, refused = self.run_as(RuntimeError("no /proc"), ["messages.py", "reply", x, "--from", "WEB", "x"])
+        self.assertEqual((rc, rows(x), rec(x)["status"], refused), (4, [], "relayed", []))
+        ev = self.guard_rows()[n_ev:]
+        self.assertEqual([(e["action"], e["cmd"], e["id"]) for e in ev], [("check-failed", "message-reply", x)])
+        self.assertEqual(sorted(k for k in set(alerts()) - before if k.startswith("guard:")),
+                         ["guard:check-failed:message-reply:%s" % x])
+        # canon_map / reserved_self failing after act_guard refused: closed too
+        import committee
+        saved = committee.reserved_self
+        committee.reserved_self = lambda home, code: 1 / 0
+        try:
+            rc, _seen, _refused = self.run_as((False, "agent-session", "QA"), ["messages.py", "reply", x, "--from", "QA", "x"])
+        finally:
+            committee.reserved_self = saved
+        self.assertEqual((rc, rows(x)), (4, []))
+        self.assertEqual(self.guard_rows()[-1]["action"], "check-failed")
+
+    def test_desk_reply_is_not_guarded(self):
+        """lib/desk.py stores its local model's answer with messages.reply() in-process: no guard,
+        even if this process would be refused."""
+        import committee
+        saved = committee.act_guard
+        committee.act_guard = lambda *a, **kw: (False, "agent-session", "QA")
+        try:
+            x = thread(status="relayed", reply=None)
+            row, _red = M.reply(HOME, x, "DESK", "the local answer", extra={"local_model": True})
+        finally:
+            committee.act_guard = saved
+        self.assertEqual((rows(x)[-1]["from"], rows(x)[-1].get("local_model")), ("DESK", True))
+        self.assertEqual(row["id"], rows(x)[-1]["id"])
+
+    def test_route_is_the_operators(self):
+        tri = thread(status="new", to="triage", relayed_to=[], reply=None)
+        n_ev, before = len(self.guard_rows()), set(alerts())
+        rc, seen, refused = self.run_as((False, "agent-session", "QA"), ["messages.py", "route", tri, "WEB"])
+        self.assertEqual((rc, rec(tri)["status"], rec(tri).get("routed_to")), (4, "new", None))
+        self.assertEqual((seen, refused), ([{"operator_form": True}], [("message-route", tri)]))
+        ev = self.guard_rows()[n_ev:]
+        self.assertEqual([(e["cmd"], e["id"], e.get("session")) for e in ev], [("message-route", tri, "QA")])
+        self.assertEqual(sorted(k for k in set(alerts()) - before if k.startswith("guard:")),
+                         ["guard:impersonation:message-route:%s" % tri])
+        # the guard comes before every argument check: bad --by, no codes, a bad id are audited too
+        for argv in (["route", tri, "WEB", "--by", "not a valid by!"], ["route", tri], ["route", "m-1-nosuch", "WEB"]):
+            n = len(self.guard_rows())
+            rc, _seen, _refused = self.run_as((False, "agent-session", "QA"), ["messages.py"] + argv)
+            self.assertEqual((rc, len(self.guard_rows())), (4, n + 1), argv)
+        # the guard failing: closed
+        rc, _seen, _refused = self.run_as(RuntimeError("boom"), ["messages.py", "route", tri, "WEB"])
+        self.assertEqual((rc, rec(tri)["status"], self.guard_rows()[-1]["action"]), (4, "new", "check-failed"))
+        # the operator (by ancestry) and the terminal: routed, `via` audited
+        rc, _seen, _refused = self.run_as((True, "operator", "BOARD"), ["messages.py", "route", tri, "WEB"])
+        self.assertEqual((rc, rec(tri)["routed_to"], rec(tri)["status"]), (0, ["WEB"], "relayed"))
+        ev = [e for e in events() if e.get("action") == "route" and e.get("id") == tri]
+        self.assertEqual(ev[-1]["via"], "operator")
+        r = subprocess.run([os.path.join(REPO, "bin", "board"), "message", "route", tri, "API"],
+                           capture_output=True, text=True)
+        self.assertEqual((r.returncode, rec(tri)["routed_to"]), (0, ["API"]), r.stderr)
+        ev = [e for e in events() if e.get("action") == "route" and e.get("id") == tri]
+        self.assertEqual(ev[-1]["via"], "terminal")
+        M.route(HOME, tri, ["WEB"])                         # the library (no CLI guard): no via
+        ev = [e for e in events() if e.get("action") == "route" and e.get("id") == tri]
+        self.assertNotIn("via", ev[-1])
+
+
+class HeldUnderLock(unittest.TestCase):
+    """release / decline_held re-read the held message under the thread lock."""
+
+    def held(self):
+        return thread(status="held", reply=None, held_reason="secret_request", held_at=int(time.time() * 1000),
+                      relayed_to=[], relayed_at=None)
+
+    def interleave(self, op):
+        """OP (release or decline) has read the record; another process's writer (the operator's
+        route/reply, owner_call: anything under thread_lock) comes in before OP writes it."""
+        mid = self.held()
+        saved, other, done = M._write, [], []
+
+        def writer():
+            with M.thread_lock(HOME, mid):
+                r = M.read(HOME, mid)
+                r["noted_by_other"] = True
+                M._write(M.path_of(HOME, mid), r)
+            done.append(True)
+
+        def slow_write(path, data):
+            if path == M.path_of(HOME, mid) and not other:
+                t = threading.Thread(target=writer)
+                other.append(t)
+                t.start()
+                time.sleep(0.3)        # without the lock the other writer lands here and is undone below
+                self.assertFalse(done, "another writer ran while %s held the thread" % op)
+            saved(path, data)
+        M._write = slow_write
+        try:
+            if op == "release":
+                M.release(HOME, mid, "local")
+            else:
+                M.decline_held(HOME, mid, "local", "not this one")
+        finally:
+            M._write = saved
+        other[0].join(10)
+        self.assertEqual(done, [True])
+        r = rec(mid)
+        self.assertEqual((r["status"], r.get("noted_by_other")), ("new" if op == "release" else "declined", True))
+
+    def test_release_keeps_another_writer(self):
+        self.interleave("release")
+
+    def test_decline_keeps_another_writer(self):
+        self.interleave("decline")
+
+    def test_release_and_decline_at_once(self):
+        """Two listeners (two processes) release and decline the same held message: one wins, the
+        other finds it not_held; the record is never half one, half the other."""
+        for first in ("release", "decline"):
+            mid = self.held()
+            saved, out, started = M._write, {}, threading.Event()
+
+            def second():
+                started.set()
+                try:
+                    if first == "release":
+                        M.decline_held(HOME, mid, "boss@example.com", "no")
+                    else:
+                        M.release(HOME, mid, "boss@example.com")
+                    out["second"] = "ok"
+                except M.MessageError as exc:
+                    out["second"] = exc.code
+
+            def slow_write(path, data):
+                if path == M.path_of(HOME, mid) and not started.is_set():
+                    slow_write.t = threading.Thread(target=second)
+                    slow_write.t.start()
+                    time.sleep(0.3)
+                saved(path, data)
+            M._write = slow_write
+            try:
+                if first == "release":
+                    M.release(HOME, mid, "local")
+                else:
+                    M.decline_held(HOME, mid, "local", "not this one")
+            finally:
+                M._write = saved
+            slow_write.t.join(10)
+            self.assertEqual(out["second"], "not_held", first)
+            r = rec(mid)
+            if first == "release":
+                self.assertEqual((r["status"], r["released_by"], "declined_by" in r), ("new", "local", False))
+            else:
+                self.assertEqual((r["status"], r["declined_by"], "released_by" in r), ("declined", "local", False))
+            acts = [e["action"] for e in events() if e.get("id") == mid and e.get("action") in ("release", "decline")]
+            self.assertEqual(acts, ["release" if first == "release" else "decline"])
+
+    def test_busy_and_alert_after_the_lock(self):
+        import fcntl
+        mid = self.held()
+        saved_lock = M.thread_lock
+
+        def quick(home, m, timeout_s=10.0):
+            return saved_lock(home, m, timeout_s=0.2)
+        with saved_lock(HOME, mid):
+            M.thread_lock = quick
+            try:
+                for call in (lambda: M.release(HOME, mid, "local"), lambda: M.decline_held(HOME, mid, "local", "no")):
+                    with self.assertRaises(M.MessageError) as cm:
+                        call()
+                    self.assertEqual(cm.exception.code, "busy")
+            finally:
+                M.thread_lock = saved_lock
+        self.assertEqual((rec(mid)["status"], rows(mid)), ("held", []))
+        # the held alert is resolved (and the images let go) once the lock is free
+        got = []
+
+        def probe(m):
+            fd = os.open(M.lock_path(HOME, m), os.O_WRONLY | os.O_CREAT, 0o600)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                got.append("free")
+            except BlockingIOError:
+                got.append("held")
+            finally:
+                os.close(fd)
+        saved_resolve, saved_unmark = M._resolve_held, M._unmark
+        M._resolve_held = probe
+        M._unmark = lambda home, r: probe(r["id"])
+        try:
+            M.decline_held(HOME, mid, "local", "no")
+            M.release(HOME, self.held(), "local")
+        finally:
+            M._resolve_held, M._unmark = saved_resolve, saved_unmark
+        self.assertEqual(got, ["free", "free", "free"])
+
 
 class Serve(unittest.TestCase):
     @classmethod
