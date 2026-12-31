@@ -195,6 +195,49 @@ def decline_reason(home, cfg, now=None):
     return "compute_low" if compute_low(home, cfg, now) else None
 
 
+SPELL_SHIFT_MS = 5 * 60 * 1000      # a usage window's resets_at moved further: another window (lib/collect.py)
+
+
+def spell(home, cfg, reason, now=None):
+    """When the current spell of REASON (a decline_reason value) began, as {kind, at}, or None when
+    no reliable start is known. kind "dnd": owner-dnd's since; "away": owner-away's since (decline
+    or wait for askers); "limit": the usage-limit episode's hit_at; "5h" / "7d": the usage window
+    over its threshold, told by that window's resets_at. A follow-up thread uses it to give one
+    canned reply per spell (lib/messages.py followup)."""
+    now = now_ms() if now is None else now
+    at, kind = None, None
+    if reason == "owner_dnd":
+        kind, at = "dnd", (dnd_record(home) or {}).get("since")
+    elif reason == "owner_away":
+        import away  # noqa: WPS433
+        kind, at = "away", (away.away_record(home) or {}).get("since")
+    elif reason == "compute_low":
+        kind = compute_low(home, cfg, now)
+        if kind == "limit":
+            at = _num((_read_json(os.path.join(home, "limit.json")) or {}).get("hit_at"))
+        elif kind in ("5h", "7d"):
+            u = fresh_usage(home, now) or {}
+            w = u.get("five_hour" if kind == "5h" else "seven_day")
+            at = _num(w.get("resets_at")) if isinstance(w, dict) else None
+    if not kind or not at:
+        return None
+    return {"kind": kind, "at": int(at)}
+
+
+def same_spell(a, b):
+    """Do spells A and B (spell() values) name the same spell? None when either is unknown (no
+    reliable start): the caller decides. A usage window's resets_at may drift a little between
+    readings: within SPELL_SHIFT_MS it is the same window."""
+    ok = lambda x: isinstance(x, dict) and isinstance(x.get("kind"), str) and _num(x.get("at"))  # noqa: E731
+    if not ok(a) or not ok(b):
+        return None
+    if a["kind"] != b["kind"]:
+        return False
+    if a["kind"] in ("5h", "7d"):
+        return abs(_num(a["at"]) - _num(b["at"])) <= SPELL_SHIFT_MS
+    return _num(a["at"]) == _num(b["at"])
+
+
 def view(home, cfg, owner=False, now=None):
     """The board's `availability` field: {state, declining} for everyone; the dnd record for owners."""
     out = {"state": state(home), "declining": decline_reason(home, cfg, now)}

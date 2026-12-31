@@ -826,9 +826,12 @@ def followup(home, mid, by, text, api=None, cfg=None, background_alert=False):
       - otherwise the thread goes back to "new" with `followup: {id, by, at, n[, away_route]}` (n:
         the how-manyth; away_route "committee" when the owner is away with "committee" for askers
         and this is an asker's thread), so board-serve --watch lists it again for the operator.
-    A sender whose latest follow-up in the thread was declined, while askers are still declined, is
-    refused (followup_declined, 409: nothing stored), so a thread holds at most one declined follow-up
-    per spell of do-not-disturb, away or low compute.
+    A sender whose latest follow-up in the thread was declined in the same spell of declining
+    (lib/availability.py spell: do-not-disturb or away since, a usage-limit episode, a usage window;
+    kept on the row as `declined_spell`) is refused (followup_declined, 409: nothing stored), so a
+    thread holds at most one declined follow-up per spell, and the first follow-up of a new spell
+    gets the canned reply. When either spell's start is unknown (a row from before, a record
+    without its since), the same reason counts as the same spell.
     Returns (row, record). Audited (type message, action followup | followup-declined). Under
     thread_lock: the record is read and written inside it; the held alert goes out after the lock is
     let go (notify can take seconds)."""
@@ -869,9 +872,15 @@ def _followup(home, mid, by, text, api, cfg):
     body = not_owner(defang(clean)) if rec.get("kind") == "asker" or (asker and not api) \
         else defang(clean) if api else clean
     decline = followup_decline(home, rec, cfg)
+    spell = None
     if decline:
+        import availability  # noqa: WPS433
+        spell = availability.spell(home, cfg, decline[0])
         prev = next((r for r in reversed(_replies(home, mid)) if r.get("kind") == "followup"), None)
-        if prev and prev.get("declined"):
+        # one canned reply per spell: refused only when the last follow-up was declined in this same
+        # spell (or, when either spell's start is unknown, declined for the same reason)
+        same = availability.same_spell(prev.get("declined_spell"), spell) if prev else None
+        if prev and prev.get("declined") and (same or (same is None and prev.get("declined") == decline[0])):
             raise MessageError("followup_declined", "the last follow-up in this thread was declined (%s) and "
                                                     "it still would be: ask again later"
                                                     % decline[0])
@@ -883,6 +892,8 @@ def _followup(home, mid, by, text, api, cfg):
     rdir = os.path.join(_dir(home), mid, "replies")
     if decline:
         row["declined"] = decline[0]
+        if spell:
+            row["declined_spell"] = spell
         _write(os.path.join(rdir, rid + ".json"), row)
         crid = "r-%d-%s" % (now + 1, secrets.token_hex(3))
         _write(os.path.join(rdir, crid + ".json"),
