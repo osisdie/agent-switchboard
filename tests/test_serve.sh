@@ -1566,7 +1566,7 @@ if [ -n "$REAL_TMUX" ]; then
   rwin="$(rt list-windows -t "=switchboard" -F '#{window_id} #{window_name}' | awk '$2 == "serve" { print $1; exit }')"
   rt send-keys -t "$rwin" "$T/hand/board-serve" Enter
   for _ in $(seq 1 30); do
-    ps -A -o args= | grep -q "^/bin/sh $T/hand/board-serve" && break; sleep 0.1
+    pgrep -f "^/bin/sh $T/hand/board-serve" >/dev/null && break; sleep 0.1  # query only
   done
   out="$(rfu --dry-run)"
   grep -q "does not answer yet — skip" <<<"$out" && ! grep -q "would run" <<<"$out" \
