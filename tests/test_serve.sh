@@ -1521,7 +1521,15 @@ grep -q "does not answer yet — skip" <<<"$out" && ! grep -q "would run" <<<"$o
 # The same against a real tmux server of our own (private socket, never the user's): the format
 # strings, window ids and respawn-window -k really work. A copy of fleet-up in a scratch repo with a
 # stub bin/board-serve (it only sleeps: no port is bound).
-REAL_TMUX="$(command -v tmux || true)"
+# The real tmux binary, never the fake one this script put first on PATH ($T/bin/tmux): skip every
+# PATH entry under $T, and make sure the one found answers -V like tmux does.
+REAL_TMUX=""
+IFS=: read -ra _pdirs <<<"$PATH"
+for _d in "${_pdirs[@]}"; do
+  case "$_d" in "$T"|"$T"/*|"") continue ;; esac
+  [ -x "$_d/tmux" ] && { REAL_TMUX="$_d/tmux"; break; }
+done
+[ -n "$REAL_TMUX" ] && ! "$REAL_TMUX" -V 2>/dev/null | grep -q '^tmux ' && REAL_TMUX=""
 if [ -n "$REAL_TMUX" ]; then
   FR="$T/frepo"; mkdir -p "$FR/bin" "$T/rbin" "$T/tmuxsock"; ln -s "$REPO/lib" "$FR/lib"
   cp "$REPO/bin/fleet-up" "$FR/bin/fleet-up"
@@ -1538,6 +1546,8 @@ if [ -n "$REAL_TMUX" ]; then
   rt new-window -d -t "=switchboard:" -n serve "cat /dev/null; exec sh"  # like a restored pane
   rt new-window -d -t "=switchboard:" -n serve "cat /dev/null; exec sh"
   rwin="$(rt list-windows -t "=switchboard" -F '#{window_id} #{window_name}' | awk '$2 == "serve" { print $1; exit }')"
+  eq "real tmux: the private server has the two serve windows before fleet-up" \
+    "$(rt list-windows -t "=switchboard" -F '#{window_name}' | grep -cx serve)" "2"
   out="$(rfu)"
   for _ in $(seq 1 30); do
     rt list-panes -t "$rwin" -F '#{pane_start_command}' 2>/dev/null | grep -q board-serve && break; sleep 0.1
