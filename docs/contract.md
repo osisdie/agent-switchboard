@@ -2782,7 +2782,7 @@ never change the message's status and are never relayed.
 - `POST /api/away` and `board away on|off --said` screen `said`. Flagged → 400 `held_said` (exit
   6), nothing changes, audited (`held-said`), alert `guard:held-said:<ms>`.
 - A follow-up in a thread ("Thread follow-ups") is screened like a message, but never held: a
-  flagged one → 400 `held_followup` (`board message followup`: exit 2), nothing stored, audited
+  flagged one → 400 `held_followup` (`board message followup`: exit 1), nothing stored, audited
   (`held-followup`), alert `guard:held-followup:<id>`. One that passes is scrubbed before it is stored.
 
 **Untrusted text never goes through a shell.** `board guard screen|scrub`, `board message
