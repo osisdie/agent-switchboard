@@ -154,6 +154,23 @@ ROUTES = [
                                                  "status": {"enum": ["new", "held", "declined", "desk"]},
                                                  "reason": {"type": "string"}, "reply": {"type": "string"},
                                                  "forward": {"enum": ["pending"]}}}},
+    {"method": "POST", "path": "/api/v1/messages/{message_id}/followup", "scope": "write:messages",
+     "handler": "message_followup", "tag": "messages", "ok": 201,
+     "summary": "Ask again in a thread this key started (another key's thread, or one a person sent: 403 "
+                "not_sender). The thread goes back to \"new\" and the board's operator relays the follow-up, "
+                "with the thread's context, to the sessions that had it, under the same `[BOARD api <id>]` tag; "
+                "they answer in the same thread. Only a relayed or replied thread: one still waiting to be "
+                "relayed: 409 followup_pending; a held, declined or local-desk thread: 409 not_followable. At "
+                "most 4000 characters, like a message (the request body is at most 16 KiB: 413 over it). A "
+                "follow-up asking for a secret value: 400 held_followup, nothing stored. A key issued to an "
+                "asker, while the owner is on do-not-disturb, away (decline or wait) or compute is short: 201 "
+                "with status \"declined\", reason owner_dnd|owner_away|compute_low and the canned reply (never "
+                "relayed); another one while that still holds: 409 followup_declined, nothing stored.",
+     "body": {"type": "object", "required": ["body"], "additionalProperties": False,
+              "properties": {"body": {"type": "string", "minLength": 1, "maxLength": 4000}}},
+     "schema": {"type": "object", "properties": {"id": {"type": "string"}, "followup": {"type": "string"},
+                                                 "status": {"enum": ["new", "declined"]},
+                                                 "reason": {"type": "string"}, "reply": {"type": "string"}}}},
     {"method": "POST", "path": "/api/v1/tickets/{ref}/take", "scope": "tickets:take", "handler": "ticket_take",
      "tag": "tickets", "ok": 202,
      "summary": "Ask an approver to start a ticket in a session: creates a PENDING board decision of kind "

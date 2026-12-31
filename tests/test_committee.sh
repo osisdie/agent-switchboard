@@ -860,6 +860,19 @@ eq "  nothing changed (owner-away, do not disturb, the guard alert)" \
   "$([ -e "$BOARD_HOME/owner-away" ] && echo away || echo here)/$([ -e "$BOARD_HOME/owner-dnd" ] && echo dnd || echo none)/$(jq -r '."guard:impersonation:demo:route".acked_at // "open"' "$BOARD_HOME/alerts.json")" \
   "$away_before/none/open"
 eq "  nor a message, the asker route, a mute, presence or a reminder" "$(owner_files)" "$owner_before"
+# a follow-up in a thread (lib/messages.py followup) speaks as the owner too
+fu_mid="m-$(date +%s%3N)-fu0001"
+mkdir -p "$BOARD_HOME/messages"
+printf '{"id":"%s","to":"API","by":"local","body":"Is DEMO-123 done?","created_at":1,"status":"replied","relayed_to":["API"]}\n' \
+  "$fu_mid" > "$BOARD_HOME/messages/$fu_mid.json"
+code="$(in_session QA pp "/api/messages/$fu_mid/followup" '{"body": "And DEMO-124?"}')"
+eq "a follow-up POST from a client under a session: 403 agent_session, nothing stored" \
+  "$code/$(jq -r .error "$T/post.json" 2>/dev/null)/$(jq -r .status "$BOARD_HOME/messages/$fu_mid.json")/$([ -d "$BOARD_HOME/messages/$fu_mid/replies" ] && echo replies || echo none)" \
+  "403/agent_session/replied/none"
+eq "  audited (message-followup)" "$(jq -s -r --arg m "$fu_mid" '[.[] | select(.type == "serve" and .action == "message-followup" and .id == $m)] | last | .result + "/" + .reason' "$BOARD_HOME/events.jsonl")" \
+  "refused/the client runs under a Claude Code session"
+code="$(pp "/api/messages/$fu_mid/followup" '{"body": "And DEMO-124?"}')"
+eq "  the owner's browser: the follow-up is stored, the thread new again" "$code/$(jq -r '.status + "/" + (.followup.n | tostring)' "$BOARD_HOME/messages/$fu_mid.json")" "201/new/1"
 code="$(pp /api/presence '{"visible": true, "idle_ms": 0}')"
 eq "  the owner's browser: presence recorded" "$code/$(jq -r 'has("local")' "$BOARD_HOME/presence.json" 2>/dev/null)" "200/true"
 code="$(pp /api/reminders '{"title": "Stand-up", "at": "09:00"}')"

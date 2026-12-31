@@ -276,7 +276,7 @@ def tearDownModule():
 
 SCOPE_SETS = {"all": ",".join(apikeys.SCOPES), "state": "read:state", "decisions": "read:decisions",
               "tasks": "read:tasks", "messages": "read:messages", "tickets": "tickets:read",
-              "send": "write:messages", "take": "tickets:take"}
+              "send": "write:messages", "send2": "write:messages", "take": "tickets:take"}
 
 
 class FreshKeys(unittest.TestCase):
@@ -294,10 +294,10 @@ class FreshKeys(unittest.TestCase):
 
 SCOPED = {"state": {"board_state", "list_sessions"}, "decisions": {"list_decisions", "get_decision"},
           "tasks": {"list_tasks", "get_task"}, "messages": {"list_messages", "get_message"}, "tickets": set(),
-          "send": {"send_message"}, "take": {"ticket_take_request"}}
+          "send": {"send_message", "follow_up_message"}, "take": {"ticket_take_request"}}
 READ_TOOLS = {"board_state", "list_sessions", "list_decisions", "get_decision", "list_tasks", "get_task",
               "list_messages", "get_message"}
-WRITE_TOOLS = {"send_message", "ticket_take_request"}
+WRITE_TOOLS = {"send_message", "follow_up_message", "ticket_take_request"}
 ALL_TOOLS = READ_TOOLS | WRITE_TOOLS
 CALLS = {"board_state": {}, "list_sessions": {}, "list_decisions": {"status": "pending"},
          "get_decision": {"decision_id": "d-1-a"}, "list_tasks": {}, "get_task": {"task_id": "t-1"},
@@ -739,6 +739,40 @@ class HttpMcpTest(FreshKeys):
         # leave the fixtures as other tests expect them (one pending decision, one message)
         os.remove(os.path.join(HOME, "decisions", did + ".json"))
         os.remove(os.path.join(HOME, "messages", mid + ".json"))
+
+    def test_follow_up_tool(self):
+        """follow_up_message runs POST /api/v1/messages/{id}/followup: only in a thread this key
+        started, after it was relayed; the follow-up goes out under the same [BOARD api] tag."""
+        kid, key = self.k("send")
+        okid, okey = self.k("send2")
+        st, _, js, _ = post_mcp(rpc(2, "tools/call", {"name": "send_message",
+                                                      "arguments": {"to": "API", "body": "is DEMO-123 deployed?"}}), key)
+        mid = js["result"]["structuredContent"]["id"]
+        call = lambda k, body, i=3: post_mcp(rpc(i, "tools/call", {"name": "follow_up_message",  # noqa: E731
+                                                                  "arguments": {"message_id": mid, "body": body}}), k)[2]
+        js = call(key, "and DEMO-124?")
+        self.assertTrue(js["result"]["isError"])
+        self.assertIn("followup_pending", js["result"]["content"][0]["text"])
+        path = os.path.join(HOME, "messages", mid + ".json")
+        with open(path, encoding="utf-8") as fh:
+            rec = json.load(fh)
+        rec.update({"status": "replied", "relayed_to": ["API"]})
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(rec, fh)
+        js = call(okey, "me too", 4)
+        self.assertTrue(js["result"]["isError"])
+        self.assertIn("not_sender", js["result"]["content"][0]["text"])
+        js = call(key, "and DEMO-124?", 5)
+        self.assertFalse(js["result"]["isError"], js)
+        self.assertEqual(js["result"]["structuredContent"]["status"], "new")
+        relay = subprocess.run([os.path.join(REPO, "bin", "board"), "message", "show", mid], capture_output=True,
+                               text=True).stdout
+        self.assertTrue(relay.startswith("[BOARD api %s] via API key" % mid), relay)
+        self.assertIn('follow-up #1 in this thread; original: "is DEMO-123 deployed?"', relay)
+        ev = [e for e in events() if e.get("key_id") == kid and e.get("action") == "message_followup"]
+        self.assertEqual((ev[-1]["result"], ev[-1].get("mcp")), (201, True))
+        os.remove(path)
+        shutil.rmtree(os.path.join(HOME, "messages", mid), ignore_errors=True)
 
     def test_notification_is_202(self):
         st, hd, js, raw = post_mcp({"jsonrpc": "2.0", "method": "notifications/initialized"}, self.k("state")[1])

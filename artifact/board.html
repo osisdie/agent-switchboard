@@ -698,6 +698,15 @@ dialog.notif { width: min(720px, calc(100vw - 24px)); }
 .thread-more { display: grid; gap: 8px; min-width: 0; }
 .thread-more > .btn { justify-self: start; }
 .thread-exp[hidden] { display: none; }
+/* a follow-up in the same thread (lib/messages.py followup): the sender's box under the replies, and
+   the sender's own rows among the replies */
+.fu { display: grid; gap: 6px; min-width: 0; }
+.fu textarea { box-sizing: border-box; width: 100%; min-width: 0; font: inherit; font-size: 14px; padding: 6px 8px; border: 1px solid var(--rule); border-radius: 6px; background: var(--paper); color: var(--ink); resize: vertical; }
+.fu-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.fu-hint { flex: 1 1 200px; min-width: 0; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.replies li.followup .from > span:first-child { color: var(--ink); }
+.replies .auto.fu { font-weight: 500; color: var(--cord); background: var(--cord-soft); border-radius: 999px; padding: 0 8px; font-size: 12px; }
+.replies li.followup.declined .rbody { color: var(--muted); }
 @media (max-width: 860px) { .thread-foot { height: 44px; } .thread-foot .btn { min-height: 44px; } }
 /* the composer: who it goes to, and the confirm step before @all */
 .msg-to { margin: 0; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
@@ -4811,9 +4820,11 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   }
 
   /* ------------------------------------------------------------ messages */
+  // Who wrote a message or a reply, translated: "you" for the viewer (board-serve also masks
+  // the viewer's own address as "you"), "an editor" for anyone else.
   function whoLabel(by) {
-    if (!by) return 'someone';
-    if (S.me && by === S.me) return 'you';
+    if (!by) return tr('someone');
+    if ((S.me && by === S.me) || by === 'you') return tr('you');
     return tr('an editor');
   }
   // A message the secret guard held: never relayed. An approver can release a false positive
@@ -5025,6 +5036,86 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     if (!atts.length) return null;
     return h('ul', { class: 'att-chips', 'aria-label': tr('Attached images') }, atts.map((a) => h('li', { class: 'att-chip' }, h('span', { class: 'n', text: attLabel(a), title: str(a.name) }))));
   }
+  // A follow-up in the same thread (lib/messages.py followup, POST /api/messages/<id>/followup):
+  // the sender asks again once BOARD relayed the thread (usually after a session replied); BOARD
+  // relays it with the thread's context to the same sessions, who answer in the same thread. Only on
+  // board-serve (the claude.ai db has no follow-up). Who may: in an asker's thread its asker, never
+  // an approver; in a key's thread only that key (never the page); any other thread an approver or
+  // release manager. board-serve checks all of it again; the page only hides what it would refuse.
+  const DESK_LIVE = ['queued', 'delivered', 'answered', 'withheld'];
+  function deskThread(m) {
+    const d = m.desk && typeof m.desk === 'object' ? m.desk : null;
+    return str(m.status) === 'desk' || (!!d && DESK_LIVE.includes(str(d.state)) && !['forwarded', 'committee'].includes(str(d.forward)));
+  }
+  function followUpSender(m) {
+    if (!isLocal() || S.demo || !adapter || typeof adapter.followUp !== 'function' || !canMessage()) return false;
+    if (str(m.kind) === 'ticket' || str(m.kind) === 'api' || (m.api && typeof m.api === 'object') || deskThread(m)) return false;
+    // as board-serve: an asker's thread is kind "asker", or an older one (no kind) whose sender is
+    // asker-only now (asker_thread); the sender compared case-insensitively, without board:/cli:
+    const asker = str(m.kind) === 'asker' || m.asker_thread === true;
+    const by = lc(str(m.by)).replace(/^(board|cli):/, '').trim();
+    const mine = (!!S.me && by === lc(S.me).trim()) || by === 'you';
+    return S.askerOnly ? asker && mine : !asker;
+  }
+  const followUpOpen = (m) => ['relayed', 'replied'].includes(str(m.status));
+  // Unsent follow-up text per thread (this page view): a re-render (a new reply, the next poll) keeps it.
+  const fuDrafts = new Map();
+  const FU_ERRORS = {
+    followup_pending: 'Not sent: BOARD hasn\'t relayed the last message in this thread yet. Follow up after it is relayed.',
+    not_followable: 'Not sent: this thread takes no follow-up now (held, declined or waiting for the owner). Send a new message instead.',
+    followup_declined: 'Not sent: your last follow-up in this thread was declined automatically, and it still would be. Ask again later.',
+    busy: 'Not sent: this thread is being updated right now. Try again in a moment.',
+    not_sender: 'Not sent: only the sender of this thread can follow it up (an asker\'s thread its asker; any other thread an approver).',
+    held_followup: 'Not sent: the secret guard found a request for a secret value. Ask without it.',
+    not_found: 'Not sent: this thread is no longer on the board.',
+    too_large: 'Not sent: the follow-up is too long. Split it into several.',
+    bad_body: 'Not sent: the follow-up is empty or too long (at most {max} characters).',
+    agent_session: 'Not sent: a Claude Code session may not follow up a thread as the owner.',
+  };
+  // not_followable's reason in the page's own words (lib/messages.py followable: a ticket relay, the
+  // local model's thread, or a status that takes none), never board-serve's English detail
+  const FU_NOT_FOLLOWABLE = [[/local model/, 'Not sent: the local model answers this thread, and follow-ups there are not supported yet. Send a new message instead.'],
+    [/ticket relay/, 'Not sent: a ticket relay takes no follow-up. Send a new message instead.']];
+  function followUpError(e) {
+    const code = e && e.code;
+    if (!Object.hasOwn(FU_ERRORS, code)) return false;
+    const special = code === 'not_followable' ? FU_NOT_FOLLOWABLE.find(([re]) => re.test(str(e.message))) : null;
+    toast(tr(special ? special[1] : FU_ERRORS[code], { max: String(MSG_FOLLOWUP_MAX) }), true);
+    return true;
+  }
+  function followUpBox(m) {
+    const id = str(m.id);
+    if (!followUpSender(m)) return null;
+    const fu = m.followup && typeof m.followup === 'object' ? m.followup : null;
+    if (!followUpOpen(m)) {
+      return str(m.status) === 'new' && fu ? h('p', { class: 'held desk fwd fu-wait', role: 'note', text: tr('Follow-up #{n} is waiting for BOARD to relay it.', { n: String(fu.n || 1) }) }) : null;
+    }
+    const taId = 'fu-' + id;
+    const ta = h('textarea', { id: taId, class: 'fu-text', rows: '2', maxlength: String(MSG_FOLLOWUP_MAX), 'data-focus': 'fu',
+      placeholder: tr('Ask a follow-up in this thread…'), 'aria-label': tr('Follow-up for {to}', { to: '@' + (str(m.to) || '?') }) });
+    ta.value = fuDrafts.get(id) || '';
+    const send = h('button', { type: 'submit', class: 'btn primary fu-send', text: tr('Send follow-up'), disabled: !ta.value.trim() });
+    const form = h('form', { class: 'fu', 'aria-label': tr('Follow up') },
+      ta, h('div', { class: 'fu-row' }, h('span', { class: 'fu-hint', text: tr('BOARD relays it with this thread\'s context to {who}.', { who: (listOf(m.routed_to).length ? listOf(m.routed_to) : listOf(m.relayed_to).length ? listOf(m.relayed_to) : [str(m.to) || '?']).join(', ') }) }), send));
+    ta.addEventListener('input', () => { if (ta.value) fuDrafts.set(id, ta.value); else fuDrafts.delete(id); send.disabled = !ta.value.trim(); });
+    ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); form.requestSubmit(); } });
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const text = ta.value.trim();
+      if (!text || send.disabled) return;
+      send.disabled = ta.disabled = true;
+      adapter.followUp(id, text).then((r) => {
+        fuDrafts.delete(id);
+        ta.value = '';
+        if (r && r.status === 'declined') toast(tr(r.reason === 'compute_low' ? 'Follow-up declined automatically, not relayed: compute is busy. The automatic reply is in the thread.'
+          : r.reason === 'owner_away' ? 'Follow-up declined automatically, not relayed: the owner is away and not taking requests. The automatic reply is in the thread.'
+            : 'Follow-up declined automatically, not relayed: the owner isn\'t taking requests. The automatic reply is in the thread.'), true);
+        else toast(tr('Follow-up sent. BOARD relays it to the same sessions.'));
+      }, (err) => { if (!followUpError(err)) handleWriteError(err); })
+        .finally(() => { ta.disabled = false; send.disabled = !ta.value.trim(); if (ta.isConnected) ta.focus(); });
+    });
+    return form;
+  }
   function buildThread(m) {
     const id = str(m.id), replies = threadReplies(id);
     const relayedTo = listOf(m.relayed_to), routedTo = listOf(m.routed_to);
@@ -5060,6 +5151,18 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       if (!o) { syncCards(li); if (exp.hidden) li.focus(); }   // measured: nothing left to open, so the focus stays on the card
     });
     syncExp();
+    // Follow up: opens the card and puts the cursor in its follow-up box (the box itself is below the replies)
+    let fuBtn = null;
+    if (followUpSender(m) && followUpOpen(m)) {
+      li.dataset.details = '1';
+      fuBtn = h('button', { type: 'button', class: 'btn linkish fu-open', text: tr('Follow up'), 'aria-controls': 'fu-' + id });
+      fuBtn.addEventListener('click', () => {
+        if (!li.classList.contains('open')) exp.click();
+        const t = li.querySelector('.fu-text');
+        if (t) { t.focus(); t.scrollIntoView({ block: 'nearest' }); }
+      });
+    }
+    syncExp();
     let markBtn = null;
     if (unread) {
       markBtn = h('button', { type: 'button', class: 'btn linkish', text: tr('Mark read') });
@@ -5072,7 +5175,8 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
         h('span', { class: 'tt tt1' },
           fold,
           h('span', { class: 'to', id: toId, text: '→ @' + (str(m.to) || '?'), title: '@' + (str(m.to) || '?') }),
-          h('span', { class: 'status ' + str(m.status), text: str(m.status) === 'desk' ? tr('local model') : str(m.status) === 'awaiting_owner' ? tr('waiting for the owner') : str(m.status) || 'new' }),
+          h('span', { class: 'status ' + str(m.status), text: str(m.status) === 'desk' ? tr('local model') : str(m.status) === 'awaiting_owner' ? tr('waiting for the owner')
+            : str(m.status) === 'new' && m.followup && typeof m.followup === 'object' ? tr('follow-up waiting') : str(m.status) || 'new' }),
           unread ? h('span', { class: 'new-chip', text: tr('New reply') }) : null),
         h('span', { class: 'tt tt2' },
           h('span', { class: 'from', text: tr('from {who}', { who: whoLabel(m.by) }), title: tr('from {who}', { who: whoLabel(m.by) }) }),
@@ -5086,14 +5190,18 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
           nAtts ? h('span', { class: 'ind', text: '📎 ' + nAtts, title: tr('Attached images') }) : null,
           nReplies ? h('span', { class: 'ind', text: '💬 ' + nReplies }) : null,
           relayLine),
-        markBtn, exp)].filter(Boolean));
+        markBtn, fuBtn, exp)].filter(Boolean));
     const more = h('div', { class: 'thread-more' }, ...[atts].concat(notes).filter(Boolean));
     li.append(more);
+    const fuBox = followUpBox(m);
     syncFold();
     if (replies.length) {
       // Only the latest replies; the earlier ones open in place.
       const hide = replies.length > MSG_REPLIES_SHOWN && !S.msgOpen.has(id + '#r') ? replies.length - MSG_REPLIES_SHOWN : 0;
-      const items = replies.map((r, i) => h('li', { hidden: i < hide, class: r.canned || r.notice ? 'canned' : null },
+      const items = replies.map((r, i) => str(r.kind) === 'followup' ? h('li', { hidden: i < hide, class: 'followup' + (r.declined ? ' declined' : '') },
+        h('span', { class: 'from' }, h('span', { text: whoLabel(r.by) }), h('span', { class: 'auto fu', text: tr('follow-up') }),
+          r.declined ? h('span', { class: 'auto', text: tr('declined, not relayed') }) : null, timeEl(r.created_at)),
+        clampText(id + ':' + str(r.id || i), str(r.body), 'rbody')) : h('li', { hidden: i < hide, class: r.canned || r.notice ? 'canned' : null },
         h('span', { class: 'from' }, h('span', { text: str(r.from) || '?' }), r.canned || r.notice ? h('span', { class: 'auto', text: tr('automatic reply') }) : null,
           r.local_model ? h('span', { class: 'auto local', text: tr('local model · may be less accurate') }) : null, timeEl(r.created_at)),
         clampText(id + ':' + str(r.id || i), noticeText(r) || str(r.body), 'rbody')));
@@ -5110,6 +5218,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       }
       more.append(h('ol', { class: 'replies', 'aria-label': tr('Replies') }, items));
     }
+    if (fuBox) more.append(fuBox);
     if (!more.children.length) more.remove();
     else { more.id = moreId; exp.setAttribute('aria-controls', bodyId + ' ' + moreId); }
     return li;
@@ -6403,6 +6512,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   // (GET /api/messages, the state carries the latest 20 and a count of the older ones); the demo
   // and the Artifact page page what they have. "Read" is this viewer's own, in this browser.
   const MSG_RECENT = 5, MSG_PAGE = 20, MSG_CLAMP_CHARS = 280, MSG_CLAMP_LINES = 4, MSG_REPLIES_SHOWN = 3;
+  const MSG_FOLLOWUP_MAX = 16000;   // lib/messages.py MAX_REPLY: a longer follow-up is refused whole
   const HELD_NOTE_MAX = 500;   // a decline reason or release note (lib/messages.py MAX_NOTE)
   const SEEN_KEY = 'switchboard.msgSeen';
   // {base, t: {id: ms}}: replies up to base (when this browser first opened the board) or up to a
@@ -6417,7 +6527,8 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     return out;
   })();
   const threadReplies = (id) => S.replies.get(id) || S.hist.replies.get(id) || [];
-  function lastReplyAt(m) { let t = 0; for (const r of threadReplies(str(m.id))) t = Math.max(t, ts(r.created_at)); return t; }
+  // the latest reply to the sender (a follow-up row is the sender's own words, never a "new reply")
+  function lastReplyAt(m) { let t = 0; for (const r of threadReplies(str(m.id))) if (str(r.kind) !== 'followup') t = Math.max(t, ts(r.created_at)); return t; }
   function activityOf(m) { return ts(m.last_activity_at) || Math.max(ts(m.created_at), ts(m.released_at), lastReplyAt(m)); }
   function isUnread(m) {
     if (!S.replies.has(str(m.id))) return false;   // only threads of the live window
@@ -8958,7 +9069,8 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       const m = S.messages.find((y) => str(y.id) === id);
       if (!m) return null;
       add({ id: 'msg:' + id, type: 'message', at: ts(m.created_at), by: str(m.by), body: str(m.body), to: str(m.to) });
-      objs(threadReplies(id)).forEach((r, i) => add({ id: 'rp:' + id + ':' + i, type: 'reply', at: ts(r.created_at), by: str(r.from), body: str(r.body) }));
+      // a follow-up row is the sender asking again, not a session's reply: left out, as lib/chain.py does
+      objs(threadReplies(id)).forEach((r, i) => { if (r.kind !== 'followup') add({ id: 'rp:' + id + ':' + i, type: 'reply', at: ts(r.created_at), by: str(r.from), body: str(r.body) }); });
       root = { id, kind: 'message', title: str(m.body).split('\n')[0], from: str(m.by), status: str(m.status), answer: null, committee: false, red_line: false, production: false, created_at: ts(m.created_at) };
     } else return null;
     nodes.sort((a, b) => (a.at ? 0 : 1) - (b.at ? 0 : 1) || a.at - b.at);
@@ -10272,6 +10384,8 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
         const extra = Array.isArray(attachments) && attachments.length ? { attachments } : {};
         return Promise.all(targets.map((to) => post('/api/messages', Object.assign({ to, body }, extra))));
       },
+      // A follow-up in a thread (lib/messages.py followup): 201 {id, followup, status: "new"|"declined", reason?, reply?}.
+      followUp(id, body) { return post('/api/messages/' + encodeURIComponent(id) + '/followup', { body }); },
       // The composer's ✕: delete an own upload no message carries yet.
       deleteUpload(id) { return post('/api/uploads/' + encodeURIComponent(id) + '/delete', {}); },
       // One image for the next message (raw bytes; board-serve checks the type from the bytes).
@@ -10933,9 +11047,9 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       "Could not ask for a check: {why}": "無法要求檢查：{why}",
       "Answered by the release manager (1 configured).": "由 release manager 回答（已設定 1 位）。",
       "Answered by release managers ({n} configured).": "由 release manager 回答（已設定 {n} 位）。",
-      "No release managers configured: the approver answers production gates (1).": "沒有設定 release manager：Production 關卡由那位 approver 回答（1 位）。",
-      "No release managers configured: approvers answer production gates ({n}).": "沒有設定 release manager：Production 關卡由 approver 回答（{n} 位）。",
-      "Nobody may answer: no approvers or release managers are configured, so production gates fail closed.": "沒有人能回答：沒有設定 approver 或 release manager，Production 關卡一律不放行。",
+      "No release managers configured: the approver answers production gates (1).": "沒有設定 release manager：Production 關卡由那位核准者回答（1 位）。",
+      "No release managers configured: approvers answer production gates ({n}).": "沒有設定 release manager：Production 關卡由核准者回答（{n} 位）。",
+      "Nobody may answer: no approvers or release managers are configured, so production gates fail closed.": "沒有人能回答：沒有設定核准者或 release manager，Production 關卡一律不放行。",
       "answered by someone not allowed; still waiting": "回答者沒有權限，仍在等待",
       "Open the card": "開啟卡片",
       "at the production gate; no open question yet": "停在 Production 關卡，還沒有提問",
@@ -11102,12 +11216,12 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       "Question": "問題",
       "Permission": "權限",
       "Gate": "關卡",
-      "Answered by someone who is not an approver, so the operator did not relay it. An approver can still answer.": "回答者不是 approver，所以 operator 沒有轉達。approver 仍可以回答。",
+      "Answered by someone who is not an approver, so the operator did not relay it. An approver can still answer.": "回答者不是核准者，所以 operator 沒有轉達。核准者仍可以回答。",
       "Your answer \"{answer}\" is saved and waits for the operator. Answer again to change it.": "你的回答「{answer}」已保存，正在等 operator。再回答一次即可修改。",
       "The request is longer than what is shown here, so it can only be allowed in the session. Open the session to review it.": "這個請求比這裡顯示的內容更長，所以只能在 session 裡允許。請開啟 session 檢查。",
       "Saving your answer…": "正在保存你的回答…",
-      "You are not an approver — your answer won't be relayed": "你不是 approver — 你的回答不會被轉達",
-      "You are not an approver — your answer won't be relayed.": "你不是 approver — 你的回答不會被轉達。",
+      "You are not an approver — your answer won't be relayed": "你不是核准者 — 你的回答不會被轉達",
+      "You are not an approver — your answer won't be relayed.": "你不是核准者 — 你的回答不會被轉達。",
       "Answers will queue until the operator returns": "回答會排隊，直到 operator 回來",
       "Operator offline — answers are saved and queued until the operator returns.": "Operator 離線 — 回答會先保存並排隊，直到 operator 回來。",
       "Allow {tool} to run?": "允許 {tool} 執行？",
@@ -11168,11 +11282,12 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       "Loading approvals…": "正在載入核准紀錄…",
       "The approvals log appears here once the page can reach the board.": "頁面連上看板後，核准紀錄會出現在這裡。",
       "No approvals recorded yet.": "還沒有核准紀錄。",
-      "Each gate decision an approver answers is logged here once the operator relays it.": "approver 回答的每個關卡決策，在 operator 轉達後都會記錄在這裡。",
+      "Each gate decision an approver answers is logged here once the operator relays it.": "核准者回答的每個關卡決策，在 operator 轉達後都會記錄在這裡。",
       "you": "你",
-      "an approver": "approver",
-      "not an approver": "非 approver",
+      "an approver": "核准者",
+      "not an approver": "非核准者",
       "an editor": "編輯者",
+      "someone": "某人",
       "Every human approval is recorded, newest first.": "每一筆人工核准都有紀錄，最新的在最前面。",
       "Answered": "回答時間",
       "Task": "任務",
@@ -11281,7 +11396,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       "All sessions: off.": "所有 session：關閉。",
       "No choice for all sessions: each follows fleet.yaml (default on).": "沒有對所有 session 的設定：各自依 fleet.yaml（預設開啟）。",
       "{n} with their own choice.": "{n} 個有各自的設定。",
-      "Read-only: only approvers change Remote Control.": "唯讀：只有 approver 能變更 Remote Control。",
+      "Read-only: only approvers change Remote Control.": "唯讀：只有核准者能變更 Remote Control。",
       "Read-only here. Change it on the self-hosted board or with board rc.": "這裡是唯讀。請在自架看板或用 board rc 變更。",
       "Turn Remote Control on for every session? It replaces each session's own choice.": "要為每個 session 開啟 Remote Control 嗎？這會取代各 session 自己的設定。",
       "Turn Remote Control off for every session? It replaces each session's own choice.": "要為每個 session 關閉 Remote Control 嗎？這會取代各 session 自己的設定。",
@@ -11414,6 +11529,31 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       "Hide earlier replies": "隱藏較早的回覆",
       "New reply": "新回覆",
       "Mark read": "標為已讀",
+      "Ask a follow-up in this thread…": "在這個對話串繼續追問…",
+      "Follow-up for {to}": "追問 {to}",
+      "Send follow-up": "送出追問",
+      "Follow up": "追問",
+      "follow-up": "追問",
+      "follow-up waiting": "追問等待轉送",
+      "declined, not relayed": "已婉拒，未轉送",
+      "Follow-up #{n} is waiting for BOARD to relay it.": "第 {n} 則追問正在等 BOARD 轉送。",
+      "BOARD relays it with this thread's context to {who}.": "BOARD 會附上這個對話串的前文，轉給 {who}。",
+      "Follow-up sent. BOARD relays it to the same sessions.": "追問已送出，BOARD 會轉給同一批 session。",
+      "Follow-up declined automatically, not relayed: compute is busy. The automatic reply is in the thread.": "追問已自動婉拒，沒有轉送：目前運算資源吃緊。自動回覆在對話串裡。",
+      "Follow-up declined automatically, not relayed: the owner is away and not taking requests. The automatic reply is in the thread.": "追問已自動婉拒，沒有轉送：主人不在，暫不受理請求。自動回覆在對話串裡。",
+      "Follow-up declined automatically, not relayed: the owner isn't taking requests. The automatic reply is in the thread.": "追問已自動婉拒，沒有轉送：主人目前不受理請求。自動回覆在對話串裡。",
+      "Not sent: BOARD hasn't relayed the last message in this thread yet. Follow up after it is relayed.": "沒有送出：BOARD 還沒轉送這個對話串的上一則訊息，等轉送後再追問。",
+      "Not sent: this thread takes no follow-up now (held, declined or waiting for the owner). Send a new message instead.": "沒有送出：這個對話串目前不能追問（已攔下、已婉拒，或在等主人決定），請改送一則新訊息。",
+      "Not sent: the local model answers this thread, and follow-ups there are not supported yet. Send a new message instead.": "沒有送出：這個對話串由本機模型回答，目前還不支援追問，請改送一則新訊息。",
+      "Not sent: a ticket relay takes no follow-up. Send a new message instead.": "沒有送出：工單轉送不能追問，請改送一則新訊息。",
+      "Not sent: your last follow-up in this thread was declined automatically, and it still would be. Ask again later.": "沒有送出：你在這個對話串的上一則追問已被自動婉拒，現在送出也一樣會被婉拒，請稍後再問。",
+      "Not sent: this thread is being updated right now. Try again in a moment.": "沒有送出：這個對話串正在更新，請稍後再試。",
+      "Not sent: only the sender of this thread can follow it up (an asker's thread its asker; any other thread an approver).": "沒有送出：只有這個對話串的寄件人可以追問（提問者的對話串限提問者本人；其他對話串限核准者）。",
+      "Not sent: the secret guard found a request for a secret value. Ask without it.": "沒有送出：機密防護發現內容在索取機密值，請拿掉那部分再問。",
+      "Not sent: this thread is no longer on the board.": "沒有送出：這個對話串已經不在看板上。",
+      "Not sent: the follow-up is too long. Split it into several.": "沒有送出：追問太長，請拆成幾則。",
+      "Not sent: the follow-up is empty or too long (at most {max} characters).": "沒有送出：追問是空的或太長（最多 {max} 個字元）。",
+      "Not sent: a Claude Code session may not follow up a thread as the owner.": "沒有送出：Claude Code session 不能代替主人追問。",
       "Mark all read": "全部標為已讀",
       "{n} threads have new replies.": "{n} 則對話有新回覆。",
       "No older threads.": "沒有較舊的對話。",
@@ -11674,7 +11814,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       "Push is no longer reduced while you watch.": "你在看看板時不再減少推播。",
       "The board server did not report notification settings.": "看板伺服器沒有回報通知設定。",
       "The operator has not mirrored the notification settings to this board yet (meta/notify). Use board mute status in a terminal.": "operator 還沒有把通知設定同步到這個看板（meta/notify）。請在終端機用 board mute status。",
-      "Read-only: only approvers change notification settings.": "唯讀：只有 approver 能修改通知設定。",
+      "Read-only: only approvers change notification settings.": "唯讀：只有核准者能修改通知設定。",
       "Read-only here. Change them on the self-hosted board or with board mute / board notify-level.": "這裡是唯讀。請在自架看板或用 board mute / board notify-level 修改。",
       "Slack": "Slack",
       "Desktop": "桌面",
@@ -11686,9 +11826,9 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       "Push notifications: mute, triage and presence": "推播通知：靜音、分級和在線狀態",
       "queued until the operator returns.": "排隊等 operator 回來。",
       "Sent to operator.": "已送給 operator。",
-      "Not recorded: you are not an approver for this.": "未記錄：你不是這件事的 approver。",
+      "Not recorded: you are not an approver for this.": "未記錄：你不是這件事的核准者。",
       "Only part of this request is shown here, so it can only be allowed in the session.": "這裡只顯示了請求的一部分，所以只能在 session 裡允許。",
-      "Nobody is listed as an approver on this board, so no answer is accepted.": "這個看板沒有列出任何 approver，所以不接受任何回答。",
+      "Nobody is listed as an approver on this board, so no answer is accepted.": "這個看板沒有列出任何核准者，所以不接受任何回答。",
       "The board server could not change owner-away mode.": "看板伺服器無法變更不在模式。",
       "The board server could not change the notification settings.": "看板伺服器無法變更通知設定。",
       "Not saved: {why}": "未保存：{why}",
@@ -11701,13 +11841,13 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       "The board's storage is full. Ask the owner to clear old messages.": "看板的儲存空間已滿。請主人清除舊訊息。",
       "Your access to this board changed. Reload to see the current view.": "你對這個看板的權限已變更。請重新載入以查看目前的畫面。",
       "Couldn't save. Check your connection and try again.": "無法保存。請檢查連線後再試一次。",
-      "Not relayed: you are not an approver.": "未轉達：你不是 approver。",
+      "Not relayed: you are not an approver.": "未轉達：你不是核准者。",
       "Queued until the operator returns.": "排隊等 operator 回來。",
       "Nothing was saved or sent.": "沒有保存或送出任何東西。",
       "Demo: answer shown on this page only.": "示範：回答只顯示在這個頁面。",
       "Pressed {key} in {who}.": "已在 {who} 按下{key}。",
       "Answer saved": "回答已保存",
-      "not relayed: you are not an approver.": "未轉達：你不是 approver。",
+      "not relayed: you are not an approver.": "未轉達：你不是核准者。",
       "Queued for the operator.": "已排給 operator。",
       "Queued — operator checks every few minutes.": "已排隊 — operator 每幾分鐘檢查一次。",
       "This decision was already answered or no longer exists.": "這個決策已經回答過，或已不存在。",
@@ -11730,10 +11870,10 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       "Operated by": "Operator：",
       "an unnamed session": "未命名的 session",
       "The operator has not identified itself yet.": "operator 還沒有表明身分。",
-      "{n} approver": "{n} 位 approver",
-      "{n} approvers": "{n} 位 approver",
+      "{n} approver": "{n} 位核准者",
+      "{n} approvers": "{n} 位核准者",
       "you are one of them.": "你是其中之一。",
-      "you are not an approver, so your decision answers are not relayed.": "你不是 approver，所以你對決策的回答不會被轉達。",
+      "you are not an approver, so your decision answers are not relayed.": "你不是核准者，所以你對決策的回答不會被轉達。",
       "Showing demo data.": "正在顯示示範資料。",
       "Operator version {v}.": "Operator 版本 {v}。",
       "Last heartbeat {ago}.": "最後心跳：{ago}。",
@@ -11805,14 +11945,14 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       "expired": "已過期",
       "Account: {name}. Roles, theme, language and API keys": "帳號：{name}。角色、主題、語言和 API 金鑰",
       "Roles not known yet": "角色尚不明",
-      "Approver": "Approver",
+      "Approver": "核准者",
       "Release manager": "Release manager",
       "Viewer": "檢視者",
       "Asker (messages only)": "提問者（只能傳訊息）",
       "Owner": "擁有者",
       "Only the board's owner answers questions in a session.": "只有看板的擁有者能回答 session 裡的問題。",
       "Only the board's owner answers permission prompts.": "只有看板的擁有者能回答權限提示。",
-      "You can read the threads. Only approvers, release managers and askers can send messages.": "你可以閱讀對話串。只有 approver、release manager 和提問者可以傳送訊息。",
+      "You can read the threads. Only approvers, release managers and askers can send messages.": "你可以閱讀對話串。只有核准者、release manager 和提問者可以傳送訊息。",
       "You are an asker: your messages reach the session as information from you, never as a decision. You cannot answer decisions.": "你是提問者：你的訊息會以你的名義、作為資訊送到 session，絕不會被當成決策。你不能回答決策。",
       "Theme": "主題",
       "Light": "淺色",
@@ -11844,7 +11984,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       "Approvals": "核准紀錄",
       "A session": "某個 session",
       "Answer in the session ({why}).": "請在 session 中回答（{why}）。",
-      "Answered by someone who is not an approver, so it was not sent. An approver can still answer.": "回答者不是 approver，所以沒有送出。approver 仍可以回答。",
+      "Answered by someone who is not an approver, so it was not sent. An approver can still answer.": "回答者不是核准者，所以沒有送出。核准者仍可以回答。",
       "Not sent: that option no longer matches the question. Reload and try again.": "未送出：那個選項已經和問題對不上。請重新載入後再試一次。",
       "Open session": "開啟 session",
       "Question from {who}": "來自 {who} 的問題",
@@ -11854,7 +11994,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       "This question waits in {who}'s session.": "這個問題在 {who} 的 session 中等待。",
       "Type something": "輸入內容",
       "Type something for {who}": "輸入要給 {who} 的內容",
-      "You are not an approver — your answer won't be sent.": "你不是 approver — 你的回答不會送出。",
+      "You are not an approver — your answer won't be sent.": "你不是核准者 — 你的回答不會送出。",
       "Your choice is picked in {who}'s question by the operator.": "你的選擇會由 operator 在 {who} 的問題中選取。",
       "Your choice is picked in {who}'s question right away.": "你的選擇會立刻在 {who} 的問題中選取。",
       "Your text was typed into the question but Enter was not pressed. Finish it in the session.": "你的文字已輸入問題中，但沒有按下 Enter。請在 session 中完成。",
@@ -12528,7 +12668,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       "Notes": "note 數",
       "Nothing to show with this filter.": "這個篩選條件下沒有紀錄。",
       "Older records left out: {what}": "較舊的紀錄已省略：{what}",
-      "Only approvers and release managers read the sessions' discussion notes. Notes are never votes.": "只有 approver 和 release manager 看得到 sessions 的討論 note。note 永遠不算票。",
+      "Only approvers and release managers read the sessions' discussion notes. Notes are never votes.": "只有核准者和 release manager 看得到 sessions 的討論 note。note 永遠不算票。",
       "Only the records this board carries: the chain may be incomplete (no discussion notes, no done-ticket or release history).": "僅含看板上的紀錄，可能不完整（沒有討論 note，也沒有完成工單或發版的歷史）。",
       "Open the decision chain": "打開決策鏈",
       "Outcome:": "結論：",

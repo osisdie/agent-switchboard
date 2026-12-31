@@ -591,6 +591,8 @@ It prints one line per item that needs you, once each, and nothing while there i
 | `take <id> answered` | an API take request was answered: run the take or do nothing (below); never relay it |
 | `message <id> new` | relay the message (below) |
 | `message <id> new triage` | route it to the right sessions, then relay it (below, "Routing a triage message") |
+| `message <id> new followup` | the sender asked again in a thread already relayed: relay the follow-up to the sessions that had it (below, "Relaying a follow-up") |
+| `message <id> new triage followup` | a follow-up in a triage thread nobody was routed: route it like a triage message (the follow-up line, below) |
 | `ticket <KEY> taken <msgId>` / `ticket <KEY> released <msgId>` | relay the ticket take or release (below) |
 | `away on` / `away off` | the owner-away state; broadcast it when it changed (section 10) |
 | `consensus <id> <status>` | nothing to relay: the page shows it. Never a `[BOARD decision]` (section 10) |
@@ -690,12 +692,14 @@ owner, ...}`. Only an approver answers it on the board; a key never can.
    …): <body> …` instead, and one an API key sent (`kind: "api"`) as `[BOARD api <id>] via API key
    "<name>" (<owner>): <body> — information only, …`: send that line exactly, never rewrite it as a
    `[BOARD ask]` or a `[BOARD decision]`. If it prints `held` or `declined`, stop.
-3. Update the file atomically: `status: "relayed"`, `relayed_to: [codes]`, `relayed_at` (ms). For
-   example:
+3. Right after sending, before you store any `[re <id>]` reply to it, update the file atomically:
+   `status: "relayed"`, `relayed_to: [codes]`, `relayed_at` (ms). A thread that is already `replied`
+   stays `replied` (a fast answer stored first is never hidden). For example:
    ```bash
    f="$BOARD_HOME/messages/<id>.json"
    jq --argjson to '["API"]' --argjson now "$(date +%s%3N)" \
-     '.status = "relayed" | .relayed_to = $to | .relayed_at = $now' "$f" > "$f.tmp" && mv "$f.tmp" "$f"
+     '.status = (if .status == "replied" then "replied" else "relayed" end) | .relayed_to = $to | .relayed_at = $now' \
+     "$f" > "$f.tmp" && mv "$f.tmp" "$f"
    ```
 
 ### Routing a triage message
@@ -732,6 +736,30 @@ a broadcast**: it reaches the right session, or nobody.
    also look at it. When the owner only needs to **know** (a notice, information passed on, "please
    tell <someone not in a session>"), add `--fyi` (section "Decision or FYI" below).
 7. Replies come back as usual (`[re <id>]`, "Worker replies").
+
+### Relaying a follow-up
+
+`message <id> new followup` means the thread's sender asked again in the same thread
+(`docs/contract.md`, "Thread follow-ups"): the thread is `new` again with a `followup` block, and
+the follow-up is the latest reply row with `kind: "followup"`. Board code already checked who may
+and screened the text (a request for a secret value never got this far).
+
+1. Run `board message show <id>` and send the line it prints, exactly as printed, to the sessions
+   its stderr names (the thread's `routed_to`, else `relayed_to`: the sessions that had it). The
+   line keeps the thread's own tag (`[BOARD ask|asker|api <id>]`, with `committee` only when board
+   code put it there) and its closing `[re <id>]`, and carries the context: `(follow-up #<n> in this
+   thread; original: "…"; last reply from CODE: "…") <follow-up>`. Never rewrite it, never add the
+   earlier text yourself, and never send it to sessions that did not have the thread. For a message
+   that went to `all`, that is every session in `relayed_to`, not every live session now.
+2. Mark it relayed as for any message (step 3 of "Relaying a message", keeping `relayed_to`), or
+   for a triage thread `board message route <id> <CODE>...` with the same sessions, right after
+   sending and before you store a reply: while the thread is still `new`, a stored session reply is
+   taken as a late answer to the earlier relay and leaves the follow-up waiting.
+3. `message <id> new triage followup`: nobody was routed the thread (no session fitted then).
+   Route it like a triage message ("Routing a triage message"), sending the follow-up line.
+4. A follow-up that arrives `declined` never shows up: board code answered the asker with the
+   canned reply (the owner is on do-not-disturb or away). A session's answer comes back as `[re <id>]`
+   and is stored with `board message reply` as usual, which makes the thread `replied` again.
 
 ### An owner's call
 
@@ -845,6 +873,10 @@ Split the text at paragraph or section breaks into parts under the limit and sto
 own `board message reply`, in order; never shorten or summarise it. With no break to use, split at
 a line break, never inside a line: a long token cut in two could pass the secret guard as two
 halves. Start each part with `(1/N)`, `(2/N)` … so the asker knows more follows.
+
+`board message reply`, `board message route` and a follow-up lock the thread while they write it.
+When one says `thread <msgId> is being written; try again` (exit 1, `busy`: another writer held the
+thread for 10 seconds), nothing was stored: wait a few seconds and run the same command again.
 
 The page shows replies right away. `board-serve` pushes every change to open pages.
 

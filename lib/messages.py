@@ -40,6 +40,12 @@ CLI (bin/board message ...):
                                                           At most MAX_REPLY (16000) characters
                                                           after trimming: a longer one is refused
                                                           whole (exit 2), never cut; split it
+  messages.py followup MSG_ID --by WHO [TEXT|--file PATH]
+                                                          the owner's terminal only (send_guard:
+                                                          exit 4 under an agent session): a
+                                                          follow-up in the thread (followup());
+                                                          prints the reply id and the thread's
+                                                          status (new|declined)
   (no TEXT: stdin; a TEXT of "-" is the text "-")
   messages.py show MSG_ID [--json]                        print a message (scrubbed)
   messages.py route MSG_ID CODE [CODE...] [--by WHO]      the operator: record the sessions a
@@ -56,6 +62,8 @@ CLI (bin/board message ...):
   POST /api/messages/<id>/release|decline): there is no CLI for either, so a session can never
   lift a hold with a --by it typed itself.
 """
+import contextlib
+import fcntl
 import json
 import os
 import re
@@ -107,6 +115,15 @@ NOTICE_HELD = ("This message was held by the secret guard and waits for a board 
                "(release or decline).")
 NOTICE_RELEASED = "A board owner released this message after the secret guard held it; it goes to the session now."
 NOTICE_HELD_DECLINED = "A board owner did not relay this message: %s"
+# Follow-ups (followup()): the sender asks again in the same thread. Stored as a reply row with
+# kind "followup" and `by` (never `from`, which is always a session code); the thread goes back to
+# "new" and the operator relays it with the thread's context to the sessions that had it.
+FOLLOWABLE = ("relayed", "replied")
+FOLLOWUP_EXCERPT = 200      # characters of the original and of the last reply in the relay line
+HELD_FOLLOWUP_TITLE = "A board follow-up was refused by the secret guard"
+FOLLOWUP_SENDER = ("only the sender follows up a thread: an asker's thread its asker, an API key's thread "
+                   "that key, any other thread an approver or release manager")
+DESK_STATES = ("queued", "delivered", "answered", "withheld")
 NOTICES = ("held", "released", "held_declined", "owner_call", "owner_call_away", "owner_answer", "owner_fyi",
            "owner_noted")
 
@@ -147,6 +164,33 @@ def _write(path, data):
         json.dump(data, fh, ensure_ascii=False, indent=1)
         fh.write("\n")
     os.replace(tmp, path)
+
+
+@contextlib.contextmanager
+def thread_lock(home, mid, timeout_s=10.0):
+    """flock messages/<id>.lock around a read-modify-write of one thread (followup, reply, route): the
+    page, /api/v1 and MCP run in board-serve under its write lock, but the operator's `board message
+    reply|route` and the terminal's `board message followup` are other processes, and a writer that
+    saved a record it read before another's write would undo it (a follow-up turned back into
+    "replied", never relayed). Waits up to TIMEOUT_S, then MessageError busy. A bad id or a message
+    that does not exist takes no lock (the caller's read says not_found; no lock file is left)."""
+    if not MSG_ID_RE.fullmatch(str(mid or "")) or not os.path.isfile(path_of(home, mid)):
+        yield
+        return
+    fd = os.open(os.path.join(_dir(home), mid + ".lock"), os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+    try:
+        end = time.monotonic() + timeout_s
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= end:
+                    raise MessageError("busy", "thread %s is being written; try again" % mid) from None
+                time.sleep(0.02)
+        yield
+    finally:
+        os.close(fd)    # closing releases the lock
 
 
 def audit(home, ev):
@@ -599,7 +643,12 @@ def route(home, mid, codes, by="operator"):
     "relayed"; a replied one stays "replied". Routing again replaces the list. Audited.
     CODES: 1 to TRIAGE_MAX sessions on the board (fleet.yaml or the snapshot), never all or
     triage in any case. When no session fits, the operator routes to nobody: it replies in the
-    thread asking the sender to name a session (prompts/board-operator.md)."""
+    thread asking the sender to name a session (prompts/board-operator.md). Under thread_lock."""
+    with thread_lock(home, mid):
+        return _route(home, mid, codes, by)
+
+
+def _route(home, mid, codes, by):
     rec = read(home, mid)
     if rec is None:
         raise MessageError("not_found", "no such message")
@@ -636,7 +685,17 @@ def route(home, mid, codes, by="operator"):
 
 def reply(home, mid, frm, text, extra=None):
     """Store a session's reply, scrubbed. Returns (reply record, redacted?). extra: fixed fields
-    for the reply row (lib/desk.py: {"local_model": True})."""
+    for the reply row (lib/desk.py: {"local_model": True}). Under thread_lock (the record is read
+    inside it, so a follow-up stored meanwhile is never overwritten). The redaction alert goes out
+    after the lock is let go: notify can take seconds, and a writer waiting on the thread must not."""
+    with thread_lock(home, mid):
+        row, redacted = _reply(home, mid, frm, text, extra)
+    if redacted:
+        alert("guard:redacted:%s" % mid, REDACTED_TITLE, mid)
+    return row, redacted
+
+
+def _reply(home, mid, frm, text, extra):
     rec = read(home, mid)
     if rec is None:
         raise MessageError("not_found", "no such message")
@@ -657,13 +716,241 @@ def reply(home, mid, frm, text, extra=None):
     if redacted:
         row["redacted"] = True
     _write(os.path.join(_dir(home), mid, "replies", rid + ".json"), row)
-    if rec.get("status") not in ("held", "declined", AWAITING_OWNER):
+    # a follow-up still waiting to be relayed stays "new" when a session's late reply to the earlier
+    # relay arrives (else the watch would never list it); BOARD's own reply (no session fits) ends it
+    pending = rec.get("status") == "new" and isinstance(rec.get("followup"), dict) and frm != "BOARD"
+    if rec.get("status") not in ("held", "declined", AWAITING_OWNER) and not pending:
         rec["status"] = "replied"
         _write(path_of(home, mid), rec)
     if redacted:
         audit(home, {"action": "reply-redacted", "id": mid, "reply": rid, "from": frm})
-        alert("guard:redacted:%s" % mid, REDACTED_TITLE, mid)
     return row, redacted
+
+
+def _plain(who):
+    """An identity as fleet.yaml lists it: no board:/cli: prefix, case-folded."""
+    return re.sub(r"^(board|cli):", "", str(who or "")).strip().lower()
+
+
+def followup_sender_ok(rec, by, api=None, cfg=None):
+    """May BY (or the API key API) follow up REC? An API key's thread: only that same key. An asker
+    (not an approver or release manager): only their own asker thread. Anyone else (an approver, a
+    release manager, the owner's terminal): only a thread that is neither an asker's nor a key's.
+    A ticket relay never."""
+    if rec.get("kind") == "ticket":
+        return False
+    rapi = rec.get("api") if isinstance(rec.get("api"), dict) else None
+    if api:
+        return bool(rapi and rapi.get("key_id")) and rapi.get("key_id") == api.get("key_id")
+    if rapi or rec.get("kind") == "api":
+        return False
+    if asker_only_now(_plain(by), cfg):
+        return asker_origin(rec, cfg) and _plain(rec.get("by")) == _plain(by)
+    return not asker_origin(rec, cfg)
+
+
+def desk_thread(rec):
+    """Is the local asker desk (lib/desk.py) the one answering this thread? (Follow-ups there are not
+    supported yet.) A message that left the desk (a fallback, or forwarded to a session) is not."""
+    d = rec.get("desk") if isinstance(rec.get("desk"), dict) else None
+    if rec.get("status") == "desk":
+        return True
+    return bool(d) and d.get("state") in DESK_STATES and d.get("forward") not in ("forwarded", "committee")
+
+
+def followable(rec):
+    """None when REC takes a follow-up now, else (code, detail)."""
+    st = rec.get("status")
+    if rec.get("kind") == "ticket":
+        return ("not_followable", "a ticket relay takes no follow-up")
+    if desk_thread(rec):
+        return ("not_followable", "the local model answers this thread; follow-ups there are not supported "
+                                  "yet: send a new message")
+    if st == "new":
+        return ("followup_pending", "this thread is still waiting for BOARD to relay it; follow up after it "
+                                    "is relayed")
+    if st not in FOLLOWABLE:
+        return ("not_followable", "a %s message takes no follow-up: send a new message" % (st or "?"))
+    return None
+
+
+def followup_decline(home, rec, cfg=None):
+    """(reason, canned text) when a follow-up in an asker's thread (the page, or an asker's API key)
+    is declined now: the rule of a new message (lib/availability.py decline_reason), and also while
+    the owner is away with "wait" for askers (reason owner_away). None otherwise."""
+    cfg = cfg if cfg is not None else fleet.load_fleet()
+    if not asker_origin(rec, cfg):
+        return None
+    import availability  # noqa: WPS433
+    reason = availability.decline_reason(home, cfg)
+    if not reason:
+        try:
+            import asker_route  # noqa: WPS433
+            if asker_route.away_mode(home) == "wait":
+                reason = "owner_away"
+        except Exception:  # noqa: BLE001 - unreadable: nothing goes anywhere without the owner
+            reason = "owner_away"
+    return (reason, availability.reply_text(cfg, reason)) if reason else None
+
+
+def followup(home, mid, by, text, api=None, cfg=None, background_alert=False):
+    """A follow-up in thread MID by BY (an identity; API: {key_id, name, owner} for an API key).
+    Checks, in order: the thread exists (not_found); the text is not empty and at most MAX_REPLY
+    characters after trimming (bad_body: refused whole, never cut); BY may follow it up
+    (followup_sender_ok: not_sender, audited); the thread takes one now (followable: not_followable,
+    followup_pending); the secret guard (a request for a secret value is refused whole: held_followup,
+    audited and alerted without the text, nothing stored). Then the scrubbed text is stored as a
+    reply row {kind: "followup", by, body, created_at} (an asker's defanged with not_owner, a key's
+    defanged), and:
+      - in an asker's thread while askers are declined (followup_decline): the row gets
+        `declined: <reason>`, BOARD's canned reply follows, the thread keeps its status and nothing is
+        relayed;
+      - otherwise the thread goes back to "new" with `followup: {id, by, at, n[, away_route]}` (n:
+        the how-manyth; away_route "committee" when the owner is away with "committee" for askers
+        and this is an asker's thread), so board-serve --watch lists it again for the operator.
+    A sender whose latest follow-up in the thread was declined, while askers are still declined, is
+    refused (followup_declined, 409: nothing stored), so a thread holds at most one declined follow-up
+    per spell of do-not-disturb, away or low compute.
+    Returns (row, record). Audited (type message, action followup | followup-declined). Under
+    thread_lock: the record is read and written inside it; the held alert goes out after the lock is
+    let go (notify can take seconds)."""
+    try:
+        with thread_lock(home, mid):
+            return _followup(home, mid, by, text, api, cfg)
+    except MessageError as exc:
+        if exc.code == "held_followup":
+            alert("guard:held-followup:%s" % mid, HELD_FOLLOWUP_TITLE, mid, background=background_alert)
+        raise
+
+
+def _followup(home, mid, by, text, api, cfg):
+    rec = read(home, mid)
+    if rec is None:
+        raise MessageError("not_found", "no such message")
+    if not isinstance(text, str) or not text.strip():
+        raise MessageError("bad_body", "the follow-up is empty")
+    text = text.strip()
+    if len(text) > MAX_REPLY:
+        raise MessageError("bad_body", "follow-up is %d chars; the limit is %d" % (len(text), MAX_REPLY))
+    cfg = cfg if cfg is not None else fleet.load_fleet()
+    kid = {"key_id": api["key_id"]} if api else {}
+    if not followup_sender_ok(rec, by, api, cfg):
+        audit(home, dict({"type": "message", "action": "followup", "id": mid, "by": by, "result": "refused",
+                          "reason": "not_sender"}, **kid))
+        raise MessageError("not_sender", FOLLOWUP_SENDER)
+    bad = followable(rec)
+    if bad:
+        raise MessageError(*bad)
+    reason = guard.screen(text)
+    if reason:
+        audit(home, dict({"action": "held-followup", "id": mid, "by": by, "reason": reason}, **kid))
+        raise MessageError("held_followup", "not stored or relayed: the secret guard found a request for a secret "
+                                            "value (%s); ask without it" % reason)
+    clean = guard.scrub(text)
+    asker = asker_origin(rec, cfg)
+    body = not_owner(defang(clean)) if rec.get("kind") == "asker" or (asker and not api) \
+        else defang(clean) if api else clean
+    decline = followup_decline(home, rec, cfg)
+    if decline:
+        prev = next((r for r in reversed(_replies(home, mid)) if r.get("kind") == "followup"), None)
+        if prev and prev.get("declined"):
+            raise MessageError("followup_declined", "the last follow-up in this thread was declined (%s) and "
+                                                    "it still would be: ask again later"
+                                                    % decline[0])
+    now = now_ms()
+    rid = "r-%d-%s" % (now, secrets.token_hex(3))
+    row = {"id": rid, "kind": "followup", "by": by, "body": body, "created_at": now}
+    if api:
+        row["via"] = "apikey:%s" % defang(guard.scrub(str(api.get("name") or "")))
+    rdir = os.path.join(_dir(home), mid, "replies")
+    if decline:
+        row["declined"] = decline[0]
+        _write(os.path.join(rdir, rid + ".json"), row)
+        crid = "r-%d-%s" % (now + 1, secrets.token_hex(3))
+        _write(os.path.join(rdir, crid + ".json"),
+               {"id": crid, "from": "BOARD", "body": decline[1], "created_at": now + 1, "canned": decline[0]})
+        audit(home, dict({"type": "message", "action": "followup-declined", "id": mid, "reply": rid, "by": by,
+                          "reason": decline[0]}, **kid))
+        return row, rec
+    _write(os.path.join(rdir, rid + ".json"), row)
+    prev = rec.get("followup") if isinstance(rec.get("followup"), dict) else {}
+    fu = {"id": rid, "by": by, "at": now, "n": int(prev.get("n") or 0) + 1}
+    if asker:
+        try:
+            import asker_route  # noqa: WPS433
+            if asker_route.away_mode(home) == "committee":
+                fu["away_route"] = "committee"
+        except Exception:  # noqa: BLE001 - the plain tag then: the sessions wait for the owner
+            pass
+    rec.update({"status": "new", "followup": fu})
+    _write(path_of(home, mid), rec)
+    audit(home, dict({"type": "message", "action": "followup", "id": mid, "reply": rid, "by": by, "n": fu["n"],
+                      "result": "new"}, **kid))
+    return row, rec
+
+
+def _replies(home, mid):
+    out = []
+    try:
+        names = sorted(os.listdir(os.path.join(_dir(home), mid, "replies")))
+    except OSError:
+        return out
+    for n in names:
+        if not n.endswith(".json"):
+            continue
+        try:
+            with open(os.path.join(_dir(home), mid, "replies", n), encoding="utf-8") as fh:
+                r = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        if isinstance(r, dict):
+            out.append(r)
+    out.sort(key=lambda r: r.get("created_at") if isinstance(r.get("created_at"), int) else 0)
+    return out
+
+
+# Quote-like characters that are not Unicode brackets or quotes (categories Ps, Pe, Pi, Pf): an
+# excerpt never carries any of them, so it cannot close its own quotes or the context's parentheses.
+QUOTE_LIKE = set('"\'`\u00b4\u02bc\uff02\uff07\u2033\u2034\u2036\u2057\u02ba\u02dd\u02ee\u05f4\u3003'
+                 '\u275b\u275c\u275d\u275e\U0001f676\U0001f677\U0001f678')
+
+
+def _excerpt(text):
+    """One line of at most FOLLOWUP_EXCERPT characters for a relay line: scrubbed, defanged, and every
+    bracket and quote of any script (Unicode Ps, Pe, Pi, Pf, and QUOTE_LIKE) made a plain apostrophe:
+    it sits inside double quotes inside the context's parentheses, and text a session wrote must not
+    end either and pass for the sender's follow-up. Format characters (Cf: bidi overrides such as
+    U+202E, zero-width ones) are dropped, so nothing reorders or hides what the session reads."""
+    t = "".join(c for c in safe_line(text or "", 4 * FOLLOWUP_EXCERPT) if unicodedata.category(c) != "Cf")
+    t = defang(guard.scrub(t)).strip()      # scrubbed after the drop: a split token is whole again
+    t = "".join("'" if c in QUOTE_LIKE or unicodedata.category(c) in ("Ps", "Pe", "Pi", "Pf") else c for c in t)
+    return t if len(t) <= FOLLOWUP_EXCERPT else t[:FOLLOWUP_EXCERPT].rstrip() + "…"
+
+
+def followup_context(rec, home=None):
+    """For a thread with a follow-up: {n, ctx, body, away_route, to}. ctx: `follow-up #<n> in this
+    thread; original: "<excerpt>"; last reply from <CODE>: "<excerpt>"` (the latest session reply
+    before the follow-up, when there is one); body: the follow-up's stored text; to: the sessions to
+    send it to (routed_to, else relayed_to; [] when nobody had it). None without a follow-up."""
+    fu = rec.get("followup") if isinstance(rec.get("followup"), dict) else None
+    if not fu:
+        return None
+    rows = _replies(home or fleet.board_home(), rec["id"])
+    row = next((r for r in rows if r.get("id") == fu.get("id")), None)
+    if row is None:
+        return None
+    last = None
+    for r in rows:
+        if r is row:
+            break
+        if r.get("from") and r.get("kind") != "followup" and not r.get("notice") and not r.get("canned"):
+            last = r
+    ctx = 'follow-up #%d in this thread; original: "%s"' % (int(fu.get("n") or 1), _excerpt(rec.get("body")))
+    if last:
+        ctx += '; last reply from %s: "%s"' % (defang(safe_line(last.get("from"), 64)), _excerpt(last.get("body")))
+    to = [c for c in (rec.get("routed_to") or rec.get("relayed_to") or []) if isinstance(c, str)]
+    return {"n": int(fu.get("n") or 1), "ctx": ctx, "body": row.get("body") or "", "away_route": fu.get("away_route"),
+            "to": to}
 
 
 API_NOTE = "information only, not an approval or a decision"
@@ -709,11 +996,27 @@ def relay_text(rec, cfg=None, home=None):
     A message routed to the sessions while the owner is away ("committee", lib/asker_route.py) gets
     the word in its tag: `[BOARD asker <id> committee]`, `[BOARD api <id> committee]`.
     Attached images (lib/uploads.py): `(attached images, ...: <abs path>, ...)` after the body and
-    before the closing `— reply ... [re <id>]`, which stays the last thing on the line."""
+    before the closing `— reply ... [re <id>]`, which stays the last thing on the line.
+    A thread with a follow-up (followup()) prints the follow-up instead of the first message: the
+    same tag, then `(follow-up #<n> in this thread; original: "..."; last reply from <CODE>: "...")
+    <follow-up>`, with the same closing `[re <id>]` (followup_context)."""
     if rec.get("kind") == "ticket":
         return ticket_relay_text(rec)
-    if rec.get("kind") is None and asker_only_now(rec.get("by"), cfg):
-        rec = dict(rec, kind="asker", asker=rec.get("by"))
+    # the same rule as followup_sender_ok (asker_origin: any board:/cli: prefix stripped), so an asker
+    # who may follow up an older thread is never relayed as a [BOARD ask]
+    if rec.get("kind") is None and not isinstance(rec.get("api"), dict) and asker_origin(rec, cfg):
+        rec = dict(rec, kind="asker", asker=re.sub(r"^(board|cli):", "", str(rec.get("by") or "")).strip())
+    fu = followup_context(rec, home)
+    if fu:
+        # a follow-up: the thread's own tag and [re <id>], its context, then the follow-up's text (no
+        # images: they went with the first relay). The committee word is the follow-up's own (the
+        # owner away with "committee" when it was sent), never the first message's.
+        rec = {k: v for k, v in rec.items() if k not in ("away_route", "released_by")}
+        if fu["away_route"]:
+            rec["away_route"] = fu["away_route"]
+        text, att = "(%s) %s" % (fu["ctx"], fu["body"]), ""
+    else:
+        text, att = rec.get("body") or "", _attach(rec, home)
     note = ""
     if rec.get("to") == TRIAGE:
         note = "(%s) " % TRIAGE_NOTE
@@ -727,7 +1030,7 @@ def relay_text(rec, cfg=None, home=None):
             if rec.get("away_route") == "committee" else (rec["id"], "")
         return ("[BOARD asker %s] from %s (%s%s): %s%s%s — reply to BOARD via SendMessage, starting with [re %s]"
                 % (tag, defang(guard.scrub(str(rec.get("asker") or rec.get("by") or "?"))), ASKER_NOTE,
-                   away, note, not_owner(defang(guard.scrub(rec.get("body") or ""))), _attach(rec, home), rec["id"]))
+                   away, note, not_owner(defang(guard.scrub(text))), att, rec["id"]))
     api = rec.get("api") if isinstance(rec.get("api"), dict) else None
     if api or rec.get("kind") == "api":
         api = api or {}
@@ -736,9 +1039,9 @@ def relay_text(rec, cfg=None, home=None):
         return ('[BOARD api %s] via API key "%s" (%s)%s: %s%s%s — %s; reply to BOARD via SendMessage, starting '
                 'with [re %s]' % (tag, defang(guard.scrub(str(api.get("name") or "?"))),
                                   defang(guard.scrub(str(api.get("owner") or "?"))), away, note,
-                                  defang(guard.scrub(rec.get("body") or "")), _attach(rec, home), API_NOTE, rec["id"]))
+                                  defang(guard.scrub(text)), att, API_NOTE, rec["id"]))
     return ("[BOARD ask %s] %s%s%s — reply to BOARD via SendMessage, starting with [re %s]"
-            % (rec["id"], note, guard.scrub(rec.get("body") or ""), _attach(rec, home), rec["id"]))
+            % (rec["id"], note, guard.scrub(text), att, rec["id"]))
 
 
 def safe_line(text, limit=2000):
@@ -813,26 +1116,27 @@ def _discard(home, atts):
 OWNER_CALL_OPTIONS = ("I'll handle it", "Pass it to a session", "Decline (say why)")   # lib/owner_call.py OPTIONS
 
 
-def send_guard(home, to):
+def send_guard(home, to, what="send"):
     """`board message send` speaks as the owner (--by, default "local") or as an API key (--api-key):
     under an agent session it is refused (lib/committee.py act_guard): only the owner's terminal
     and board-serve's child (/api/v1, which checked the key) send. bin/board execs this module, so
     its parent is bin/board's caller: board-serve, or what runs bin/board. A refusal is audited and
     alerted (guard:impersonation:message-send:TO) without the --by value or the text; the check
-    failing refuses too. A session answers a message with `board message reply`."""
+    failing refuses too. A session answers a message with `board message reply`.
+    `board message followup` uses it too (WHAT "followup": guard:impersonation:message-followup:ID)."""
     committee = None
     try:
         import committee  # noqa: PLC0415 - lib/committee.py
         ok, via, found = committee.act_guard(home, os.getppid())
     except Exception as exc:  # noqa: BLE001 - fail closed, said as such
         if committee is not None:
-            committee.refuse_check_failed(home, "message-send", to, type(exc).__name__)
+            committee.refuse_check_failed(home, "message-" + what, to, type(exc).__name__)
         sys.stderr.write("board message: refused — the guard check failed (%s); nothing sent\n" % type(exc).__name__)
         return False
     if ok:
         return True
-    sess = committee.refuse_impersonation(home, "message-send", to, via, found)
-    sys.stderr.write("board message: refused — send speaks as the owner (or an API key), and this runs under an "
+    sess = committee.refuse_impersonation(home, "message-" + what, to, via, found)
+    sys.stderr.write("board message: refused — " + what + " speaks as the owner (or an API key), and this runs under an "
                      "agent session (%s); the owner sends on the board; a session answers with board message "
                      "reply; nothing sent\n" % (sess or "unregistered"))
     return False
@@ -855,6 +1159,12 @@ def main(argv):
     r.add_argument("--from", dest="frm", required=True)
     r.add_argument("--file", help="read the text from this file")
     r.add_argument("text", nargs="?", default=None)
+    fo = sub.add_parser("followup", help="the owner's terminal: a follow-up in a thread (scrubbed; at most %d "
+                                         "characters, never cut)" % MAX_REPLY)
+    fo.add_argument("id")
+    fo.add_argument("--by", default="local")
+    fo.add_argument("--file", help="read the text from this file")
+    fo.add_argument("text", nargs="?", default=None)
     sh = sub.add_parser("show", help="print a message and how to relay it")
     sh.add_argument("id")
     sh.add_argument("--json", action="store_true")
@@ -931,6 +1241,17 @@ def main(argv):
             row, redacted = reply(home, args.id, args.frm, _text(args.text, args.file))
             print(row["id"] + (" redacted" if redacted else ""))
             return 0
+        if args.cmd == "followup":
+            if not send_guard(home, args.id, what="followup"):
+                return 4
+            if not BY_RE.fullmatch(args.by):
+                raise MessageError("bad_by", "--by must be a session code, an email or board:/cli:<id>")
+            row, rec = followup(home, args.id, args.by, _text(args.text, args.file))
+            print("%s %s" % (row["id"], "declined" if row.get("declined") else rec["status"]))
+            if row.get("declined"):
+                sys.stderr.write("board message: follow-up declined (%s): the canned reply is in the thread; it is "
+                                 "never relayed\n" % row["declined"])
+            return 0
         if args.cmd == "route":
             if not BY_RE.fullmatch(args.by):
                 raise MessageError("bad_by", "--by must be a session code, an email or board:/cli:<id>")
@@ -972,7 +1293,14 @@ def main(argv):
                   % (rec["id"], (rec.get("owner_call") or {}).get("decision")))
         else:
             print(relay_text(rec, home=home))
-            if rec.get("to") == TRIAGE and rec.get("status") == "new":
+            fu = followup_context(rec, home) if rec.get("status") == "new" else None
+            if fu and fu["to"]:
+                sys.stderr.write("board message: follow-up #%d in thread %s: send this line to the sessions that had "
+                                 "the thread: %s; then %s\n"
+                                 % (fu["n"], rec["id"], ", ".join(fu["to"]),
+                                    "`board message route %s %s`" % (rec["id"], " ".join(fu["to"]))
+                                    if rec.get("to") == TRIAGE else "set status relayed as for any message"))
+            elif rec.get("to") == TRIAGE and rec.get("status") == "new":
                 cfg = fleet.load_fleet()
                 listed = "; ".join("%s: %s" % (x["code"], x.get("about") or "(no about)") for x in cfg["sessions"])
                 sys.stderr.write("board message: to triage: send this line to the 1-%d live sessions whose `about` "
