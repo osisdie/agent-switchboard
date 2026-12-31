@@ -10,8 +10,9 @@ REPO="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
 VERBOSE=0; [ "${1:-}" = "-v" ] && VERBOSE=1
 
 T="$(mktemp -d "${TMPDIR:-/tmp}/switchboard-serve.XXXXXX")"
-SRV_PID=""; LIVE_PID=""
+SRV_PID=""; LIVE_PID=""; RT_KILL=""
 cleanup() {
+  [ -n "$RT_KILL" ] && "$RT_KILL" kill-server 2>/dev/null  # the private tmux server of the fleet-up tests
   [ -n "$SRV_PID" ] && kill "$SRV_PID" 2>/dev/null
   [ -n "$LIVE_PID" ] && kill "$LIVE_PID" 2>/dev/null
   # Detached children of the code under test (hooks, actions, board session apply, notifiers) can
@@ -1457,10 +1458,12 @@ cat > "$T/fbin/tmux" <<'EOF2'
 echo "$*" >> "$FAKE_TMUX_LOG"
 case "$1" in
   has-session) [ -n "${FAKE_SB:-}" ] ;;
-  list-windows) [ -n "${FAKE_SB:-}" ] && printf '%s\n' collector ${FAKE_SERVE_WIN:+serve} ;;
+  list-panes) [ -n "${FAKE_SB:-}" ] && [ -n "${FAKE_PANES:-}" ] && printf '%b' "$FAKE_PANES" ;;
 esac
 EOF2
-chmod +x "$T/fbin/tmux"
+# ps for fleet-up's look into the serve windows: FAKE_PS (pid ppid args lines), else nothing.
+printf '#!/bin/sh\n[ -n "${FAKE_PS:-}" ] && printf "%%b" "$FAKE_PS"\nexit 0\n' > "$T/fbin/ps"
+chmod +x "$T/fbin/tmux" "$T/fbin/ps"
 printf 'collector: false\nserve:\n  enabled: true\n  port: %s\nsessions: []\n' "$PORT" > "$BOARD_CONFIG_DIR/fleet.yaml"
 fu() { BOARD_HOME="$T/fu-home" PATH="$T/fbin:$PATH" "$REPO/bin/fleet-up" "$@" 2>&1; }
 out="$(fu --dry-run)"
@@ -1469,9 +1472,81 @@ grep -q "would run: tmux new-session -d -s switchboard -n serve .*bin/board-serv
 out="$(FAKE_SB=1 fu --dry-run)"
 grep -q "would run: tmux new-window -d -t =switchboard: -n serve " <<<"$out" \
   && ok "fleet-up adds a serve window to an existing switchboard session" || bad "fleet-up adds a serve window" "$out"
-out="$(FAKE_SB=1 FAKE_SERVE_WIN=1 fu --dry-run)"
-grep -q "window switchboard:serve exists — skip" <<<"$out" && ! grep -q "would run" <<<"$out" \
-  && ok "fleet-up leaves an existing serve window alone" || bad "fleet-up leaves an existing serve window alone" "$out"
+# A window named serve is not enough (tmux-resurrect restores it as an empty shell after a reboot).
+# FAKE_PANES rows: window_id, name, panes in the window, pane_dead, pane_pid, pane_start_command.
+COL='@1\tcollector\t1\t0\t4000\tBOARD_HOME=/x /x/bin/board-collect\n'
+RESURRECTED="cat '/x/resurrect/pane_contents/pane-switchboard:2.0'; exec -l /bin/bash"
+out="$(FAKE_SB=1 FAKE_PANES="$COL@7\tserve\t1\t0\t4242\t$RESURRECTED\n" FAKE_PS='4000 1 bash /x/bin/board-collect\n4242 1 -bash\n' fu --dry-run)"
+grep -q "would run: tmux respawn-window -k -t @7 .*bin/board-serve" <<<"$out" && grep -q "would run: tmux rename-window -t @7 serve" <<<"$out" \
+  && ! grep -q "new-window\|new-session" <<<"$out" \
+  && ok "fleet-up restarts board-serve in a restored, idle serve window (respawn-window -k)" || bad "fleet-up restarts board-serve in a restored serve window" "$out"
+out="$(FAKE_SB=1 FAKE_PANES='@7\tserve\t1\t0\t4242\tBOARD_HOME=/x /x/bin/board-serve\n' FAKE_PS='4242 1 python3 /x/lib/serve.py\n' fu --dry-run)"
+grep -q "board-serve runs in window switchboard:serve (@7) but port $PORT does not answer yet — skip" <<<"$out" && ! grep -q "would run" <<<"$out" \
+  && ok "fleet-up leaves a starting board-serve alone (start command)" || bad "fleet-up leaves a starting board-serve alone (start command)" "$out"
+out="$(FAKE_SB=1 FAKE_PANES='@7\tserve\t1\t0\t4242\t\n' FAKE_PS='4242 1 -bash\n4300 4242 /bin/bash /y/bin/board-serve\n4301 4300 python3 /y/lib/serve.py\n' fu --dry-run)"
+grep -q "does not answer yet — skip" <<<"$out" && ! grep -q "would run" <<<"$out" \
+  && ok "fleet-up leaves a board-serve started by hand in a serve window alone (process tree)" || bad "fleet-up leaves a hand-started board-serve alone" "$out"
+out="$(FAKE_SB=1 FAKE_PANES='@5\tserve\t1\t0\t4100\t\n@6\tserve\t1\t0\t4200\t\n@6\tserve\t1\t0\t4200\t\n@8\tserve\t1\t0\t4300\t\n' \
+       FAKE_PS='4100 1 -bash\n4101 4100 less notes.txt\n4200 1 -bash\n4300 1 -bash\n' fu --dry-run)"
+grep -q "would run: tmux respawn-window -k -t @6 " <<<"$out" && ! grep -q "respawn-window -k -t @5\|respawn-window -k -t @8\|new-window" <<<"$out" \
+  && grep -q "serve: 2 other window(s) named serve without board-serve left as they are" <<<"$out" \
+  && ok "fleet-up reuses the first idle serve window only; a busy one and the extras are left (logged)" || bad "fleet-up reuses the first idle serve window only" "$out"
+out="$(FAKE_SB=1 FAKE_PANES='@5\tserve\t1\t0\t4100\t\n@9\tserve\t2\t0\t4400\t\n@9\tserve\t2\t0\t4401\t\n' \
+       FAKE_PS='4100 1 -bash\n4101 4100 vim notes.txt\n4400 1 -bash\n4401 1 -bash\n' fu --dry-run)"
+grep -q "would run: tmux new-window -d -t =switchboard: -n serve " <<<"$out" && ! grep -q "respawn-window" <<<"$out" \
+  && grep -q "serve: 2 other window(s) named serve" <<<"$out" \
+  && ok "fleet-up opens a new serve window when none is idle (busy pane, split window)" || bad "fleet-up opens a new serve window when none is idle" "$out"
+out="$(FAKE_SB=1 FAKE_PANES='@7\tserve\t1\t1\t0\tBOARD_HOME=/x /x/bin/board-serve\n' fu --dry-run)"
+grep -q "would run: tmux respawn-window -k -t @7 " <<<"$out" \
+  && ok "fleet-up restarts board-serve in a dead serve pane" || bad "fleet-up restarts board-serve in a dead serve pane" "$out"
+out="$(FAKE_SB=1 FAKE_PANES='@7\tserve\t1\t0\t4242\t\n' fu --dry-run)"
+grep -q "would run: tmux new-window -d -t =switchboard: -n serve " <<<"$out" && ! grep -q "respawn-window" <<<"$out" \
+  && ok "fleet-up never respawns a pane it cannot see into (ps gave nothing)" || bad "fleet-up never respawns a pane it cannot see into" "$out"
+# The same against a real tmux server of our own (private socket, never the user's): the format
+# strings, window ids and respawn-window -k really work. A copy of fleet-up in a scratch repo with a
+# stub bin/board-serve (it only sleeps: no port is bound).
+REAL_TMUX="$(command -v tmux || true)"
+if [ -n "$REAL_TMUX" ]; then
+  FR="$T/frepo"; mkdir -p "$FR/bin" "$T/rbin" "$T/tmuxsock"; ln -s "$REPO/lib" "$FR/lib"
+  cp "$REPO/bin/fleet-up" "$FR/bin/fleet-up"
+  printf '#!/bin/sh\nsleep 60\n' > "$FR/bin/board-serve"; chmod +x "$FR/bin/board-serve"
+  RT_SOCK="fleetup-$$"
+  printf '#!/bin/sh\nexec env -u TMUX TMUX_TMPDIR=%s %s -L %s -f /dev/null "$@"\n' "$T/tmuxsock" "$REAL_TMUX" "$RT_SOCK" > "$T/rbin/tmux"
+  chmod +x "$T/rbin/tmux"
+  RT_KILL="$T/rbin/tmux"
+  rt() { "$T/rbin/tmux" "$@"; }
+  rfu() { BOARD_HOME="$T/rfu-home" PATH="$T/rbin:$PATH" "$FR/bin/fleet-up" "$@" 2>&1; }
+  rt new-session -d -s switchboard -n collector "sleep 60"
+  rt new-window -d -t "=switchboard:" -n serve "cat /dev/null; exec sh"  # like a restored pane
+  rt new-window -d -t "=switchboard:" -n serve "cat /dev/null; exec sh"
+  rwin="$(rt list-windows -t "=switchboard" -F '#{window_id} #{window_name}' | awk '$2 == "serve" { print $1; exit }')"
+  out="$(rfu)"
+  for _ in $(seq 1 30); do
+    rt list-panes -t "$rwin" -F '#{pane_start_command}' 2>/dev/null | grep -q board-serve && break; sleep 0.1
+  done
+  rt list-panes -t "$rwin" -F '#{pane_start_command}' | grep -q "$FR/bin/board-serve" \
+    && eq "real tmux: still named serve after the respawn" "$(rt display-message -p -t "$rwin" '#{window_name}')" "serve" \
+    && eq "real tmux: no new window" "$(rt list-windows -t "=switchboard" | wc -l | tr -d ' ')" "3" \
+    && grep -q "serve: 1 other window(s) named serve" <<<"$out" \
+    && ok "real tmux: fleet-up respawns the first idle serve window with board-serve" || bad "real tmux: fleet-up respawns the idle serve window" "$out"
+  out="$(rfu)"
+  grep -q "board-serve runs in window switchboard:serve ($rwin) but port $PORT does not answer yet — skip" <<<"$out" \
+    && eq "real tmux: a second run leaves it alone" "$(rt list-windows -t "=switchboard" | wc -l | tr -d ' ')" "3" \
+    || bad "real tmux: a second run leaves the starting board-serve alone" "$out"
+  # started by hand in a shell of a serve window (process tree, not the start command)
+  rt kill-window -t "$rwin"
+  rwin="$(rt list-windows -t "=switchboard" -F '#{window_id} #{window_name}' | awk '$2 == "serve" { print $1; exit }')"
+  rt send-keys -t "$rwin" "$FR/bin/board-serve" Enter
+  for _ in $(seq 1 30); do
+    ps -A -o args= | grep -q "^/bin/sh $FR/bin/board-serve" && break; sleep 0.1
+  done
+  out="$(rfu --dry-run)"
+  grep -q "does not answer yet — skip" <<<"$out" && ! grep -q "would run" <<<"$out" \
+    && ok "real tmux: a board-serve typed into a serve window's shell counts as running" || bad "real tmux: a hand-started board-serve counts as running" "$out"
+  rt kill-server 2>/dev/null; RT_KILL=""
+else
+  echo "  (tmux not installed: real-tmux fleet-up tests skipped)"
+fi
 # The listener takes a port of its own (bind to 0) and writes it to a file only once it listens:
 # no free-port race with other processes, and no fixed sleep before fleet-up probes it.
 LPF="$T/listener.port"; rm -f "$LPF"

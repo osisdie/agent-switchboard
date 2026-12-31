@@ -1631,6 +1631,9 @@ bin/board-serve              # local: http://127.0.0.1:39410
 ```
 
 Or let `fleet-up` start it in tmux session `switchboard`, window `serve` (`serve.enabled: true`).
+It skips only when the port already answers or board-serve really runs in a `serve` window (still
+starting). A `serve` window that tmux-resurrect restored as an empty shell does not count: fleet-up
+restarts board-serve in the first idle one (`respawn-window -k`) and leaves busy or extra ones alone.
 
 - **Live without tokens.** `board-serve` reads `$BOARD_HOME` and pushes every change to open pages
   over Server-Sent Events. A tab you come back to (switched to, woken from sleep, back online)
