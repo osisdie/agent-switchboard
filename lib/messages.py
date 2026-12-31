@@ -177,7 +177,7 @@ def thread_lock(home, mid, timeout_s=10.0):
     if not MSG_ID_RE.fullmatch(str(mid or "")) or not os.path.isfile(path_of(home, mid)):
         yield
         return
-    fd = os.open(os.path.join(_dir(home), mid + ".lock"), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    fd = os.open(os.path.join(_dir(home), mid + ".lock"), os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
     try:
         end = time.monotonic() + timeout_s
         while True:
@@ -686,9 +686,13 @@ def _route(home, mid, codes, by):
 def reply(home, mid, frm, text, extra=None):
     """Store a session's reply, scrubbed. Returns (reply record, redacted?). extra: fixed fields
     for the reply row (lib/desk.py: {"local_model": True}). Under thread_lock (the record is read
-    inside it, so a follow-up stored meanwhile is never overwritten)."""
+    inside it, so a follow-up stored meanwhile is never overwritten). The redaction alert goes out
+    after the lock is let go: notify can take seconds, and a writer waiting on the thread must not."""
     with thread_lock(home, mid):
-        return _reply(home, mid, frm, text, extra)
+        row, redacted = _reply(home, mid, frm, text, extra)
+    if redacted:
+        alert("guard:redacted:%s" % mid, REDACTED_TITLE, mid)
+    return row, redacted
 
 
 def _reply(home, mid, frm, text, extra):
@@ -720,7 +724,6 @@ def _reply(home, mid, frm, text, extra):
         _write(path_of(home, mid), rec)
     if redacted:
         audit(home, {"action": "reply-redacted", "id": mid, "reply": rid, "from": frm})
-        alert("guard:redacted:%s" % mid, REDACTED_TITLE, mid)
     return row, redacted
 
 
@@ -809,12 +812,18 @@ def followup(home, mid, by, text, api=None, cfg=None, background_alert=False):
     refused (followup_declined, 409: nothing stored), so a thread holds at most one declined follow-up
     per spell of do-not-disturb, away or low compute.
     Returns (row, record). Audited (type message, action followup | followup-declined). Under
-    thread_lock: the record is read and written inside it."""
-    with thread_lock(home, mid):
-        return _followup(home, mid, by, text, api, cfg, background_alert)
+    thread_lock: the record is read and written inside it; the held alert goes out after the lock is
+    let go (notify can take seconds)."""
+    try:
+        with thread_lock(home, mid):
+            return _followup(home, mid, by, text, api, cfg)
+    except MessageError as exc:
+        if exc.code == "held_followup":
+            alert("guard:held-followup:%s" % mid, HELD_FOLLOWUP_TITLE, mid, background=background_alert)
+        raise
 
 
-def _followup(home, mid, by, text, api, cfg, background_alert):
+def _followup(home, mid, by, text, api, cfg):
     rec = read(home, mid)
     if rec is None:
         raise MessageError("not_found", "no such message")
@@ -835,7 +844,6 @@ def _followup(home, mid, by, text, api, cfg, background_alert):
     reason = guard.screen(text)
     if reason:
         audit(home, dict({"action": "held-followup", "id": mid, "by": by, "reason": reason}, **kid))
-        alert("guard:held-followup:%s" % mid, HELD_FOLLOWUP_TITLE, mid, background=background_alert)
         raise MessageError("held_followup", "not stored or relayed: the secret guard found a request for a secret "
                                             "value (%s); ask without it" % reason)
     clean = guard.scrub(text)
@@ -903,15 +911,18 @@ def _replies(home, mid):
 
 # Quote-like characters that are not Unicode brackets or quotes (categories Ps, Pe, Pi, Pf): an
 # excerpt never carries any of them, so it cannot close its own quotes or the context's parentheses.
-QUOTE_LIKE = set('"\'\uff02\uff07\u2033\u2036\u02ba\u02dd\u02ee\u05f4\u3003')
+QUOTE_LIKE = set('"\'`\u00b4\u02bc\uff02\uff07\u2033\u2034\u2036\u2057\u02ba\u02dd\u02ee\u05f4\u3003'
+                 '\u275b\u275c\u275d\u275e\U0001f676\U0001f677\U0001f678')
 
 
 def _excerpt(text):
     """One line of at most FOLLOWUP_EXCERPT characters for a relay line: scrubbed, defanged, and every
     bracket and quote of any script (Unicode Ps, Pe, Pi, Pf, and QUOTE_LIKE) made a plain apostrophe:
     it sits inside double quotes inside the context's parentheses, and text a session wrote must not
-    end either and pass for the sender's follow-up."""
-    t = defang(guard.scrub(safe_line(text or "", 4 * FOLLOWUP_EXCERPT))).strip()
+    end either and pass for the sender's follow-up. Format characters (Cf: bidi overrides such as
+    U+202E, zero-width ones) are dropped, so nothing reorders or hides what the session reads."""
+    t = "".join(c for c in safe_line(text or "", 4 * FOLLOWUP_EXCERPT) if unicodedata.category(c) != "Cf")
+    t = defang(guard.scrub(t)).strip()      # scrubbed after the drop: a split token is whole again
     t = "".join("'" if c in QUOTE_LIKE or unicodedata.category(c) in ("Ps", "Pe", "Pi", "Pf") else c for c in t)
     return t if len(t) <= FOLLOWUP_EXCERPT else t[:FOLLOWUP_EXCERPT].rstrip() + "…"
 
@@ -994,7 +1005,7 @@ def relay_text(rec, cfg=None, home=None):
     # the same rule as followup_sender_ok (asker_origin: any board:/cli: prefix stripped), so an asker
     # who may follow up an older thread is never relayed as a [BOARD ask]
     if rec.get("kind") is None and not isinstance(rec.get("api"), dict) and asker_origin(rec, cfg):
-        rec = dict(rec, kind="asker", asker=rec.get("by"))
+        rec = dict(rec, kind="asker", asker=re.sub(r"^(board|cli):", "", str(rec.get("by") or "")).strip())
     fu = followup_context(rec, home)
     if fu:
         # a follow-up: the thread's own tag and [re <id>], its context, then the follow-up's text (no

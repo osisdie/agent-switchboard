@@ -874,6 +874,10 @@ own `board message reply`, in order; never shorten or summarise it. With no brea
 a line break, never inside a line: a long token cut in two could pass the secret guard as two
 halves. Start each part with `(1/N)`, `(2/N)` … so the asker knows more follows.
 
+`board message reply`, `board message route` and a follow-up lock the thread while they write it.
+When one says `thread <msgId> is being written; try again` (exit 1, `busy`: another writer held the
+thread for 10 seconds), nothing was stored: wait a few seconds and run the same command again.
+
 The page shows replies right away. `board-serve` pushes every change to open pages.
 
 ### Notes
