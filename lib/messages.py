@@ -1008,7 +1008,9 @@ def _replies(home, mid):
             continue
         if isinstance(r, dict):
             out.append(r)
-    out.sort(key=lambda r: r.get("created_at") if isinstance(r.get("created_at"), int) else 0)
+    # same order everywhere (lib/serve.py, lib/serve_api.py, lib/chain.py): created_at, then the id
+    # (r-<ms>-<hex>) for rows stored in the same millisecond, whose write order is not recorded
+    out.sort(key=lambda r: (r.get("created_at") if isinstance(r.get("created_at"), int) else 0, str(r.get("id") or "")))
     return out
 
 

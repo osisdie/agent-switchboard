@@ -508,6 +508,20 @@ class Rules(unittest.TestCase):
         self.assertEqual(ev[-1]["id"], mid2)
 
 
+    def test_same_millisecond_replies_keep_one_order(self):
+        """Rows stored in the same millisecond come back in one order wherever they are read (the
+        follow-up relay's context, the page's state, a chain): created_at, then the id."""
+        import chain
+        mid = thread(reply=None)
+        t = int(time.time() * 1000)
+        d = os.path.join(HOME, "messages", mid, "replies")
+        for rid, frm in (("r-%d-ffffff" % t, "WEB"), ("r-%d-000000" % t, "API"), ("r-%d-777777" % (t - 1), "WEB")):
+            wj(os.path.join(d, rid + ".json"), {"id": rid, "from": frm, "body": rid, "created_at": int(rid.split("-")[1])})
+        want = ["r-%d-777777" % (t - 1), "r-%d-000000" % t, "r-%d-ffffff" % t]
+        self.assertEqual([r["id"] for r in M._replies(HOME, mid)], want)
+        self.assertEqual([r["id"] for r in serve.thread_replies(HOME, mid)], want)
+        self.assertEqual([r["id"] for r in chain.thread_replies(HOME, mid)[0]], want)
+
     def test_relayed(self):
         """`board message relayed` (the operator's step 3 of a relay, instead of a jq edit): under the
         thread lock, new -> relayed with relayed_to / relayed_at; replied stays replied; a pending

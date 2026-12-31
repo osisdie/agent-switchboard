@@ -885,7 +885,7 @@ def thread_replies(home, mid):
         if isinstance(r, dict):
             r.setdefault("id", os.path.basename(f)[:-5])
             rs.append({k: r[k] for k in REPLY_KEYS if k in r})
-    rs.sort(key=lambda r: as_int(r.get("created_at")))
+    rs.sort(key=lambda r: (as_int(r.get("created_at")), str(r.get("id") or "")))  # same ms: by id (glob order varies)
     return rs[-REPLIES_PER_THREAD:]
 
 

@@ -1208,7 +1208,8 @@ State (`/api/state` and every SSE frame):
                  asker, event, ticket, task_id, api, via, routed_to, routed_at, declined_reason,
                  declined_at, followup; asker_thread: true on a message stored without a kind whose
                  sender is asker-only now ("Thread follow-ups") ],
-  "replies":   { "<msgId>": [ the latest 50, oldest first: id, from, body, created_at, redacted,
+  "replies":   { "<msgId>": [ the latest 50, oldest first (by created_at, then by id for rows stored
+                 in the same millisecond, as everywhere replies are read): id, from, body, created_at, redacted,
                  canned? (owner_dnd|owner_away|compute_low: BOARD's automatic reply to a declined message);
                  a follow-up row: kind "followup", by, via?, declined? instead of from ] },
   "messages_older": n (threads not in "messages": GET /api/messages pages them),
