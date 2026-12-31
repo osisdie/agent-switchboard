@@ -2084,9 +2084,13 @@ board only: the Artifact db has no follow-up, and the claude.ai board shows no f
   away with "wait": the row is stored with `declined: <reason>` (`owner_away` for "wait"), BOARD's
   canned reply follows, the thread keeps its status and nothing is relayed (201 `status:
   "declined"`); audited `followup-declined`. The row also keeps the spell it was declined in,
-  `declined_spell: {kind, at}` (`lib/availability.py` `spell`): `dnd` or `away` with that record's
-  `since`, `limit` with the usage-limit episode's `hit_at`, `5h` or `7d` with that usage window's
-  `resets_at` (a drift of up to 5 minutes is the same window). In the same spell the sender's next
+  `declined_spell: {kind, at[, until]}` (`lib/availability.py` `spell`): `dnd` or `away` with that
+  record's `since`; for compute low, of the reasons that hold (an active usage-limit episode, the
+  5-hour or the 7-day window over its threshold) the one that ends last: `limit` with the episode's
+  `hit_at`, `5h` or `7d` with that window's `resets_at`, and `until` when it ends. Compute low stays
+  the same spell until that `until`, whichever reason holds meanwhile (a 5-hour crunch that comes and
+  goes inside a 7-day one gives no second canned reply); a window's `resets_at` may drift up to 5
+  minutes and is still the same window. In the same spell the sender's next
   follow-up in the thread (its latest follow-up row is a declined one) is refused, nothing stored:
   `followup_declined` (409). A new spell (do not disturb or away turned off and on again, another
   usage window, another reason) is not the same one: its first follow-up gets the canned reply
@@ -2156,7 +2160,10 @@ board message relayed <msgId> <CODE>[,<CODE>…] [--by WHO]  # default --by oper
 Under the thread lock it re-reads the message and sets `relayed_to` (the codes, in order,
 deduplicated; replacing the list), `relayed_at`, and `status: "relayed"` (a `replied` thread stays
 `replied`: a fast answer stored first is never hidden). Audited: `{type: "message", action:
-"relayed", id, to: [codes], by, status}`. Only the operator runs it: board-serve's child, the
+"relayed", id, to: [codes], by, status, via}` (`via`: how the guard let it run: `board-serve`,
+`terminal` or `operator`). The local asker desk's threads are refused like an owner's call
+(`not_relayable`, also once the desk has answered); a thread the desk forwarded is relayed as usual.
+Only the operator runs it: board-serve's child, the
 owner's terminal, or the operator found by process ancestry (`lib/committee.py` `act_guard` in the
 operator's form, never a claimed `--by`); under any other agent session it is refused (exit 4,
 nothing written, audited `impersonation` with `cmd: "message-relayed"`, a high alert
@@ -2164,7 +2171,8 @@ nothing written, audited `impersonation` with `cmd: "message-relayed"`, a high a
 (`not_found`), a triage message (`triage`: use `board message route`), a message that is `held`,
 `declined`, the desk's or an owner's call (`not_relayable`), no codes, `all` / `triage` or an invalid
 code (`bad_code`), a code that is not a session on the board (`unknown_session`), and a thread
-another writer held over 10 s (`busy`, exit 1). It replaces the operator's earlier `jq` edit of the
+another writer held over 10 s (`busy`, exit 1; also when `messages/.locks` is not a plain
+directory, a symlink included: nothing is written). It replaces the operator's earlier `jq` edit of the
 file, which could save a record read before a follow-up and undo it.
 
 #### Owner's call

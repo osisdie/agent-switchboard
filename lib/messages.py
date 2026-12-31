@@ -75,6 +75,7 @@ import json
 import os
 import re
 import secrets
+import stat
 import sys
 import threading
 import time
@@ -192,7 +193,8 @@ def thread_lock(home, mid, timeout_s=10.0):
     and the terminal's `board message followup` are other processes, and a writer that saved a
     record it read before another's write would undo it (a follow-up turned back into "replied",
     never relayed). Waits up to TIMEOUT_S, then MessageError busy. A bad id takes no lock (the
-    caller's read says bad_id / not_found).
+    caller's read says bad_id / not_found). messages/.locks must be a plain directory (lstat: never
+    a symlink), else MessageError busy and nothing is written.
     Never nested: two different threads can share a stripe, and a second flock on another open of
     the same file blocks even in the same process, so code under this lock never takes it again
     (for any thread). The stripes are a fixed set: nothing to clean up. Lock files of the older
@@ -201,7 +203,16 @@ def thread_lock(home, mid, timeout_s=10.0):
         yield
         return
     path = lock_path(home, mid)
-    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    ldir = os.path.dirname(path)
+    with contextlib.suppress(OSError):          # the check below says what is wrong
+        os.makedirs(ldir, mode=0o700, exist_ok=True)
+    try:
+        real_dir = stat.S_ISDIR(os.lstat(ldir).st_mode)
+    except OSError:
+        real_dir = False
+    if not real_dir:    # a symlink (or anything but a directory) is never followed: fail closed
+        raise MessageError("busy", "messages/.locks is not a plain directory; nothing written (the board's "
+                                   "owner should look at it)")
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
     try:
         end = time.monotonic() + timeout_s
@@ -711,7 +722,7 @@ def _route(home, mid, codes, by):
 RELAYABLE = ("new", "relayed", "replied")
 
 
-def relayed(home, mid, codes, by="operator"):
+def relayed(home, mid, codes, by="operator", via=None):
     """The operator sent message MID (or its follow-up) to CODES: status "relayed" ("replied" stays
     "replied": a fast answer stored first is never hidden), relayed_to CODES (replacing the list),
     relayed_at now. Audited (type message, action relayed). Under thread_lock: the record is read
@@ -720,15 +731,17 @@ def relayed(home, mid, codes, by="operator"):
     `route` records it); held, declined, the desk's, an owner's call (not_relayable: never relayed
     by the operator); CODES not 1+ session codes on the board (bad_code, unknown_session)."""
     with thread_lock(home, mid):
-        return _relayed(home, mid, codes, by)
+        return _relayed(home, mid, codes, by, via)
 
 
-def _relayed(home, mid, codes, by):
+def _relayed(home, mid, codes, by, via=None):
     rec = read(home, mid)
     if rec is None:
         raise MessageError("not_found", "no such message")
     if rec.get("to") == TRIAGE:
         raise MessageError("triage", "a triage message is recorded with `board message route %s CODE...`" % mid)
+    if desk_thread(rec):        # the desk answered it ("replied" too): board code owns it, never the operator
+        raise MessageError("not_relayable", "the local asker desk answers this thread")
     st = rec.get("status")
     if st not in RELAYABLE:
         raise MessageError("not_relayable", "a %s message is never relayed by the operator" % (st or "?"))
@@ -748,7 +761,8 @@ def _relayed(home, mid, codes, by):
     if st != "replied":
         rec["status"] = "relayed"
     _write(path_of(home, mid), rec)
-    audit(home, {"type": "message", "action": "relayed", "id": mid, "to": out, "by": by, "status": rec["status"]})
+    audit(home, dict({"type": "message", "action": "relayed", "id": mid, "to": out, "by": by, "status": rec["status"]},
+                     **({"via": via} if via else {})))
     return rec
 
 
@@ -757,7 +771,7 @@ def operator_guard(home, cmd, target):
     from board-serve's child, the owner's terminal or the operator (found by process ancestry, never
     by a claimed --by: lib/committee.py act_guard with the operator's form); any other agent session
     is refused (audited, alert guard:impersonation:message-<cmd>:<id>), and so is a guard check that
-    fails. Returns True when allowed."""
+    fails. Returns how it was allowed ("board-serve", "terminal" or "operator"), else None."""
     committee = None
     try:
         import committee  # noqa: PLC0415 - lib/committee.py
@@ -766,13 +780,13 @@ def operator_guard(home, cmd, target):
         if committee is not None:
             committee.refuse_check_failed(home, "message-" + cmd, target, type(exc).__name__)
         sys.stderr.write("board message: refused — the guard check failed (%s); nothing recorded\n" % type(exc).__name__)
-        return False
+        return None
     if ok:
-        return True
+        return str(via or "allowed")
     sess = committee.refuse_impersonation(home, "message-" + cmd, target, via, found)
     sys.stderr.write("board message: refused — %s is the operator's (BOARD) command, and this runs under another "
                      "agent session (%s); nothing recorded\n" % (cmd, sess or "unregistered"))
-    return False
+    return None
 
 
 def reply(home, mid, frm, text, extra=None):
@@ -1370,12 +1384,13 @@ def main(argv):
             print("routed %s to %s" % (rec["id"], ", ".join(rec["routed_to"])))
             return 0
         if args.cmd == "relayed":
+            via = operator_guard(home, "relayed", args.id)    # first, as followup: a bad --by is audited too
+            if not via:
+                return 4
             if not BY_RE.fullmatch(args.by):
                 raise MessageError("bad_by", "--by must be a session code, an email or board:/cli:<id>")
             codes = [c for arg in args.codes for c in arg.split(",") if c != ""]
-            if not operator_guard(home, "relayed", args.id):
-                return 4
-            rec = relayed(home, args.id, codes, args.by)
+            rec = relayed(home, args.id, codes, args.by, via=via)
             print("relayed %s to %s (%s)" % (rec["id"], ", ".join(rec["relayed_to"]), rec["status"]))
             return 0
         if args.cmd == "owner-call":

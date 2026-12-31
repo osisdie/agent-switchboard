@@ -198,44 +198,77 @@ def decline_reason(home, cfg, now=None):
 SPELL_SHIFT_MS = 5 * 60 * 1000      # a usage window's resets_at moved further: another window (lib/collect.py)
 
 
+def _compute_spell(home, cfg, now):
+    """compute_low's spell: of the reasons that hold now (an active usage-limit episode, the 5-hour or
+    the 7-day window over its threshold), the one that ends last, as {kind, at, until?}: "limit"
+    (at hit_at; until resets_at + LIMIT_GRACE_MS, unknown when resets_at is), "5h" / "7d" (at and
+    until that window's resets_at). The one ending last, so that a short 5-hour crunch inside a long
+    7-day one is the same spell, not another. None when none holds or its start is unknown."""
+    c = settings(cfg)["compute"]
+    if not c["enabled"]:
+        return None
+    cands = []
+    if c["limit"] and limit_active(home, now):
+        lim = _read_json(os.path.join(home, "limit.json")) or {}
+        r = _num(lim.get("resets_at"))
+        cands.append(("limit", _num(lim.get("hit_at")), r + LIMIT_GRACE_MS if r else None))
+    u = fresh_usage(home, now)
+    for key, name, limit_pct in (("five_hour", "5h", c["five_hour_pct"]), ("seven_day", "7d", c["seven_day_pct"])):
+        w = (u or {}).get(key) if isinstance((u or {}).get(key), dict) else {}
+        pct, resets = _num(w.get("pct")), _num(w.get("resets_at"))
+        if pct is not None and pct >= limit_pct and (resets is None or resets > now):
+            cands.append((name, resets, resets))
+    if not cands:
+        return None
+    kind, at, until = max(cands, key=lambda x: float("inf") if x[2] is None else x[2])
+    if not at:
+        return None
+    return dict({"kind": kind, "at": int(at)}, **({"until": int(until)} if until else {}))
+
+
 def spell(home, cfg, reason, now=None):
-    """When the current spell of REASON (a decline_reason value) began, as {kind, at}, or None when
-    no reliable start is known. kind "dnd": owner-dnd's since; "away": owner-away's since (decline
-    or wait for askers); "limit": the usage-limit episode's hit_at; "5h" / "7d": the usage window
-    over its threshold, told by that window's resets_at. A follow-up thread uses it to give one
-    canned reply per spell (lib/messages.py followup)."""
+    """When the current spell of REASON (a decline_reason value) began, as {kind, at[, until]}, or None
+    when no reliable start is known. kind "dnd": owner-dnd's since; "away": owner-away's since
+    (decline or wait for askers); compute_low: _compute_spell ("limit", "5h" or "7d", with until:
+    when it ends). A follow-up thread uses it to give one canned reply per spell (lib/messages.py
+    followup)."""
     now = now_ms() if now is None else now
+    if reason == "compute_low":
+        return _compute_spell(home, cfg, now)
     at, kind = None, None
     if reason == "owner_dnd":
         kind, at = "dnd", (dnd_record(home) or {}).get("since")
     elif reason == "owner_away":
         import away  # noqa: WPS433
         kind, at = "away", (away.away_record(home) or {}).get("since")
-    elif reason == "compute_low":
-        kind = compute_low(home, cfg, now)
-        if kind == "limit":
-            at = _num((_read_json(os.path.join(home, "limit.json")) or {}).get("hit_at"))
-        elif kind in ("5h", "7d"):
-            u = fresh_usage(home, now) or {}
-            w = u.get("five_hour" if kind == "5h" else "seven_day")
-            at = _num(w.get("resets_at")) if isinstance(w, dict) else None
     if not kind or not at:
         return None
     return {"kind": kind, "at": int(at)}
 
 
-def same_spell(a, b):
-    """Do spells A and B (spell() values) name the same spell? None when either is unknown (no
-    reliable start): the caller decides. A usage window's resets_at may drift a little between
-    readings: within SPELL_SHIFT_MS it is the same window."""
+COMPUTE_KINDS = ("limit", "5h", "7d")
+
+
+def same_spell(prev, cur, now=None):
+    """Is CUR (spell() now) the same spell as PREV (stored with an earlier declined follow-up)? None
+    when either is unknown (no reliable start): the caller decides. Compute short: while PREV's
+    `until` has not passed it is the same spell, whatever holds now (a 5-hour crunch inside the
+    7-day one, or the reverse). Otherwise the kinds must match, with the same start; a usage window
+    is told by its resets_at, which is fixed for a window (the window's end, not a reading), and
+    within SPELL_SHIFT_MS of the stored one is the same window (it may drift a little between
+    readings, as lib/collect.py allows)."""
     ok = lambda x: isinstance(x, dict) and isinstance(x.get("kind"), str) and _num(x.get("at"))  # noqa: E731
-    if not ok(a) or not ok(b):
+    if not ok(prev) or not ok(cur):
         return None
-    if a["kind"] != b["kind"]:
+    now = now_ms() if now is None else now
+    if prev["kind"] in COMPUTE_KINDS and cur["kind"] in COMPUTE_KINDS and _num(prev.get("until")) \
+            and now <= _num(prev["until"]):
+        return True
+    if prev["kind"] != cur["kind"]:
         return False
-    if a["kind"] in ("5h", "7d"):
-        return abs(_num(a["at"]) - _num(b["at"])) <= SPELL_SHIFT_MS
-    return _num(a["at"]) == _num(b["at"])
+    if prev["kind"] in ("5h", "7d"):
+        return abs(_num(prev["at"]) - _num(cur["at"])) <= SPELL_SHIFT_MS
+    return _num(prev["at"]) == _num(cur["at"])
 
 
 def view(home, cfg, owner=False, now=None):
