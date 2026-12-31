@@ -1502,6 +1502,10 @@ grep -q "would run: tmux respawn-window -k -t @7 " <<<"$out" \
 out="$(FAKE_SB=1 FAKE_PANES='@7\tserve\t1\t0\t4242\t\n' fu --dry-run)"
 grep -q "would run: tmux new-window -d -t =switchboard: -n serve " <<<"$out" && ! grep -q "respawn-window" <<<"$out" \
   && ok "fleet-up never respawns a pane it cannot see into (ps gave nothing)" || bad "fleet-up never respawns a pane it cannot see into" "$out"
+# A pane process ps does not list (gone, or another pid namespace) is busy, not idle.
+out="$(FAKE_SB=1 FAKE_PANES='@7\tserve\t1\t0\t4242\t\n' FAKE_PS='9999 1 -bash\n' fu --dry-run)"
+grep -q "would run: tmux new-window -d -t =switchboard: -n serve " <<<"$out" && ! grep -q "respawn-window" <<<"$out" \
+  && ok "fleet-up never respawns a serve pane whose process ps does not list" || bad "fleet-up never respawns a pane missing from ps" "$out"
 # Only an idle shell is reused: a lone program with no children (ssh, htop, tail -f) is busy.
 out="$(FAKE_SB=1 FAKE_PANES='@7\tserve\t1\t0\t4242\t\n' FAKE_PS='4242 1 ssh host\n' fu --dry-run)"
 grep -q "would run: tmux new-window -d -t =switchboard: -n serve " <<<"$out" && ! grep -q "respawn-window" <<<"$out" \
