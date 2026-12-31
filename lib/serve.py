@@ -124,6 +124,9 @@ client that can't be told is allowed, audited peer_unresolved, except the presen
   GET  /api/messages?before=&limit=&to=&q=   older message threads, a page at a time (the page's
                                        History view): X-Board: 1 and no cross-site Sec-Fetch-Site
                                        (else 403 csrf), the same viewer filter as /api/state
+  GET  /api/messages?ids=ID,ID,...     only those threads (the page's pinned ones outside the state's
+                                       window): at most 200 message ids, alone (with before, limit, to
+                                       or q: 400); a bad id: 400; an unknown id is left out
   GET  /api/pomodoro/day?d=YYYY-MM-DD one kept day's per-stream pomodoro breakdown (read-only,
                                        on demand; the pushed view has daily totals only)
   GET  /api/v1/... (POST for writes)   the public API (lib/serve_api.py, routes in
@@ -820,6 +823,7 @@ STATE_THREADS = 20      # the threads /api/state and SSE carry (plus every held 
 REPLIES_PER_THREAD = 50  # the latest replies of a thread that are served
 HISTORY_LIMIT = 20       # GET /api/messages: the default page size (at most HISTORY_MAX)
 HISTORY_MAX = 50
+IDS_MAX = 200            # GET /api/messages?ids=: at most this many (the page's pin cap)
 # The message and reply fields the board serves (an allowlist: anything else a writer or the
 # operator put in a file stays on disk). The page's own fields, plus the kind / asker / ticket
 # relay ones the contract documents (docs/contract.md "Messages"; ticket text is viewer-scoped).
@@ -905,7 +909,7 @@ def message_cursor(t):
     return "%d.%s" % (t["at"], t["m"]["id"])
 
 
-def message_page(home, before=None, limit=HISTORY_LIMIT, to=None, q=None, view=None):
+def message_page(home, before=None, limit=HISTORY_LIMIT, to=None, q=None, view=None, ids=None):
     """One page of the message history (GET /api/messages, /api/v1/messages): threads strictly
     older than the cursor `before` ("<activity ms>.<message id>", from a thread's
     last_activity_at and id), optionally only those involving session `to` (sent, relayed or
@@ -913,8 +917,15 @@ def message_page(home, before=None, limit=HISTORY_LIMIT, to=None, q=None, view=N
     whose text matches `q` (case-insensitive, also in the replies). `view(state) -> state` is the
     viewer's filter; the search runs on what it returns (scrubbed, viewer-scoped), so a search can
     never find text the viewer would not see. Returns {messages, replies, next}: `next` is the
-    cursor for the following page, or None at the end."""
+    cursor for the following page, or None at the end.
+    `ids` (a list, from ids_query): only those threads, every one of them in one answer (`next`
+    None), through the same viewer filter; an id with no thread is simply not in it, so the answer
+    never tells which ids exist."""
     threads = message_threads(home)
+    if ids is not None:
+        want = set(ids)
+        threads = [t for t in threads if t["m"]["id"] in want]
+        limit = max(1, len(threads))
     if before is not None:
         at, mid = before
         threads = [t for t in threads if (t["at"], t["m"]["id"]) < (at, mid)]
@@ -964,6 +975,21 @@ def history_query(qs):
     if q is not None and len(q) > 200:
         raise ValueError("q is at most 200 characters")
     return before, limit, to or None, q
+
+
+def ids_query(qs):
+    """GET /api/messages?ids=ID,ID,... (the page's pinned threads outside the state's window): only
+    `ids`, once; at most IDS_MAX message ids, each ^m-[0-9]+-[a-z0-9]+$ (else a 400, never skipped);
+    duplicates kept once. With before, limit, to or q it is a 400: a list by id is not a page.
+    Returns the ids or raises ValueError(detail)."""
+    if set(qs) != {"ids"} or len(qs["ids"]) != 1:
+        raise ValueError("ids goes alone (no before, limit, to or q), once")
+    parts = qs["ids"][0].split(",")
+    if len(parts) > IDS_MAX:
+        raise ValueError("at most %d ids" % IDS_MAX)
+    if not all(MSG_ID_RE.fullmatch(p) for p in parts):
+        raise ValueError("each id must be a message id (m-<digits>-<letters and digits>)")
+    return list(dict.fromkeys(parts))
 
 
 def owner_only_operator(op):
@@ -1432,16 +1458,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return self.send_json(404, {"error": "not_found"})
 
     def message_history(self, ident, via):
-        """GET /api/messages?before=&limit=&to=&q=: older threads for the page's History view,
-        through the same viewer filter as /api/state (viewer_for)."""
+        """GET /api/messages?before=&limit=&to=&q=: older threads for the page's History view;
+        GET /api/messages?ids=...: those threads only (the page's pinned ones). Both through the same
+        viewer filter as /api/state (viewer_for)."""
         qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query, keep_blank_values=True)
+        ids = None
         try:
-            before, limit, to, q = history_query(qs)
+            if "ids" in qs:
+                ids = ids_query(qs)
+                before, limit, to, q = None, HISTORY_LIMIT, None, None
+            else:
+                before, limit, to, q = history_query(qs)
         except ValueError as exc:
             return self.send_json(400, {"error": "bad_request", "detail": str(exc)})
         cfg = fleet.load_fleet()
         return self.send_json(200, message_page(self.server.home, before, limit, to, q,
-                                                view=lambda st: self.viewer_for(st, ident, via, cfg)))
+                                                view=lambda st: self.viewer_for(st, ident, via, cfg), ids=ids))
 
     def done_tickets(self, ident, via):
         """GET /api/done-tickets?before=&limit=&away=: the done-tickets list, newest first (lib/

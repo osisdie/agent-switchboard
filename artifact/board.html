@@ -2359,6 +2359,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     msgVisible: new Set(),       // threads on screen (recent and History): the Artifact page follows their replies
     hist: { open: false, to: '', q: '', items: [], replies: new Map(), next: null, loading: false, err: null, count: 20, seq: 0, timer: 0 },
     msgQ: '', msgTo: '', msgChip: '', msgFrom: '',  // Messages: search text, session, filter chip (MSG_CHIPS) and sender (senderKey)
+    pin: { items: [], replies: new Map(), asked: new Set(), loading: false },   // board-serve: pinned threads outside the state's window (GET /api/messages?ids=)
     msgSelect: false, msgSel: new Set(), msgArchOpen: false, msgTriage: null,  // Messages: select mode, selected ids, Archived open, the pending bulk archive ({ids, what})
     allConfirm: null,            // the composer's pending "send to all" ({raw}) until confirmed or changed
     atts: [],                    // the composer's attached images [{name, size, id}] (id null while uploading)
@@ -6587,7 +6588,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     if (!ok) { try { localStorage.setItem(SEEN_KEY, JSON.stringify(out)); } catch (e) { /* this page view only */ } }
     return out;
   })();
-  const threadReplies = (id) => S.replies.get(id) || S.hist.replies.get(id) || [];
+  const threadReplies = (id) => S.replies.get(id) || S.hist.replies.get(id) || S.pin.replies.get(id) || [];
   // the latest reply to the sender (a follow-up row is the sender's own words, never a "new reply")
   function lastReplyAt(m) { let t = 0; for (const r of threadReplies(str(m.id))) if (str(r.kind) !== 'followup') t = Math.max(t, ts(r.created_at)); return t; }
   function activityOf(m) { return ts(m.last_activity_at) || Math.max(ts(m.created_at), ts(m.released_at), lastReplyAt(m)); }
@@ -6672,12 +6673,34 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     return t;
   }
   // One record per thread, the freshest: History's pages (S.hist.items, fetched once, never updated
-  // by the live feed and kept after History closes) first, the live window (S.messages) over them.
+  // by the live feed and kept after History closes) first, then the pinned threads fetched by id
+  // (S.pin.items, fetched when a pin needs them), the live window (S.messages) over both.
   function latestById() {
     const out = new Map();
     for (const m of S.hist.items) out.set(str(m.id), m);
+    for (const m of S.pin.items) out.set(str(m.id), m);
     for (const m of S.messages) out.set(str(m.id), m);
     return out;
+  }
+  // board-serve: a pinned thread the state's window does not carry (older than its latest 20) is
+  // fetched by id (GET /api/messages?ids=, at most MSG_PIN_MAX): once per id, when the pin is set or
+  // the page loads, never polled. When the thread has news again it is in the window and S.messages
+  // wins. An id the server does not return (gone from the board) is not asked again in this view.
+  // The Artifact db page has no such route: a pin works on the threads it holds (the latest
+  // MSG_WINDOW and the ones on screen).
+  function pinSync() {
+    if (!isLocal() || S.demo || S.mode !== 'live' || !S.got.messages || S.pin.loading || !adapter || typeof adapter.messageHistory !== 'function') return;
+    const have = new Set(S.messages.concat(S.pin.items).map((m) => str(m.id)));
+    const want = [...msgPins].filter((id) => !have.has(id) && !S.pin.asked.has(id)).slice(-MSG_PIN_MAX);
+    if (!want.length) return;
+    for (const id of want) S.pin.asked.add(id);
+    S.pin.loading = true;
+    adapter.messageHistory('ids=' + want.join(',')).then((j) => {
+      const got = Array.isArray(j.messages) ? j.messages.filter((m) => m && typeof m === 'object' && msgPins.has(str(m.id))) : [];
+      const ids = new Set(got.map((m) => str(m.id)));
+      S.pin.items = S.pin.items.filter((m) => !ids.has(str(m.id))).concat(got);
+      if (j.replies && typeof j.replies === 'object') for (const [k, x] of Object.entries(j.replies)) if (ids.has(k) && Array.isArray(x)) S.pin.replies.set(k, x.filter((r) => r && typeof r === 'object'));
+    }, () => { /* the pins stay; the threads the page has still show */ }).finally(() => { S.pin.loading = false; renderMessages(); });
   }
   // archived_at: the thread's own latest activity when the page has its replies (server times only,
   // so this browser's clock never matters); when they have not loaded yet (the Artifact db page, a
@@ -6687,7 +6710,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     const now = Date.now(), latest = latestById();
     for (const x of list) {
       const id = str(x.id), m = latest.get(id) || x;
-      const loaded = S.replies.has(id) || S.hist.replies.has(id);
+      const loaded = S.replies.has(id) || S.hist.replies.has(id) || S.pin.replies.has(id);
       msgArch.t.set(id, [loaded ? archActivity(m) : Math.max(now, archActivity(m)), str(m.status)]);
       msgArch.u.delete(id); msgPins.delete(id); S.msgSel.delete(id); S.msgShow.delete(id);
     }
@@ -6710,14 +6733,18 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   const pinFirst = (list) => list.filter(isPinned).concat(list.filter((m) => !isPinned(m)));
   function msgViews() {
     archiveSweep();
-    const every = S.messages.slice().sort((a, b) => activityOf(b) - activityOf(a) || (str(b.id) > str(a.id) ? 1 : str(b.id) < str(a.id) ? -1 : 0));
+    // the live window, and the pinned threads fetched by id that it does not carry (board-serve)
+    const inWin = new Set(S.messages.map((m) => str(m.id)));
+    const extra = S.pin.items.filter((m) => isPinned(m) && !inWin.has(str(m.id)));
+    const every = S.messages.concat(extra).sort((a, b) => activityOf(b) - activityOf(a) || (str(b.id) > str(a.id) ? 1 : str(b.id) < str(a.id) ? -1 : 0));
     const all = every.filter((m) => !isArchived(m));
     const archived = [...latestById().values()].filter(isArchived).sort((a, b) => activityOf(b) - activityOf(a));
     const top = new Set(all.slice(0, MSG_RECENT).map((m) => str(m.id)));
     const auto = (m) => str(m.status) === 'held' || isUnread(m) || S.msgShow.has(str(m.id));
     // newest first, held / unread / linked ones in their place; pinned ones on top
     const shown = pinFirst(all.filter((m) => top.has(str(m.id)) || auto(m) || isPinned(m)));
-    const total = all.length + (isLocal() ? S.messagesOlder : 0);
+    // the fetched pins are among the state's older threads (messages_older): not counted twice
+    const total = all.length + (isLocal() ? Math.max(0, S.messagesOlder - extra.length) : 0);
     return { all, shown, archived, ids: new Set(shown.map((m) => str(m.id))), older: Math.max(0, total - shown.length), total,
       boundary: all.length >= MSG_RECENT ? all[MSG_RECENT - 1] : null, unread: all.filter(isUnread) };
   }
@@ -7020,6 +7047,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     renderArchived(v);
     syncCards();
     if (!isLocal() && !S.demo && [...S.msgVisible].join() !== was) syncReplySubs();
+    pinSync();
     const ok = canMessage();
     $('#composer').hidden = !ok;
     $('#msg-atts-row').hidden = !canAttach();

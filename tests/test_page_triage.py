@@ -469,6 +469,33 @@ def main():
             pg.close()
             ctx.close()
 
+            print("a pin older than the state's 20 threads (board-serve: GET /api/messages?ids=):")
+            for i in range(15):   # 15 newer threads: 25 in all, J (the oldest) outside the window
+                t = int(time.time() * 1000) + i
+                write(os.path.join(msgs, "m-%d-new%d.json" % (t, i)), dict(base, id="m-%d-new%d" % (t, i), by="local", status="relayed",
+                                                                          body="filler %d" % i, created_at=t))
+            time.sleep(1.5)
+            ctx = new_ctx("try { if (!sessionStorage.getItem('seeded')) { localStorage.setItem('switchboard.msgPins', %s); sessionStorage.setItem('seeded', '1'); } } catch (e) {}"
+                          % json.dumps(json.dumps({"ids": [mid["J"]]})))
+            asked = []
+            ctx.on("request", lambda r: asked.append(r.url) if "/api/messages?" in r.url else None)
+            pg = open_page(ctx)
+            pg.wait_for_function("(id) => !!document.querySelector('#threads > #thread-' + id)", arg=mid["J"], timeout=10000)
+            v = pg.evaluate(VIEW_JS)
+            inwin = pg.evaluate("async (id) => (await (await fetch('/api/state')).json()).messages.some((m) => m.id === id)", mid["J"])
+            check("  J is outside the state's window, fetched by id, and first in the list", not inwin and v["shown"][0] == mid["J"]
+                  and [u for u in asked if "ids=" in u] == [url + "api/messages?ids=" + mid["J"]], (inwin, v["shown"][:3], asked))
+            reload(pg)
+            pg.wait_for_function("(id) => !!document.querySelector('#threads > #thread-' + id)", arg=mid["J"], timeout=10000)
+            check("  still first after a reload; asked once per page view, never polled", pg.evaluate(VIEW_JS)["shown"][0] == mid["J"]
+                  and len([u for u in asked if "ids=" in u]) == 2, asked)
+            pg.wait_for_timeout(2500)
+            check("  no further requests while it sits there", len([u for u in asked if "ids=" in u]) == 2, asked)
+            pg.click("#thread-%s .thread-pin" % mid["J"])
+            check("  unpinned: it leaves the list (back among the older ones)", mid["J"] not in pg.evaluate(VIEW_JS)["shown"])
+            pg.close()
+            ctx.close()
+
             check("no page errors", not errors, errors[:3])
     finally:
         if srv:
