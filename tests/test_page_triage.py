@@ -559,12 +559,18 @@ def main():
             pg.close()
             ctx.close()
 
-            print("History after the window, with few threads left there and an old pin (F7):")
+            print("History after the window, with few threads left there, an old pin and an old held one (F7, F8):")
             # the window: the 15 fillers and A to E; all archived but 4 fillers, J pinned. The latest 5
             # come from the window alone, and History starts right after its 5th, never after J.
             def status_of(i):
                 with open(os.path.join(msgs, i + ".json"), encoding="utf-8") as fh:
                     return json.load(fh)["status"]
+            # and a held one far older than J, not archived: the state carries every held one (F8)
+            held_t = now - 10 * 86400000
+            held_old = "m-%d-heldold" % held_t
+            write(os.path.join(msgs, held_old + ".json"), dict(base, id=held_old, by="local", status="held", created_at=held_t,
+                                                               held_reason="secret request: asks to reveal a secret value", body="an old held one"))
+            time.sleep(1.2)
             gone = fillers[:11] + [mid[n] for n in "ABCDE"]
             seed = {"t": {i: [int(time.time() * 1000) + 10 ** 7, status_of(i)] for i in gone}, "u": []}
             ctx = new_ctx("try { if (!sessionStorage.getItem('seeded')) { localStorage.setItem('switchboard.msgArchived', %s); localStorage.setItem('switchboard.msgPins', %s);"
@@ -572,12 +578,15 @@ def main():
             pg = open_page(ctx)
             pg.wait_for_function("(id) => !!document.querySelector('#threads > #thread-' + id)", arg=mid["J"], timeout=10000)
             v = pg.evaluate(VIEW_JS)
-            check("  the list: J pinned on top, then the 4 window threads left", v["shown"][0] == mid["J"] and sorted(v["shown"][1:]) == sorted(fillers[11:]), v["shown"])
+            inwin = pg.evaluate("async (id) => (await (await fetch('/api/state')).json()).messages.some((m) => m.id === id)", held_old)
+            check("  the list: J pinned on top, the 4 window threads left, the old held one (in the state)", inwin and v["shown"][0] == mid["J"]
+                  and v["shown"][1:] == sorted(fillers[11:], reverse=True) + [held_old], (inwin, v["shown"]))
             pg.click("#msg-hist-btn")
             pg.wait_for_function("() => document.querySelectorAll('#msg-hist-list > li').length > 0 || /No older/.test(document.getElementById('msg-hist-status').textContent)", timeout=10000)
             v = pg.evaluate(VIEW_JS)
-            check("  History lists the threads between the window and J (F to I)", all(mid[n] in v["hist"] for n in "FGHI") and mid["J"] not in v["hist"],
+            check("  History lists the threads between the window and J (F to I), never after the old held one", all(mid[n] in v["hist"] for n in "FGHI") and mid["J"] not in v["hist"],
                   (v["hist"], pg.evaluate("() => document.getElementById('msg-hist-status').textContent")))
+            check("  the old held one is listed once", (v["shown"] + v["hist"]).count(held_old) == 1, (v["shown"], v["hist"]))
             pg.close()
             ctx.close()
 

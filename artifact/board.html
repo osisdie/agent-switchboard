@@ -6749,15 +6749,20 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     // by id is never "recent", and History's next page must start right after the window's 5th
     // (never after that old thread, which would skip every thread in between)
     const win = all.filter((m) => inWin.has(str(m.id)));
-    const top = new Set(win.slice(0, MSG_RECENT).map((m) => str(m.id)));
+    const latest5 = win.slice(0, MSG_RECENT);
+    const top = new Set(latest5.map((m) => str(m.id)));
+    // History's cursor: the oldest of those 5 that is not held. The state carries every held thread
+    // however old (message_window): with fewer than 5 others left (the rest archived), an old held
+    // one is among the 5, and as the cursor it would skip every thread between the window and it.
+    // Held ones are shown anyway (auto, below); one History's page brings back is left out there.
+    const cursor = latest5.filter((m) => str(m.status) !== 'held').pop() || null;
     const auto = (m) => str(m.status) === 'held' || isUnread(m) || S.msgShow.has(str(m.id));
     // newest first, held / unread / linked ones in their place; pinned ones on top
     const shown = pinFirst(all.filter((m) => top.has(str(m.id)) || auto(m) || isPinned(m)));
     // the fetched pins are among the state's older threads (messages_older): not counted twice
     const total = all.length + (isLocal() ? Math.max(0, S.messagesOlder - extra.length) : 0);
     return { all, shown, archived, ids: new Set(shown.map((m) => str(m.id))), older: Math.max(0, total - shown.length), total,
-      // fewer than 5 left in the window (the rest archived): History starts after the last of them
-      boundary: win.length ? win[Math.min(win.length, MSG_RECENT) - 1] : null, unread: all.filter(isUnread) };
+      boundary: cursor, unread: all.filter(isUnread) };
   }
   // Find messages: the search, session and chips filter the threads this page has (the state's
   // latest 20 and every held one; the Artifact page: what the db feed holds). While one is on, every
