@@ -14,7 +14,7 @@ listeners (docs/contract.md, "Local adapter API"):
                                        identity = the email in a verified Cloudflare Access JWT,
                                        never "local"
 
-On the local listener, the writes that speak for an approver or the owner (answer, noted, resolve,
+On the local listener, the writes that speak for an approver or the owner (answer, noted, fyi, resolve,
 ticket take and writes, held message release/decline, away, away-decisions loosening, dnd, rc,
 resume, session actions, alert ack, a new message, asker route, notification settings, presence,
 reminders, bg suggest) refuse a client that runs under a Claude Code session (403 agent_session, audited; a
@@ -34,6 +34,10 @@ client that can't be told is allowed, audited peer_unresolved, except the presen
   POST /api/decisions/<id>/answer      {"answer": "..."}   (via `board answer` / `board press`);
                                        {"noted": true}: owners only, an owner's call (or an FYI) seen,
                                        no decision (lib/owner_call.py note)
+  POST /api/decisions/<id>/fyi         {"confirm": "fyi", "reason"?: "..."}  (owners only: an open
+                                       owner's call becomes a notice, no decision and not an answer;
+                                       lib/owner_call.py downgrade; loopback: 403 agent_session for a
+                                       client under an agent session)
   POST /api/decisions/<id>/resolve     {"confirm": "resolve", "note": "..."}  (approvers only: a
                                        board ask answered in the session; `board resolve --in-pane`;
                                        loopback: 403 agent_session for a client under an agent session)
@@ -1977,6 +1981,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if m:
                 body = self.read_body()
                 return self.resolve(m.group(1), body, ident, via)
+            m = re.fullmatch(r"/api/decisions/([^/]+)/fyi", path)
+            if m:
+                body = self.read_body()
+                return self.downgrade(m.group(1), body, ident, via)
             m = re.fullmatch(r"/api/messages/([^/]+)/release", path)
             if m:
                 body = self.read_body()
@@ -2301,6 +2309,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if rc == 2 and option is not None:
                 self.audit(ident, via, "answer", id=did, result="refused", reason="option does not match")
                 raise Refused(400, "bad_option", "that option does not match the question; reload and try again")
+            if rc == 2 and kind == "owner_call" \
+                    and (read_json(os.path.join(home, "decisions", did + ".json")) or {}).get("fyi") is True:
+                # turned into a notice a moment ago (`board answer` checks again under the lock)
+                self.audit(ident, via, "answer", id=did, result="refused", reason="an FYI is only noted")
+                raise Refused(409, "fyi_noted_only", "this became a notice for you, not a decision: mark it noted")
             if rc == 9:  # the committee decided it a moment ago (under the same lock)
                 self.audit(ident, via, "answer", id=did, result="gone", reason="decided by the committee")
                 raise Refused(409, "committee_decided", "the committee decided this while you were away")
@@ -2403,6 +2416,37 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.audit(ident, via, "noted", id=did, result=res)
         self.hub_kick()
         return self.send_json(200, {"id": did, "status": "noted"})
+
+    def downgrade(self, did, body, ident, via):
+        """POST /api/decisions/<id>/fyi {"confirm": "fyi", "reason"?: "..."}: the owner turns an open
+        owner's call into a notice (lib/owner_call.py downgrade): no decision, not an answer (the
+        owner still marks it noted). Owners only (403 not_owner, audited); on the loopback listener
+        also refused when the client runs under a Claude Code session (403 agent_session). The
+        operator uses `board message owner-call-fyi`."""
+        if not DEC_ID_RE.fullmatch(did):
+            raise Refused(400, "bad_id", "invalid decision id")
+        if body.get("confirm") != "fyi" or not set(body) <= {"confirm", "reason"} \
+                or not isinstance(body.get("reason", ""), str):
+            raise Refused(400, "bad_fyi", "send {\"confirm\": \"fyi\", \"reason\"?: \"...\"}")
+        cfg = fleet.load_fleet()
+        by = owner_call.owner_of(cfg, ident)
+        if by is None or not is_owner(cfg, ident):
+            self.audit(ident, via, "owner-call-fyi", id=did, result="refused", reason="not an owner")
+            raise Refused(403, "not_owner", "only the board's owner turns an owner's call into a notice")
+        self.refuse_agent_client(ident, via, "owner-call-fyi", "a Claude Code session may not turn an owner's call "
+                                 "into a notice; the owner does (the operator: board message owner-call-fyi)", id=did)
+        with self.server.write_lock:
+            try:
+                res = owner_call.downgrade(self.server.home, did, "board:%s" % by, body.get("reason") or "")
+            except owner_call.NotedError as exc:
+                self.audit(ident, via, "owner-call-fyi", id=did, result="refused", reason=exc.code)
+                status = {"bad_id": 400, "bad_reason": 400, "not_found": 404, "not_owner_call": 400,
+                          "already_fyi": 409, "gone": 409, "production": 409, "red_line": 409,
+                          "busy": 503}.get(exc.code, 500)
+                raise Refused(status, exc.code, exc.detail)
+        self.audit(ident, via, "owner-call-fyi", id=did, result=res)
+        self.hub_kick()
+        return self.send_json(200, {"id": did, "status": "fyi"})
 
     def hub_kick(self):
         try:

@@ -550,6 +550,7 @@ route, after the identity check and before anything is written or run:
 | route | audit action |
 |---|---|
 | `POST /api/decisions/<id>/resolve` | `resolve` |
+| `POST /api/decisions/<id>/fyi` (an owner's call made a notice) | `owner-call-fyi` |
 | `POST /api/tickets/take`, `POST /api/tickets/<ref>/comment\|transition\|assign\|release` | `ticket-take`, `ticket-<op>` |
 | `POST /api/messages/<id>/release\|decline` | `message-release`, `message-decline` |
 | `POST /api/sessions/<code>/action`, `POST /api/rc`, `POST /api/resume` | `session-action`, `rc`, `resume` |
@@ -1033,6 +1034,7 @@ for non-owners too, and so is every `/api/v1/events` frame.
 | answer a question or gate (`/api/decisions/<id>/answer`) | if approver | yes | production gate/stage only | no | no |
 | answer a **permission** prompt or a **pane question** (keys pressed in a session) | if approver | no | no | no | no |
 | mark an owner's call (or an FYI) **noted** (`/api/decisions/<id>/answer` `{noted: true}`) | if approver | no | no | no | no |
+| turn an owner's call into a **notice** (`/api/decisions/<id>/fyi`) | if approver | no | no | no | no |
 | resolve a board ask (`/resolve`) | if approver | yes | no | no | no |
 | send a message (`/api/messages`) | yes | yes | yes | yes (10 per 10 min) | no |
 | release or decline a held message (`/api/messages/<id>/release`, `/decline`) | if approver | no | no | no | no |
@@ -1150,6 +1152,7 @@ $BOARD_HOME/
 | `POST /api/tickets/<ref>/comment` `{text}`, `/transition` `{to}`, `/assign` `{who}`, `/release` `{}` | the tracker writes and the end of a take, see "Tickets: writes". Approvers only, checked first and refusals audited. → 200 `{status: "ok", ref, ticket}` (`release`: `{status: "released", msg_id, link}`); `to` not in the tracker's `states` → 400 `bad_transition`; no active take → 409 `not_taken`; a tracker without that write → 400 `ticket_unsupported` |
 | `GET /api/events` | `text/event-stream`: `event: state` with the full state at once and after every change (1 s mtime poll; only when the state differs), `: keepalive` every 25 s |
 | `POST /api/decisions/<id>/answer` `{answer}` | `<id>` must match `^d-[0-9]+-[a-z0-9]+$`. With empty `approvers` → 403 `no_approvers` (fails closed). The identity is then checked **before anything is written**, with the rule of `board answer` (`approvers`; for a production decision, gate or stage, `release_managers`, falling back to `approvers`): not allowed → 403 `not_approver`, audited, file untouched (so it can never cancel an approver's answer that waits for the relay). `board answer` exit 8 (the gate's task was busy) → 409 `task_busy`: try again. Otherwise `board answer <id> --answer-file <tmp> --by <identity>` (argv, no shell; the answer goes by a 0600 file under `$BOARD_HOME` that is removed afterwards, so `-`, `--help` or `--answer-file` typed as an answer are recorded literally) → 200 `{status: "answered"}`. For `kind: "permission"` (`answer` = `allow`\|`deny`; `allow` with `summary_truncated` → 409 `review_in_session`), it then runs `board press <from> <answer> --expect <tool_use_id>` → 200 `{status: "relayed"}`; exit 3 → 409 `stale`; exit 4 → 403 `press_refused`; exit 7 → 409 `screen_not_ready` (the decision is pending again; the body adds `scrolled`, `attempts`, `question` and `elsewhere`). A pane question (`source: "pane"`) that is not `pressable` → 409 `answer_in_session`, untouched. A pressable form of several questions takes `{options: [i, j, ...]}` instead of `answer` (2–4 numbers, one per question, 1–8, no `answer`/`option`); a wrong count, a number out of its question's range, a boolean, free text, or `options` on any other decision → 400 `bad_options`, untouched. It runs `board answer <id> --options i,j --by <identity>`, then `board press` like below. With free text for some questions, or a multi-select question (alone or in a form), it takes `{answers: [{question_index, option} \| {question_index, text} \| {question_index, labels}, ...]}` instead (one entry per question, in order, exactly one of `option` 1–8, `text` or `labels` per entry, no `options`/`answer`/`option`; `labels` — a list of exact, distinct option labels, `[]` allowed — for and only for a multi-select question; 1–4 entries, 1 only for a lone multi-select question; else 400 `bad_answers`); text is cleaned as by `board answer --form-file` and must then be 1–200 characters, not ending in `\;` and not the "Type something" row itself (else 400 `bad_answers`; `question_index`, when given, an integer equal to the entry's position), and each text is screened by the secret guard before anything is written: a request for a secret or a secret-shaped value → 400 `held_answer`, audited; it goes to `board answer <id> --form-file <0600 tmp file> --by <identity>` (removed afterwards), then `board press`; an optional `option` (1–10, a pane question's clicked button) goes to `board answer --option` (mismatch → 400 `bad_option`, untouched; `option` on any other decision → 400); otherwise, when `board answer` set `relay: "press"`, it runs `board press <from> answer --expect <tool_use_id>` with the same results (plus exit 5 → 409 `partial`; with `box: true` in the body when a box of a multi-select question did not flip, `status_reason: "partial_box"`: a digit may be left in "Type something"), and with `relay: "operator"` it returns 200 `{status: "answered"}` for the operator to relay. A decision already `relayed`/`stale`/`timeout` → 409 `gone`; one the committee decided (`answered_by: "committee"`, or `board answer` exit 9) → 409 `committee_decided`, audited. An FYI owner's call (`kind: "owner_call"`, `fyi: true`) takes no answer: 409 `fyi_noted_only`, audited, untouched. On the loopback listener, an answer from a client that runs under a Claude Code session (found through `/proc/net/tcp`, as for `/api/away-decisions`) → 403 `agent_session`, audited, untouched, before the decision is read; a peer that can't be told is allowed and audited `peer_unresolved` (see "Who may run `board answer`"). `{noted: true}` (exactly that body, else 400 `bad_noted`) marks an owner's call noted ("Owner's call"): an owner who is an approver only, else 403 `not_owner`, audited; on the loopback listener a client that runs under a Claude Code session → 403 `agent_session` (best effort, as for `/api/away-decisions`); then `owner_call.note` under `consensus.lock` → 200 `{id, status: "noted"}`; not an owner's call → 400 `not_owner_call`; no longer open → 409 `gone`; decided by the committee → 409 `committee_decided`; no such decision → 404 `not_found`; lock busy → 503 `busy`. |
+| `POST /api/decisions/<id>/fyi` `{"confirm": "fyi", "reason"?}` | the owner turns an open owner's call into a notice ("Owner's call", downgrade): `<id>` as above (else 400 `bad_id`); any other body → 400 `bad_fyi`; an owner who is an approver only, else 403 `not_owner`, audited; on the loopback listener a client that runs under a Claude Code session → 403 `agent_session`; then `owner_call.downgrade` under `consensus.lock` → 200 `{id, status: "fyi"}`; reason over 300 characters → 400 `bad_reason`; not an owner's call → 400 `not_owner_call`; already an FYI, not pending, a production gate or a red line → 409 `already_fyi` / `gone` / `production` / `red_line`; no such decision → 404 `not_found`; lock busy → 503 `busy`. Not an answer: the card stays pending until the owner marks it noted. |
 | `GET /api/done-tickets?before=&limit=&away=` | the done-tickets list (the page's "Done tickets" section, see "Tickets: done"). `X-Board: 1` and no cross-site `Sec-Fetch-Site` (else 403 `csrf`, before identity); any identity that may read the board, as for `/api/messages`. Newest first by `at`, then id; `before` is the cursor `<at>.<id>` of the last record shown, `limit` 1..100 (default 50), `away` `current` (the away period now) or `last` (the last one that ended; none → an empty list). → 200 `{items, next, away: {current, last}}`; each item `{id, at, provider, key, title, url, note, how, by, session, task_id, links: {ticket}}`: `links.ticket` is the KEY's tracker link built by the server from the `fleet.yaml` ticket link templates (see "Tickets: done", links) or null; `url` is the recorded url, null when it is only an origin or the same as `links.ticket`. Through the same viewer filter as the state (emails for owners only). A bad parameter → 400 `bad_request`. Local files only: never a tracker call |
 | `GET /api/chains?before=&limit=&session=&status=&committee=&red_line=&permissions=&kind=&since=&until=&q=` | the decision chain list (see "Decision chains"). `X-Board: 1` and no cross-site `Sec-Fetch-Site` (else 403 `csrf`, before identity); any identity that may read the board. One row per root, newest first by `created_at`, then id; `before` is the cursor `<created_at>.<id>` from `next`, `limit` 1..100 (default 50), `session` a session code (the asker, the recommender, a participant or, for a reader of notes, a note author), `status` a status word, `committee` `0`/`1`, `red_line` `0`/`1` (the row's `red_line`), `permissions` `0` (leave out permission prompts; `1` or absent keeps them), `kind` `question`, `permission`, `owner_call`, `consensus`, `message` or `topic`, `since`/`until` epoch ms on `created_at`, `q` at most 200 characters matched (case-insensitive) on what the viewer gets. → 200 `{items, next, notes_visible}`. An unknown, repeated or bad parameter → 400 `bad_request`. Read only: any other method → 404 |
 | `GET /api/chains/<id>` | one decision chain, built and masked for this viewer (see "Decision chains"). Same header and identity rules as the list. `<id>` must match `^(d|c|m)-[0-9]+-[a-z0-9]+$` or `^t-[0-9]+-[0-9a-f]{6}$` (else 400 `bad_id`), with no query (else 400 `bad_request`); no such root, or a free topic for a viewer who may not read notes → 404 `not_found`. → 200 `{root, nodes, edges, committee, notes_hidden, notes_visible, truncated}` |
@@ -2197,19 +2200,34 @@ it to the owner), the operator makes it a pending owner decision; a pane note or
 alone is never the outcome (`prompts/board-operator.md`, "An owner's call"):
 
 ```
-board message owner-call <msgId> --by WHO [--option X]... [--note-file F] [--advisor CODE]
+board message owner-call <msgId> --by WHO --decision [--option X]... [--note-file F] [--advisor CODE]
                          [--gate production] [--red-line]
 ```
+
+One of `--decision` and `--fyi` (below) is required; neither, or both, exits 2 (argparse) and
+nothing is written: the operator always says which it is. `--decision` on a thread where a session
+already replied (`owner_call.replied_by`: the `from` of every stored reply row that is a session's,
+never the operator's code (BOARD, operator.json's `operator_session`), a BOARD notice, a canned
+reply, a follow-up or the local desk's answer) prints `<CODE> already replied; use --fyi if the owner
+only needs to know` on stderr and requires `--note-file` stating what the owner must decide (else
+2 `bad_note`, nothing written; the library refuses it too); the card records `request.replied_by:
+[codes]`, served as `replied_by` (lib/chain.py `decision_row`), and the page shows "<CODE> replied in
+the thread" on it.
 
 `lib/owner_call.py`, local mode only (board-serve and `--watch` apply it; there is no Artifact-db
 path yet). It refuses a `held`, `declined` or `desk` message and a ticket relay, reuses an open one
 (prints `<id> exists`), and refuses (`settling`) a message still `awaiting_owner` whose last
 decision was answered but not yet written back by the sweep. Otherwise it writes `decisions/<id>.json` `{kind:
 "owner_call", from: <the asker's label>, question: "Owner's call: <asker>'s request (message <id>)",
-options (default I'll handle it / Pass it to a session / Decline (say why)), context ("Operator's
+options (default, stored in English: I'll handle it myself / A session handled it — noted / Pass it
+to a session / Decline (say why); the page shows them translated, display only: the answer sent and
+checked by `guard.screen_answer` is the stored text; a card keeps its own options, so an older card's
+"I'll handle it" stays, shown through the page's LEGACY_LABELS as "I'll handle it myself (old
+option)" with a tooltip), context ("Operator's
 note: …" first, then "Asker's words (untrusted, message <id>): «…»" with every quote mark inside
 turned into `'`; scrubbed and defanged), status: "pending", message_id, request: {kind,
-message_id, asker, by, at, away, excerpt, note?}, advisor?, gate?: "production", red_line?}`; sets
+message_id, asker, by, at, away, excerpt, message_at, dates, note?, replied_by?}, advisor?, gate?: "production",
+red_line?}` (`message_at`: when the message was written; `dates`: see "May be out of date" below); sets
 the message to `status: "awaiting_owner"` with `owner_call: {decision, at, by, away, state:
 "pending", prior}`; writes a BOARD thread note (`notice: "owner_call"`, "Waiting for the owner's
 decision <id>."; while the owner is away `notice: "owner_call_away"`, "The owner is away. Your
@@ -2241,11 +2259,16 @@ decision must include it. Without an advisor the committee never decides it. A p
 `red_line: true` is a red line: the committee decides it only when the owner also let it decide red
 lines, and every agree then needs its own `--note` (as for a production gate). The committee decides
 an owner's call **only by an option on its `committee_options` allowlist** (stored by
-`owner-call`; default I'll handle it / Pass it to a session; with custom `--option`, only what
+`owner-call`; default A session handled it — noted / Pass it to a session, named in
+`owner_call.COMMITTEE_OPTIONS`, never by position; never "I'll handle it myself": picked by the
+committee, nobody would act while the owner is away; with custom `--option`, only what
 `--committee-option X` names, none by default, so then it always waits for the owner; an option
 that reads as a decline (DECLINE_RE) is refused, `bad_committee_option`, exit 2; the operator must
 never list any other way of declining, in any language). A free-text recommendation never decides
-one (`owner_call_needs_option`), nor an option off the list (`owner_call_option_not_allowed`); an
+one (`owner_call_needs_option`), nor an option off the list (`owner_call_option_not_allowed`). "A
+session handled it — noted" is an ordinary answer (the thread note says "The owner decided: …" or
+that the sessions decided), never the owner-only noted path below. No default option but the
+decline starts with a DECLINE_RE word (tests/test_owner_call.py checks it); an
 answer that reads as a decline is refused as a backstop (`owner_only_decline`). Declining an asker's
 request stays the owner's. The committee's after-the-fact notification for an owner's call is fixed
 text ("An asker's request (message <id>), decided on the owner's behalf: <answer>. Agreed: …"),
@@ -2319,9 +2342,73 @@ your information" with a "Noted" button and "Mark all noted…". The thread note
 "owner_fyi"` "Forwarded to the owner as a notification (FYI, no decision needed)." (while the owner
 is away, plus "The owner is away and sees it when back.", `args.away: "1"`), never "queued as
 pending owner decision" or the committee. `board message show` prints it as an FYI. An `owner-call`
-without `--fyi` on a message whose open call is an FYI replaces it (the FYI closed as `replaced`);
+with `--decision` on a message whose open call is an FYI replaces it (the FYI closed as `replaced`);
 `--fyi` on a message with an open decision reuses that decision (`<id> exists`). Owner's calls
 written before `fyi` existed have no `fyi` field: they are decisions, shown and noted as before.
+
+**A decision turned into a notice (downgrade).** An open decision card that turns out to need no
+decision becomes an FYI:
+
+```
+board message owner-call-fyi <decisionId>... --by WHO --reason "<one line>"   # at most 50 ids
+POST /api/decisions/<id>/fyi {"confirm": "fyi", "reason"?: "..."}            # the page: "Make it a notice"
+```
+
+Who: the operator (by process ancestry, `operator_guard`: never a claimed `--by`; its `--by` must be
+one of its own codes, `committee.operator_codes`, recorded as configured: a `board:`/`cli:` id, an
+email or another session's code is exit 2 `bad_by`) or the owner
+(`owner_call.owner_of`: the owner's terminal with `--by` an owner, recorded `cli:<id>`; board-serve
+for an owner, `board:<id>`, refusing a loopback client under a Claude Code session with 403
+`agent_session`). Anyone else: exit 4 / 403 `not_owner`, audited. Advisors never do it: a session
+that thinks a card is only an FYI says so in its advice. Preconditions: `kind: "owner_call"`, status
+`pending`, not `fyi`, not a production gate, not `red_line` (else `already_fyi`, `gone`,
+`production`, `red_line`; `not_found`, `not_owner_call`, `bad_reason` (over 300 characters; the CLI's
+`--reason` is also required non-empty, exit 2), `busy`).
+`owner_call.downgrade` takes the locks `note` takes (`consensus.lock`, then the thread lock) and
+sets `fyi: true` (also `request.fyi`), `options: []`, `committee_options: []`, no `advisor`, keeping
+what it had in `downgraded: {options, committee_options, advisor?, by, at, reason}` (served as
+`downgraded: {by: "operator"|"owner", at, reason}`, never the options or an id). The order (as
+`note`): first the BOARD thread note (`notice: "owner_downgraded"`, "Turned into a notice for the
+owner; there will be no decision. This is not an answer.", `args: {decision}`; written once per
+decision) and the message's `owner_call.fyi: true` (and `downgraded_at`), then the decision, then
+freezing open committee advice (`frozen_reason: "downgraded"`; `advice.frozen_why` also reports it
+from the decision itself), then the audit `{type: "message", action: "owner-call-downgrade", id,
+decision, by, reason}`. A write that fails half-way leaves the card a pending decision, so running
+it again finishes the job without a second thread note. **It is not an answer**: `answer` stays `null`
+and the status `pending`, so the card waits under "For your information" until the owner marks it
+noted; `board answer` and the committee refuse it like any FYI. Its escalating `decision:<id>` alert
+becomes the FYI's one info notice on the next collect (lib/notify.py: level info, never escalating
+or repeating, acked `auto`). CLI output: one line per id (`<id> downgraded` or `<id> <code>: <why>`),
+exit 0 all, 1 some failed, 2 usage, 4 refused. Undo: `owner-call <msgId> --decision` again (the
+decision replaces the FYI, as above).
+
+**May be out of date (a hint only).** `owner_call.due_dates(text, base_ms)` (pure) reads the
+operator's note and the asker's words; `base_ms` is when the message was written (`request.message_at`,
+else the time in its `m-<ms>-…` id, else the card's `created_at`; held within 60 days before the
+card's `created_at` and never after it): M/D, M-D or YYYY-MM-DD (also `/`
+or `.`), optionally a weekday such as （一） and `HH:MM` or `HH:MM 到 HH:MM` (the end counts;
+下午 / 晚上 / 中午 with 1-11 add 12, 晚上 12:00 is 23:59 that day); a date without a time is 23:59
+that day; the year is the one closest to the message (-60 to +300 days); only times still ahead when
+the message was written count (an earlier date is background, "12-16 已加好"); 今天 / 明天 (of that
+day) count only in a deadline phrase ("今天 17:00 前", "明天前"; never "今天起", "今天看",
+"今天之前的"). No date: a match right after a letter, digit, hyphen, slash, dot, colon or `=`
+("v1/2", "x = 1/2"); after a ratio word ("進度 3/4", "第 1/2 階段"; not 約: "約 1/5 上線" counts);
+without a year, right after an English word other than by, due, until, till, before, deadline, eta,
+closes, ends, starts, expires or a weekday ("merge-gate 1/2", "reduced to 1/2", "on 1/5"; "due
+12/30", "ETA 1/5", "Friday 12/30" count); after "by", a bare M/D that neither ends the phrase nor
+goes on with a time or a weekday ("by 1/2 的 reviewers"; "by 12/30 at 17:00", "by 12/30 (Fri)",
+"by 1/2 下班前" count). When unsure, no date. `create` stores them as
+`request.dates` (epoch ms); an older card gets them computed the same way when read. `decision_row` serves `stale_hint` on an open owner's
+call: `{latest}` when every counted time has passed (the latest), `{waited_days}` when it names none
+and is older than 3 days. The page shows a grey chip by the kind label ("May be out of date: every
+time it mentions has passed (latest 12-30 17:00)", weaker "Waiting N days"); `board decisions` a
+STALE column (`⌛MM-DD HH:MM` or `Nd`); `board ls` "N may be out of date". It never closes, answers or
+re-alerts a card.
+
+**Counts.** The page's "Needs you" counts pending decisions that are not FYIs, plus blocked sessions;
+its line says "N decisions (of which X owner's calls) · M blocked sessions", and "For your
+information (K)" counts the FYIs. `board ls` says the same: "N pending decision(s) (of which X
+owner's call(s))" and "K FYI for the owner".
 
 `all` interrupts every live session. Askers (and keys issued to them) may not send to it on any
 path (above); on the page an owner or approver gets a confirm step first ("This interrupts all N
@@ -2951,7 +3038,7 @@ Levels and the default routing (overridable in fleet.yaml under `alerting.routes
   apply at delivery time; see "Notification controls".
 - **Dedupe:** at most one send per key per level. A re-alert at the same level happens only after `alerting.repeat_minutes` (default 60).
 - **Asker requests (owner's calls).** An owner's call that is not an FYI, not a production gate and
-  not a red line (`board message owner-call` without `--fyi`, `--gate production` or `--red-line`)
+  not a red line (`board message owner-call --decision` without `--gate production` or `--red-line`)
   escalates warn → high and stops at `alerting.owner_call.max_level` (default `high`: never
   urgent). It is **never repeated**: one send when it opens and one per escalation step. (Before,
   every waiting call repeated urgent each hour, each one on its own.) Instead, one digest alert

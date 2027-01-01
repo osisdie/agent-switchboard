@@ -1136,6 +1136,15 @@ def _sync_snapshot(data, snap, now):
             # a new account-switch episode sends again (one send per episode, not one ever)
             data[a["key"]] = _open_episode(None if a["key"] == ACCOUNT_KEY else e, a, now)
             new.append(a["key"])
+        elif e.get("escalate") and a.get("escalate") is False and a["key"].startswith("decision:"):
+            # an escalating decision alert whose card became a notice (lib/owner_call.py downgrade):
+            # one info notice from now on, never escalating; acked, so it is never sent again
+            e.update({"level": a["level"], "escalate": False, "repeat": False, "kind": a["kind"],
+                      "title": guard.scrub(a["title"]), "body": guard.scrub(a.get("body") or "")})
+            e.pop("capped", None)
+            if not e.get("acked_at"):
+                e["acked_at"] = now
+                e["acked_by"] = "auto"
         elif a.get("capped") and not e.get("capped"):
             # an asker's request alert opened before the cap: capped from now on, never repeated
             # (an acked one stays acked: the tick skips it)

@@ -179,11 +179,17 @@
 #                                              the message or its follow-up was sent to CODEs:
 #                                              status relayed (replied stays), relayed_to,
 #                                              relayed_at, under the thread lock; busy: exit 1
-#   board message owner-call MSG_ID --by WHO [--option X]... [--note-file F] [--advisor CODE]
+#   board message owner-call MSG_ID --by WHO --decision [--option X]... [--note-file F] [--advisor CODE]
 #                            [--gate production] [--red-line] | --fyi [--note-file F]
 #                                              the operator: the message needs the owner: a
 #                                              pending owner decision (lib/owner_call.py); --fyi:
-#                                              only for the owner to see, no decision (noted)
+#                                              only for the owner to see, no decision (noted);
+#                                              one of --decision / --fyi is required (exit 2);
+#                                              --decision after a session replied needs --note-file
+#   board message owner-call-fyi DECISION_ID... --by WHO --reason TEXT
+#                                              the operator or the owner: open owner's calls
+#                                              become notices (no decision, not an answer; the
+#                                              owner still marks them noted); others: exit 4
 #   board apikey create --name N --owner WHO --by WHO [--scopes a,b] [--expires 90d|DATE]
 #                       [--rate N] [--test] [--json]
 #   board apikey request --name N --by WHO [--scopes a,b] [--expires 90d|DATE] [--json]
@@ -693,9 +699,19 @@ cmd_ls() {
         (if .pending then ((.pending.tool_name // "?") + ": " + ((.pending.summary // "") | gsub("[\t\n]"; " ") | .[0:40])) else "-" end),
         (if .remote_url then "yes" else "-" end), (.cwd // "-") ] | map(safe) | @tsv' "$f"
   } | column -t -s $'\t'
-  # an FYI for the owner (owner-call --fyi) is no decision waiting
-  local n; n="$(jq '[.decisions[] | select(.status == "pending" and ((.kind == "owner_call" and .fyi == true) | not))] | length' "$f")"
-  [ "$n" -gt 0 ] && echo && echo "$n pending decision(s) — see: board decisions --status pending"
+  # an FYI for the owner (owner-call --fyi) is no decision waiting: counted on its own, like the page
+  local n oc fyi; read -r n oc fyi < <(jq -r '[.decisions[] | select(.status == "pending")]
+    | [([.[] | select((.kind == "owner_call" and .fyi == true) | not)] | length),
+       ([.[] | select(.kind == "owner_call" and .fyi != true)] | length),
+       ([.[] | select(.kind == "owner_call" and .fyi == true)] | length)] | @tsv' "$f")
+  if [ "${n:-0}" -gt 0 ] || [ "${fyi:-0}" -gt 0 ]; then
+    echo
+    [ "${n:-0}" -gt 0 ] && echo "$n pending decision(s)$([ "${oc:-0}" -gt 0 ] && echo " (of which $oc owner's call(s))") — see: board decisions --status pending"
+    [ "${fyi:-0}" -gt 0 ] && echo "$fyi FYI for the owner (no decision; the owner marks them noted)"
+    # a hint only (lib/owner_call.py stale_hint): every time the card mentions has passed
+    local st; st="$(python3 "$REPO/lib/owner_call.py" stale 2>/dev/null | jq '[.[] | select(.latest)] | length' 2>/dev/null)"
+    [ "${st:-0}" -gt 0 ] && echo "$st may be out of date (every time they mention has passed)"
+  fi
   if [ "$(jq '.limit != null' "$f")" = true ]; then
     echo; echo "USAGE LIMIT ACTIVE — $(python3 "$REPO/lib/limit.py" show | head -1)"
   fi
@@ -860,12 +876,19 @@ cmd_decisions() {
   done
   local files=("$BOARD_HOME"/decisions/*.json)
   [ -e "${files[0]}" ] || { [ "$json" = 1 ] && echo "[]"; return 0; }
-  local all
+  local all stale
   all="$(jq -s --arg s "$status" '[ .[] | select($s == "" or .status == $s) ] | sort_by(.created_at)' "${files[@]}")"
   if [ "$json" = 1 ]; then echo "$all"; return 0; fi
+  # STALE, a hint only (lib/owner_call.py stale_hint): ⌛ MM-DD HH:MM when every time an open owner's
+  # call mentions has passed (the latest), "Nd" when it mentions none and has waited N days
+  stale="$(python3 "$REPO/lib/owner_call.py" stale 2>/dev/null)" || stale='{}'
+  jq -e 'type == "object"' >/dev/null 2>&1 <<<"$stale" || stale='{}'
   {
-    printf 'ID\tKIND\tFROM\tSTATUS\tGATE\tANSWER\tQUESTION\n'
-    jq -r "$JQ_SAFE"'.[] | [ .id, .kind, (.from // "-"), .status,
+    printf 'ID\tKIND\tFROM\tSTATUS\tSTALE\tGATE\tANSWER\tQUESTION\n'
+    jq -r --argjson stale "$stale" "$JQ_SAFE"'.[] | [ .id, (.kind + (if .kind == "owner_call" and .fyi == true then "/fyi" else "" end)),
+      (.from // "-"), .status,
+      ($stale[.id] as $h | if $h == null then "-" elif $h.latest then ("⌛" + ($h.latest / 1000 | localtime | strftime("%m-%d %H:%M")))
+        else "\($h.waited_days)d" end),
       (if .gate then ((.stage // "?") + "/" + .gate) else "-" end), (.answer // "-"),
       ((if .kind == "permission" then ((.tool_name // "?") + ": " + (.summary // "")) else .question end)
         | gsub("[\t\n]"; " ") | .[0:60]) ] | map(safe) | @tsv' <<<"$all"
@@ -1218,6 +1241,12 @@ cmd_answer() {
   # interleave and whoever comes first wins. Without flock, `board advise` can't run at all.
   if command -v flock >/dev/null 2>&1; then lock_board; fi
   local cur; cur="$(jq -r '.status' "$f")"
+  # Again under the lock: an owner's call turned into a notice meanwhile (lib/owner_call.py
+  # downgrade holds this same lock) takes no answer either.
+  if [ "$(jq -r '(.kind == "owner_call") and (.fyi == true)' "$f")" = true ]; then
+    echo "board answer: $id became an FYI for the owner, not a decision: mark it noted (board answer $id --noted --by WHO); nothing recorded" >&2
+    exit 2
+  fi
   # A committee decision is final, relayed or not: it is relayed as it is, and the owner reviews it
   # afterwards. Checked before the status, so a late answer after the relay says so too.
   if [ "$(jq -r '.answered_by // empty' "$f")" = committee ]; then

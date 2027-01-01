@@ -188,14 +188,18 @@ def load_record(home, did):
 
 def frozen_why(rec, dec, away_rec):
     """None while the advice is open, else why it is frozen (decided: the committee's consensus
-    became the decision, lib/committee.py; answered, owner_back, away_changed)."""
+    became the decision, lib/committee.py; answered, owner_back, away_changed; downgraded: the
+    owner's call became a notice, lib/owner_call.py downgrade)."""
     if rec.get("frozen_reason") == "decided" and isinstance(dec, dict) and dec.get("answered_by") == "committee":
         return "decided"
     if not isinstance(dec, dict) or dec.get("status") not in OPEN_STATUSES:
         return "answered"
+    if dec.get("kind") == "owner_call" and dec.get("fyi") is True:
+        # turned into a notice (lib/owner_call.py downgrade): no decision will be made
+        return "downgraded"
     if rec.get("status") == "frozen":
-        return rec.get("frozen_reason") if rec.get("frozen_reason") in ("owner_back", "away_changed", "answered") \
-            else "owner_back"
+        return rec.get("frozen_reason") if rec.get("frozen_reason") in ("owner_back", "away_changed", "answered",
+                                                                        "downgraded") else "owner_back"
     if away_rec is None:
         return "owner_back"
     if _ms((rec.get("away") or {}).get("since")) != _ms(away_rec.get("since")):

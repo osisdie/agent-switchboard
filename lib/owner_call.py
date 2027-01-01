@@ -8,7 +8,9 @@ owner-call <id>` (create below) instead:
 
   - creates a pending decision of kind "owner_call" linked to the message (`message_id`), `from`
     the asker (their label, never a session code: it is never relayed as a [BOARD decision]), with
-    options (default OPTIONS). The operator's note and the asker's words are kept apart
+    options (default OPTIONS: I'll handle it myself / A session handled it — noted / Pass it to a
+    session / Decline (say why), stored in English, shown translated on the page; a card keeps its
+    own, so an older card's "I'll handle it" stays). The operator's note and the asker's words are kept apart
     (request.note, request.excerpt) and labelled in `context`: the asker's words come last, marked
     untrusted, inside «…» with their own quotes neutralised. It shows in the board's decisions list
     like any board ask, and alerts the owner through the usual decision alert (lib/notify.py
@@ -29,7 +31,9 @@ decision (lib/committee.py) happens only when the owner opted in, with the advis
 the asking session, and a red line (--red-line) or a production gate (--gate production) only when
 the owner also let the committee decide red lines. Without an advisor session the committee never
 decides it: it waits for the owner. The committee decides only by an OPTION on the decision's
-`committee_options` allowlist (default COMMITTEE_OPTIONS, never a decline; with custom --option
+`committee_options` allowlist (default COMMITTEE_OPTIONS, named: A session handled it — noted and
+Pass it to a session; never "I'll handle it myself", which nobody would act on while the owner is
+away, and never a decline; with custom --option
 only what --committee-option names, else nothing): a free-text recommendation never decides an
 owner's call (lib/committee.py evaluate: owner_call_needs_option, owner_call_option_not_allowed;
 DECLINE_RE is only a backstop). Declining stays the owner's.
@@ -59,14 +63,35 @@ approver, as for the board's other owner-only controls): the committee and sessi
 never note (`board answer ... --noted` is refused under a Claude Code session, exit 4; board-serve
 refuses a loopback client that runs under one), and lib/committee.py never decides it.
 
+Decision or FYI, said every time: `owner-call` takes --decision or --fyi (neither: exit 2). A
+decision on a thread a session already replied in (replied_by: a session's reply row, never the
+operator's, a notice or a follow-up) needs a note saying what the owner must decide (bad_note
+otherwise; the CLI also prints "<CODE> already replied; use --fyi ..."); the card keeps
+request.replied_by and the page shows "<CODE> replied in the thread".
+
+Downgrade (downgrade, below): an open decision that turns out to be an FYI becomes one: fyi true,
+no options, no advisor, what it had kept in `downgraded`; its advice frozen ("downgraded"), the
+message's owner_call.fyi true, a BOARD note ("owner_downgraded"), audited ("owner-call-downgrade");
+its escalating alert drops to info on the next collect. Not an answer: still pending until noted.
+The operator (`board message owner-call-fyi`) or the owner (that, or the page) only.
+
+May be out of date (due_dates, stale_hint, below): the times a card's text names, counted from
+when its message was written (request.message_at), stored as request.dates; when all have passed
+the board shows a hint. It never closes, answers or alerts.
+
 CLI (bin/board message owner-call ...):
-  messages.py owner-call MSG_ID --by WHO [--option X]... [--note-file F] [--advisor CODE]
-                         [--gate production] [--red-line] [--fyi]
+  messages.py owner-call MSG_ID --by WHO (--decision | --fyi) [--option X]... [--note-file F]
+                         [--advisor CODE] [--gate production] [--red-line]
                                   prints the decision id (an open one for the message is reused)
+  messages.py owner-call-fyi ID [ID...] --by WHO --reason TEXT
+                                  the operator or the owner: decisions become notices; one line
+                                  per id ("<id> downgraded" or "<id> <error>: <why>"); exit 0 all,
+                                  1 some failed, 2 usage, 4 anyone else
   owner_call.py noted ID [ID...] --by WHO     (bin/board answer ID [ID...] --noted --by WHO)
                                   the owner marks open owner's calls noted; one line per id
                                   ("<id> noted" or "<id> <error>: <why>"); exit 0 all noted, 1 some
                                   failed, 2 usage, 4 not an owner or under a Claude Code session
+  owner_call.py stale             internal (bin/board): {decision id: stale_hint} as JSON
 """
 import json
 import os
@@ -82,7 +107,14 @@ import messages  # noqa: E402
 
 KIND = "owner_call"
 OPTIONS = list(messages.OWNER_CALL_OPTIONS)
-COMMITTEE_OPTIONS = OPTIONS[:2]      # what the committee may pick by default: never the decline
+# What the committee may pick by default, named (never by position): "A session handled it — noted"
+# and "Pass it to a session". Never "I'll handle it myself" (picked by the committee, nobody would
+# act: the owner is away) and never the decline.
+COMMITTEE_OPTIONS = ["A session handled it — noted", "Pass it to a session"]
+assert all(o in OPTIONS for o in COMMITTEE_OPTIONS)
+# Options of cards made before the four defaults: each card keeps its own (never rewritten); the
+# page only shows them differently (artifact/board.html LEGACY_LABELS).
+LEGACY_OPTIONS = ("I'll handle it",)
 MAX_OPTIONS = 6
 MAX_OPTION = 80
 MAX_NOTE = 1000
@@ -187,6 +219,34 @@ def _advisor(home, rec, cfg, advisor):
     return None
 
 
+def replied_by(home, mid):
+    """The sessions that already replied in message MID's thread: the `from` of every stored reply
+    row that is a session's (a session code, not the operator's: BOARD or operator.json's
+    operator_session), never a BOARD notice, a canned reply, a follow-up or the local desk's answer.
+    In the order they first replied, at most 8. [] when there is none or the thread can't be read."""
+    if not isinstance(mid, str) or not messages.MSG_ID_RE.fullmatch(mid):
+        return []
+    try:
+        import committee  # noqa: WPS433
+        ops = {c.casefold() for c in committee.operator_codes(home)}
+    except Exception:  # noqa: BLE001 - the usual operator code all the same
+        ops = {"board"}
+    out = []
+    for r in messages._replies(home, mid):  # noqa: SLF001
+        frm = r.get("from")
+        if r.get("notice") or r.get("canned") or r.get("kind") == "followup" or r.get("local_model") \
+                or not isinstance(frm, str) or not CODE_RE.fullmatch(frm) or fleet.is_reserved(frm) \
+                or frm.casefold() in ops or frm.casefold() in ("cli", "local"):
+            continue
+        if frm not in out:
+            out.append(frm)
+    return out[:8]
+
+
+NOTE_REPLIED = ("%s already replied in the thread: a decision then needs --note-file saying what the owner must "
+                "decide (use --fyi if the owner only needs to know)")
+
+
 def _committee_on(home):
     try:
         import committee  # noqa: WPS433
@@ -285,6 +345,11 @@ def _create(home, mid, by, options, note, advisor, production, red_line, cfg, co
                                     "never a decline, each once")
     if note is not None and (not isinstance(note, str) or len(note) > MAX_NOTE):
         raise messages.MessageError("bad_note", "the note is at most %d characters" % MAX_NOTE)
+    # a session already answered in the thread: a decision must say what is left for the owner
+    # (most such calls only need the owner to know: --fyi)
+    answered = [] if fyi else replied_by(home, mid)
+    if answered and not (note and note.strip()):
+        raise messages.MessageError("bad_note", NOTE_REPLIED % ", ".join(answered))
     code = None if fyi else _advisor(home, rec, cfg, advisor)
     import away  # noqa: WPS433
     is_away = away.away_record(home) is not None
@@ -294,6 +359,8 @@ def _create(home, mid, by, options, note, advisor, production, red_line, cfg, co
     clean = messages.defang
     op_note = clean(guard.scrub(re.sub(r"\s+", " ", note).strip())) if note and note.strip() else ""
     words = untrusted(rec.get("body"))
+    # the message's own time: its "明天前" and its past dates are read from when it was written
+    msg_at = min(_ms(rec.get("created_at")) or now, now)
     # the operator's note first, the asker's words last, labelled and fenced: nothing in them can
     # read as the operator's or the board's
     ctx = ("Operator's note: %s " % op_note) if op_note else ""
@@ -309,8 +376,9 @@ def _create(home, mid, by, options, note, advisor, production, red_line, cfg, co
         "status": "pending", "answer": None, "answered_by": None, "answered_at": None, "relayed_at": None,
         "created_at": now, "message_id": mid,
         "request": dict({"kind": KIND, "message_id": mid, "asker": who, "by": by, "at": now, "away": is_away,
-                         "excerpt": words}, **({"note": op_note} if op_note else {}),
-                        **({"fyi": True} if fyi else {}))},
+                         "excerpt": words, "message_at": msg_at, "dates": due_dates(op_note + " \n " + words, msg_at)},
+                        **({"note": op_note} if op_note else {}), **({"fyi": True} if fyi else {}),
+                        **({"replied_by": answered} if answered else {}))},
         **({"fyi": True} if fyi else {}), **({"advisor": code} if code else {}), **({"gate": "production"} if production else {}),
         **({"red_line": True} if red_line else {})))
     path = _dec_path(home, did)
@@ -427,6 +495,169 @@ def _settle(home, path, cfg, now):
     return d.get("id"), result
 
 
+# ------------------------------------------------------------------ "may be out of date": a hint only
+# The dates a card's text names (the operator's note and the asker's words), so the board can say
+# "every time it mentions has passed". Only a hint: it never closes, answers or re-alerts a card.
+# When unsure, no date: a wrong "out of date" hides a live request, a missing one costs nothing.
+_WEEKDAY = r"(?:\s*[（(][一二三四五六日天][)）])?"
+_CLOCK = r"(?:\s*(上午|下午|晚上|早上|中午)?\s*([01]?\d|2[0-3])[:：]([0-5]\d))?"
+_UNTIL = r"(?:\s*(?:到|至|~|～|–|—|-)\s*(?:(上午|下午|晚上|早上|中午)\s*)?([01]?\d|2[0-3])[:：]([0-5]\d))?"
+# the day: no ASCII letter, digit or underscore right after it, nor a separator and a digit ("1/2/3",
+# "12-30-1"); a Chinese character may follow ("12/30前")
+DATE_RE = re.compile(r"(?:((?:19|20)\d\d)[-/.])?(1[0-2]|0?[1-9])[-/](3[01]|[12]\d|0?[1-9])"
+                     r"(?![0-9A-Za-z_]|[-/.:][0-9])" + _WEEKDAY + _CLOCK + _UNTIL)
+# 今天 / 明天 (today / tomorrow) count only as a deadline: "今天 17:00 前", "明天前", "by today 17:00";
+# never "今天起" (from today on), "今天看" (look at it today), "今天前往" (going today) or "今天之前的"
+# (what came before today)
+REL_RE = re.compile(r"(今天|今日|明天|明日)\s*(?:(上午|下午|晚上|早上|中午)?\s*([01]?\d|2[0-3])[:：]([0-5]\d))?"
+                    r"\s*(?:之前|以前|前(?![往進进面後后端台天夕一])|為止|为止|截止)(?!的)"
+                    r"|\b(?:by|before)\s+(today|tomorrow)(?:\s+(?:at\s+)?([01]?\d|2[0-3]):([0-5]\d))?\b"
+                    r"|\b(today|tomorrow)\s+(?:by|before)\s+([01]?\d|2[0-3]):([0-5]\d)\b", re.I)
+# English words after which a date still reads as one ("due 12/30", "Friday 12/30"); after any other
+# word ("merge-gate 1/2", "reduced to 1/2", "step 3/4") it is taken as a count or a fraction: no date
+DATE_WORDS = {"by", "due", "until", "till", "before", "deadline", "eta", "closes", "ends", "starts", "expires", "monday", "tuesday", "wednesday", "thursday",
+              "friday", "saturday", "sunday", "mon", "tue", "wed", "thu", "fri", "sat", "sun"}
+# Chinese words after which M/D is a ratio or a count ("進度 3/4", "第 1/2 階段"); not 約 ("約 1/5 上線")
+RATIO_RE = re.compile(r"(?:進度|进度|完成度|比例|比率|共|第|佔|占|得分|分數|分数|票數|票数|通過|通过|剩|剩下)\s*$")
+# after "by" a bare M/D must end the phrase ("by 12/30.", "by 12/30 前") or go on with a time or a
+# weekday ("by 12/30 at 17:00", "by 12/30 (Fri)", "by 1/2 下班前"): "by 1/2 的 reviewers" is a share
+BY_END_RE = re.compile(r"\s*(?:$|[.,;:!?)\]，。；：！？）」』]|之前|以前|前|截止|為止|为止"
+                       r"|at\b|\(|（|下班|中午|晚上|下午|上午)")
+DATE_MIN_DAYS, DATE_MAX_DAYS = -60, 300     # the year: the one that puts the date closest to the message
+
+
+def _clock(word, hour, minute):
+    """(hour, minute) in 24-hour time: 下午 / 晚上 / 中午 1-11 add 12; 晚上 12 is the end of that day."""
+    if word == "晚上" and hour == 12:
+        return 23, 59
+    if word in ("下午", "晚上", "中午") and hour < 12:
+        return hour + 12, minute
+    return hour, minute
+
+
+def _not_a_date(text, m, year=False, bare=False):
+    """Is the DATE_RE match M no date? Right after a letter, digit, hyphen, slash, dot, colon or "="
+    ("v1/2", "a-1/2", "x=1/2", "x = 1/2"); after a ratio word ("進度 3/4"); or, without a year
+    ("2027-01-05" is a date after any word), after an English word that is not a date word
+    ("merge-gate 1/2", "reduced to 1/2"); after "by", a BARE one (no time, no weekday) that does
+    not end the phrase ("by 1/2 的 reviewers")."""
+    start = m.start()
+    before = text[max(0, start - 40):start]
+    if before and (re.search(r"[0-9A-Za-z_/.:=＝\-]$", before) or re.search(r"[=＝]\s*$", before)):
+        return True
+    if RATIO_RE.search(before):
+        return True
+    if year:
+        return False
+    w = re.search(r"([A-Za-z][\w-]*)[ \t]$", before)
+    if not w:
+        return False
+    word = w.group(1).lower()
+    if word not in DATE_WORDS:
+        return True
+    return word == "by" and bare and not BY_END_RE.match(text, m.end())
+
+
+MESSAGE_MAX_AGE_MS = 60 * 86400000     # a message at most this much older than its card
+
+
+def message_ms(d):
+    """When the card's message was written: request.message_at, else the time in its message id
+    (m-<ms>-…), else the card's own created_at. Held within [created_at - 60 days, created_at]
+    when the card's created_at is known (a wrong or odd id never moves the base far)."""
+    req = d.get("request") if isinstance(d.get("request"), dict) else {}
+    created = _ms(d.get("created_at"))
+    at = req.get("message_at")
+    v = None
+    if isinstance(at, int) and not isinstance(at, bool) and at > 0:
+        v = at
+    else:
+        mm = re.fullmatch(r"m-([0-9]{10,16})-[a-z0-9]+", str(d.get("message_id") or req.get("message_id") or ""))
+        if mm:
+            v = int(mm.group(1))
+            v = v if v >= 10 ** 12 else v * 1000
+    if v is None:
+        return created
+    if created > 0:
+        v = max(created - MESSAGE_MAX_AGE_MS, min(v, created))
+    return v
+
+
+def due_dates(text, base_ms):
+    """The times TEXT names (epoch ms, sorted, at most 20) that were still ahead at BASE_MS (when the
+    message was written; the card's creation when that is unknown): M/D, M-D or YYYY-MM-DD (also
+    with / or .), optionally a weekday such as （一） and HH:MM or "HH:MM 到 HH:MM" (the end counts;
+    下午 / 晚上 / 中午 are 24-hour, 晚上 12:00 is 23:59); a date without a time counts as 23:59 that
+    day. The year is the one closest to BASE_MS (within -60 to +300 days). A date already past at
+    BASE_MS is background ("12-16 已加好") and never counts. 今天 / 明天 (relative to BASE_MS) count
+    only in a deadline phrase ("今天 17:00 前"; never "今天起", "今天看", "今天之前的"). When unsure, no
+    date (_not_a_date). Local time. Pure: no I/O."""
+    import datetime as dt  # noqa: WPS433
+    if not isinstance(text, str) or not text or not isinstance(base_ms, int) or base_ms <= 0:
+        return []
+    created = dt.datetime.fromtimestamp(base_ms / 1000)
+    out = set()
+    for m in DATE_RE.finditer(text):
+        y, mo, d, w1, h1, m1, w2, h2, m2 = m.groups()
+        bare = not h1 and not re.search(r"[（(]", m.group(0))
+        if _not_a_date(text, m, year=bool(y), bare=bare):
+            continue
+        best = None
+        for yy in ([int(y)] if y else [created.year - 1, created.year, created.year + 1]):
+            try:
+                base = dt.datetime(yy, int(mo), int(d))
+            except ValueError:
+                continue
+            delta = (base.date() - created.date()).days
+            if DATE_MIN_DAYS <= delta <= DATE_MAX_DAYS and (best is None or abs(delta) < abs((best.date() - created.date()).days)):
+                best = base
+        if best is None:
+            continue
+        if h2:
+            hh, mi = _clock(w2 or w1, int(h2), int(m2))
+        elif h1:
+            hh, mi = _clock(w1, int(h1), int(m1))
+        else:
+            hh, mi = 23, 59
+        out.add(best.replace(hour=hh, minute=mi))
+    for m in REL_RE.finditer(text):
+        g = m.groups()
+        word, w, hh, mm = (g[0], g[1], g[2], g[3]) if g[0] else (g[4], None, g[5], g[6]) if g[4] \
+            else (g[7], None, g[8], g[9])
+        day = created.date() + dt.timedelta(days=1 if word.lower() in ("明天", "明日", "tomorrow") else 0)
+        t = dt.time(*_clock(w, int(hh), int(mm))) if hh else dt.time(23, 59)
+        out.add(dt.datetime.combine(day, t))
+    ms = sorted({int(e.timestamp() * 1000) for e in out})
+    return [x for x in ms if x > base_ms][:20]
+
+
+STALE_DAYS = 3      # an undated card this old shows "waiting N days" (weaker than "may be out of date")
+
+
+def card_dates(d):
+    """The card's request.dates (written when it was made), else computed the same way for a card
+    made before they were stored (from its message's time: message_ms)."""
+    req = d.get("request") if isinstance(d.get("request"), dict) else {}
+    ds = req.get("dates")
+    if isinstance(ds, list) and all(isinstance(x, int) and not isinstance(x, bool) for x in ds):
+        return ds
+    return due_dates(str(req.get("note") or "") + " \n " + str(req.get("excerpt") or ""), message_ms(d))
+
+
+def stale_hint(d, now):
+    """For an open owner's call: {"latest": ms} when every time its text names has passed (the
+    latest of them), else {"waited_days": n} when it names none and is older than STALE_DAYS, else
+    None. A hint only."""
+    if not isinstance(d, dict) or d.get("kind") != KIND or d.get("status") not in OPEN:
+        return None
+    ds = card_dates(d)
+    if ds:
+        return {"latest": max(ds)} if max(ds) < now else None
+    made = _ms(d.get("created_at"))
+    days = (now - made) // 86400000 if made else 0
+    return {"waited_days": int(days)} if days > STALE_DAYS else None
+
+
 # ------------------------------------------------------------------ noted: the owner has seen it
 class NotedError(Exception):
     def __init__(self, code, detail):
@@ -521,11 +752,163 @@ def note_many(home, ids, by, cfg=None):
     return out
 
 
+# ------------------------------------------------------------------ downgrade: a decision becomes a notice
+NOTE_DOWNGRADED = "Turned into a notice for the owner; there will be no decision. This is not an answer."
+MAX_REASON = 300
+
+
+def clean_reason(reason):
+    """The one-line reason for a downgrade: whitespace runs become one space, at most MAX_REASON
+    characters, scrubbed and defanged ("" when none). NotedError bad_reason when too long."""
+    if reason is None:
+        return ""
+    if not isinstance(reason, str):
+        raise NotedError("bad_reason", "the reason is one line of text")
+    r = re.sub(r"\s+", " ", reason).strip()
+    if len(r) > MAX_REASON:
+        raise NotedError("bad_reason", "the reason is at most %d characters" % MAX_REASON)
+    return messages.defang(guard.scrub(r))
+
+
+def downgrade(home, did, by, reason="", now=None):
+    """The open decision DID becomes a notice for the owner (FYI): no decision will be made. The
+    operator (by process ancestry) or the owner only: the callers check that (`board message
+    owner-call-fyi`, board-serve's POST /api/decisions/<id>/fyi). Preconditions: an owner_call,
+    pending, not already an FYI, not a production gate, not a red line. It is NOT an answer: the
+    answer stays null and the status pending, so the owner still marks it noted to close it.
+      In this order (as note(): a write that fails half-way leaves it a pending decision and a
+      second run finishes it):
+      - the thread a BOARD note (notice "owner_downgraded"; once per decision), the message's
+        owner_call fyi true (and downgraded_at);
+      - the decision: fyi true, options and committee_options emptied, no advisor; what it had
+        (options, committee_options, advisor) and by, at, reason are kept in `downgraded`;
+      - its committee advice, if open, freezes (frozen_reason "downgraded", lib/advice.py);
+      - audited ("owner-call-downgrade");
+      - its escalating alert drops to one info notice on the next collect (lib/notify.py).
+    Undo: `board message owner-call <msg> --decision` again (the decision replaces the FYI).
+    The same locks as note(): consensus.lock, then the message's thread lock. Returns "downgraded"
+    or "message_gone". Raises NotedError: bad_id, bad_reason, not_found, not_owner_call, already_fyi,
+    gone (not pending), production, red_line, busy."""
+    if not isinstance(did, str) or not ID_RE.fullmatch(did):
+        raise NotedError("bad_id", "not a decision id")
+    why = clean_reason(reason)
+    import committee  # noqa: WPS433 - the lock `board answer`, the sweep and the committee hold
+    try:
+        with committee.locked(home, wait_s=10.0):
+            with messages.thread_lock(home, _read(_dec_path(home, did)).get("message_id")):
+                return _downgrade(home, did, by, why, now)
+    except TimeoutError:
+        raise NotedError("busy", "another away/consensus change holds the lock; try again") from None
+    except messages.MessageError as exc:
+        if exc.code != "busy":
+            raise
+        raise NotedError("busy", "the message's thread is being written; try again") from None
+
+
+def _downgrade(home, did, by, why, now):
+    path = _dec_path(home, did)
+    if not os.path.exists(path):
+        raise NotedError("not_found", "no such decision")
+    d = _read(path)
+    if d.get("kind") != KIND:
+        raise NotedError("not_owner_call", "only an owner's call can become a notice")
+    if d.get("fyi") is True:
+        raise NotedError("already_fyi", "it is already a notice for the owner")
+    if d.get("status") != "pending":
+        raise NotedError("gone", "the owner's call is %s, not pending" % d.get("status"))
+    if fleet.is_production(d):
+        raise NotedError("production", "a production gate stays a decision")
+    if d.get("red_line") is True:
+        raise NotedError("red_line", "a red line stays a decision")
+    now_ = messages.now_ms() if now is None else now
+    mid = d.get("message_id")
+    # The thread and the message first, the decision after them (as note()): a write that fails
+    # half-way leaves the decision pending and not an FYI, so running it again finishes the job (the
+    # thread note is written once: _downgrade_notice).
+    rec = messages.read(home, mid) if isinstance(mid, str) and messages.MSG_ID_RE.fullmatch(mid) else None
+    result = "downgraded"
+    if rec is not None:
+        _downgrade_notice(home, mid, did, now_)
+        oc = rec.get("owner_call") if isinstance(rec.get("owner_call"), dict) else {}
+        if oc.get("decision") == did and not (oc.get("fyi") is True and oc.get("downgraded_at")):
+            rec["owner_call"] = dict(oc, fyi=True, downgraded_at=now_)
+            messages._write(messages.path_of(home, mid), rec)  # noqa: SLF001
+    else:
+        result = "message_gone"
+    d["downgraded"] = dict({"options": list(d.get("options") or []),
+                            "committee_options": list(d.get("committee_options") or []),
+                            "by": by, "at": now_, "reason": why},
+                           **({"advisor": d["advisor"]} if d.get("advisor") else {}))
+    d.pop("advisor", None)
+    d.update({"fyi": True, "options": [], "committee_options": [], "updated_at": now_})
+    if isinstance(d.get("request"), dict):
+        d["request"]["fyi"] = True
+    messages._write(path, d)  # noqa: SLF001
+    # after the decision: advice.frozen_why already reads "downgraded" off the decision itself, so a
+    # failure here leaves nothing open
+    _freeze_advice(home, did, now_)
+    messages.audit(home, {"type": "message", "action": "owner-call-downgrade", "id": mid, "decision": did, "by": by,
+                          "reason": why, **({"result": result} if result != "downgraded" else {})})
+    return result
+
+
+def _downgrade_notice(home, mid, did, now):
+    """The thread's BOARD note for a downgrade, once per decision (a retry after a failed write
+    never adds a second)."""
+    for r in messages._replies(home, mid):  # noqa: SLF001
+        if r.get("notice") == "owner_downgraded" and (r.get("args") or {}).get("decision") == did:
+            return
+    messages.notice(home, mid, "owner_downgraded", NOTE_DOWNGRADED, {"decision": did}, now=now)
+
+
+def _freeze_advice(home, did, now):
+    """Open committee advice on a downgraded call freezes (frozen_reason "downgraded"), as bin/board
+    freezes it on `away off`; logged like its freezes."""
+    rec = advice.load_record(home, did)
+    if rec is None or rec.get("status") != "open":
+        return
+    rec.update({"status": "frozen", "frozen_reason": "downgraded", "frozen_at": now, "updated_at": now})
+    messages._write(os.path.join(home, advice.DIR, did + ".json"), rec)  # noqa: SLF001
+    messages.audit(home, {"ts": now, "type": "advice", "action": "freeze", "id": did, "reason": "downgraded"})
+
+
+def downgrade_many(home, ids, by, reason=""):
+    """Several at once: [(id, "downgraded"|"message_gone"|error code, detail)], each on its own."""
+    out = []
+    for did in ids:
+        try:
+            out.append((did, downgrade(home, did, by, reason), ""))
+        except NotedError as exc:
+            out.append((did, exc.code, exc.detail))
+    return out
+
+
 NOTED_USAGE = "usage: board answer ID [ID...] --noted --by WHO   (owners only: seen, no decision)"
+
+
+def stale_map(home, now=None):
+    """{decision id: stale_hint} for every open owner's call that has one (`board decisions`' STALE
+    column, `board ls`' "may be out of date" line)."""
+    now_ = advice.now_ms() if now is None else now
+    out = {}
+    ddir = os.path.join(home, "decisions")
+    try:
+        names = sorted(n for n in os.listdir(ddir) if n.endswith(".json"))
+    except OSError:
+        return out
+    for name in names:
+        d = _read(os.path.join(ddir, name))
+        hint = stale_hint(d, now_) if isinstance(d.get("id"), str) and ID_RE.fullmatch(d["id"]) else None
+        if hint:
+            out[d["id"]] = hint
+    return out
 
 
 def main(argv):
     args = argv[1:]
+    if args[:1] == ["stale"]:       # internal (bin/board): the hints as one JSON object
+        print(json.dumps(stale_map(fleet.board_home()), sort_keys=True))
+        return 0
     if not args or args[0] != "noted" or "-h" in args or "--help" in args:
         sys.stderr.write(NOTED_USAGE + "\n")
         return 0 if args and ("-h" in args or "--help" in args) else 2
