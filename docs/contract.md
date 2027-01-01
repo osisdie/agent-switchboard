@@ -2226,8 +2226,8 @@ checked by `guard.screen_answer` is the stored text; a card keeps its own option
 option)" with a tooltip), context ("Operator's
 note: …" first, then "Asker's words (untrusted, message <id>): «…»" with every quote mark inside
 turned into `'`; scrubbed and defanged), status: "pending", message_id, request: {kind,
-message_id, asker, by, at, away, excerpt, dates, note?, replied_by?}, advisor?, gate?: "production",
-red_line?}` (`dates`: see "May be out of date" below); sets
+message_id, asker, by, at, away, excerpt, message_at, dates, note?, replied_by?}, advisor?, gate?: "production",
+red_line?}` (`message_at`: when the message was written; `dates`: see "May be out of date" below); sets
 the message to `status: "awaiting_owner"` with `owner_call: {decision, at, by, away, state:
 "pending", prior}`; writes a BOARD thread note (`notice: "owner_call"`, "Waiting for the owner's
 decision <id>."; while the owner is away `notice: "owner_call_away"`, "The owner is away. Your
@@ -2354,22 +2354,27 @@ board message owner-call-fyi <decisionId>... --by WHO --reason "<one line>"   # 
 POST /api/decisions/<id>/fyi {"confirm": "fyi", "reason"?: "..."}            # the page: "Make it a notice"
 ```
 
-Who: the operator (by process ancestry, `operator_guard`: never a claimed `--by`) or the owner
+Who: the operator (by process ancestry, `operator_guard`: never a claimed `--by`; its `--by` must be
+one of its own codes, `committee.operator_codes`, recorded as configured: a `board:`/`cli:` id, an
+email or another session's code is exit 2 `bad_by`) or the owner
 (`owner_call.owner_of`: the owner's terminal with `--by` an owner, recorded `cli:<id>`; board-serve
 for an owner, `board:<id>`, refusing a loopback client under a Claude Code session with 403
 `agent_session`). Anyone else: exit 4 / 403 `not_owner`, audited. Advisors never do it: a session
 that thinks a card is only an FYI says so in its advice. Preconditions: `kind: "owner_call"`, status
 `pending`, not `fyi`, not a production gate, not `red_line` (else `already_fyi`, `gone`,
-`production`, `red_line`; `not_found`, `not_owner_call`, `bad_reason` (over 300 characters), `busy`).
+`production`, `red_line`; `not_found`, `not_owner_call`, `bad_reason` (over 300 characters; the CLI's
+`--reason` is also required non-empty, exit 2), `busy`).
 `owner_call.downgrade` takes the locks `note` takes (`consensus.lock`, then the thread lock) and
 sets `fyi: true` (also `request.fyi`), `options: []`, `committee_options: []`, no `advisor`, keeping
 what it had in `downgraded: {options, committee_options, advisor?, by, at, reason}` (served as
-`downgraded: {by: "operator"|"owner", at, reason}`, never the options or an id); freezes open
-committee advice (`frozen_reason: "downgraded"`; `advice.frozen_why` also reports it for a record
-written before); sets the message's `owner_call.fyi: true` (and `downgraded_at`); writes a BOARD
-thread note (`notice: "owner_downgraded"`, "Turned into a notice for the owner; there will be no
-decision. This is not an answer.", `args: {decision}`); audits `{type: "message", action:
-"owner-call-downgrade", id, decision, by, reason}`. **It is not an answer**: `answer` stays `null`
+`downgraded: {by: "operator"|"owner", at, reason}`, never the options or an id). The order (as
+`note`): first the BOARD thread note (`notice: "owner_downgraded"`, "Turned into a notice for the
+owner; there will be no decision. This is not an answer.", `args: {decision}`; written once per
+decision) and the message's `owner_call.fyi: true` (and `downgraded_at`), then the decision, then
+freezing open committee advice (`frozen_reason: "downgraded"`; `advice.frozen_why` also reports it
+from the decision itself), then the audit `{type: "message", action: "owner-call-downgrade", id,
+decision, by, reason}`. A write that fails half-way leaves the card a pending decision, so running
+it again finishes the job without a second thread note. **It is not an answer**: `answer` stays `null`
 and the status `pending`, so the card waits under "For your information" until the owner marks it
 noted; `board answer` and the committee refuse it like any FYI. Its escalating `decision:<id>` alert
 becomes the FYI's one info notice on the next collect (lib/notify.py: level info, never escalating
@@ -2377,16 +2382,20 @@ or repeating, acked `auto`). CLI output: one line per id (`<id> downgraded` or `
 exit 0 all, 1 some failed, 2 usage, 4 refused. Undo: `owner-call <msgId> --decision` again (the
 decision replaces the FYI, as above).
 
-**May be out of date (a hint only).** `owner_call.due_dates(text, created_ms)` (pure) reads the
-operator's note and the asker's words: M/D, M-D or YYYY-MM-DD (also `/` or `.`), optionally a weekday
-such as （一） and `HH:MM` or `HH:MM 到 HH:MM` (the end counts; 下午 / 晚上 are 24-hour); a date
-without a time is 23:59 that day; the year is the one closest to the card (-60 to +300 days); only
-times still ahead when the card was made count (an earlier date is background, "12-16 已加好");
-今天 / 明天 count only in a deadline phrase ("今天 17:00 前", "明天前"; never "今天起", "今天看");
-a match right after a letter, digit, hyphen, slash, dot or colon, or (without a year) right after an
-English word that is not a date word ("merge-gate 1/2", "step 3/4"; "due 12/30", "Friday 12/30"
-count) is no date; when unsure, no date. `create` stores them as `request.dates` (epoch ms); an older
-card gets them computed the same way when read. `decision_row` serves `stale_hint` on an open owner's
+**May be out of date (a hint only).** `owner_call.due_dates(text, base_ms)` (pure) reads the
+operator's note and the asker's words; `base_ms` is when the message was written (`request.message_at`,
+else the time in its `m-<ms>-…` id, else the card's `created_at`): M/D, M-D or YYYY-MM-DD (also `/`
+or `.`), optionally a weekday such as （一） and `HH:MM` or `HH:MM 到 HH:MM` (the end counts;
+下午 / 晚上 / 中午 with 1-11 add 12, 晚上 12:00 is 23:59 that day); a date without a time is 23:59
+that day; the year is the one closest to the message (-60 to +300 days); only times still ahead when
+the message was written count (an earlier date is background, "12-16 已加好"); 今天 / 明天 (of that
+day) count only in a deadline phrase ("今天 17:00 前", "明天前"; never "今天起", "今天看",
+"今天之前的"). No date: a match right after a letter, digit, hyphen, slash, dot, colon or `=`
+("v1/2", "x = 1/2"); after a ratio word ("進度 3/4", "第 1/2 階段"); without a year, right after an
+English word other than by, due, until, till, before, deadline or a weekday ("merge-gate 1/2",
+"reduced to 1/2", "on 1/5"; "due 12/30", "Friday 12/30" count); after "by", a bare M/D that does not
+end the phrase ("by 1/2 的 reviewers"). When unsure, no date. `create` stores them as
+`request.dates` (epoch ms); an older card gets them computed the same way when read. `decision_row` serves `stale_hint` on an open owner's
 call: `{latest}` when every counted time has passed (the latest), `{waited_days}` when it names none
 and is older than 3 days. The page shows a grey chip by the kind label ("May be out of date: every
 time it mentions has passed (latest 12-30 17:00)", weaker "Waiting N days"); `board decisions` a

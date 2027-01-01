@@ -378,6 +378,31 @@ class Served(unittest.TestCase):
             self.assertEqual(st, 200, (path, raw[:200]))
             self.assertEqual(emails_in(raw), [], path)
         self.assertEqual(json.loads(get("/api/v1/messages?q=stranger", key=key)[1])["messages"], [])
+        # a card older than the state's newest 200 is read from its file: the same projection as the
+        # state's rows (lib/chain.py decision_row), so a downgraded call's `by` (an owner's id) and its
+        # old options never leave, and the request's words never do
+        made = []
+        try:
+            for i in range(200):
+                made.append(os.path.join(HOME, "decisions", "d-2-f%03d.json" % i))
+                wj(made[-1], {"id": "d-2-f%03d" % i, "kind": "question", "from": "API", "question": "Filler?",
+                              "status": "relayed", "created_at": NOW - 1000})
+            made.append(os.path.join(HOME, "decisions", "d-1-dg.json"))
+            wj(made[-1], {"id": "d-1-dg", "kind": "owner_call", "from": ANN, "question": "Owner's call", "fyi": True,
+                          "status": "pending", "answer": None, "options": [], "committee_options": [], "created_at": 1,
+                          "downgraded": {"options": ["Ask " + STRANGER], "committee_options": [], "by": "cli:" + OWN,
+                                         "at": NOW, "reason": "nothing to decide"},
+                          "request": {"excerpt": "mail " + STRANGER, "asker": ANN}})
+            st, raw = get("/api/v1/decisions/d-1-dg", key=key)
+            self.assertEqual(st, 200, raw[:200])
+            self.assertEqual(emails_in(raw), [], raw)
+            d = json.loads(raw)
+            self.assertEqual(d["downgraded"], {"by": "owner", "at": NOW, "reason": "nothing to decide"})
+            self.assertNotIn("request", d)
+            self.assertNotIn("d-1-dg", [x["id"] for x in json.loads(get("/api/v1/decisions", key=key)[1])["decisions"]])
+        finally:
+            for p in made:
+                os.remove(p)
         # the event stream's first frame too
         sock = socket.create_connection(("127.0.0.1", PORT), timeout=10)
         sock.sendall(("GET /api/v1/events HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nAuthorization: Bearer %s\r\n\r\n"

@@ -1238,6 +1238,10 @@ class OwnerCall(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("API already replied", r.stderr)
         did = r.stdout.strip()
+        # the open card reused ("<id> exists"): no hint again
+        r = board("message", "owner-call", m["id"], "--by", "BOARD", "--decision", "--note-file", note)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "%s exists" % did), r.stderr)
+        self.assertNotIn("already replied", r.stderr)
         d = rd("decisions", did + ".json")
         self.assertEqual(d["request"]["replied_by"], ["API"])
         import chain
@@ -1298,8 +1302,33 @@ class OwnerCall(unittest.TestCase):
         # bad input: exit 2
         self.assertEqual(self.fyi_cli([did], "BOARD", reason="x" * 400)[0], 2)
         self.assertEqual(self.fyi_cli(["not-an-id"], "BOARD")[0], 2)
-        # the operator
-        rc, out, err = self.fyi_cli([did], "BOARD")
+        for empty in ("", "   "):                       # the reason is required
+            self.assertEqual(self.fyi_cli([did], "BOARD", reason=empty)[0], 2)
+        # the operator records its own code: never a claimed owner or an email, nor another session's code
+        for claimed in ("board:local", "cli:" + BOSS, ANN, "WEB"):
+            rc, _out, err = self.fyi_cli([did], claimed)
+            self.assertEqual(rc, 2, claimed)
+            self.assertIn("its own session code", err)
+        self.assertEqual(rd("decisions", did + ".json"), before)
+        # a write that fails half-way: the decision is written last, so it stays a decision and a
+        # second run finishes it (one thread note, not two)
+        path = os.path.join(HOME, "decisions", did + ".json")
+        real = messages._write
+
+        def failing(p, data):
+            if os.path.abspath(p) == os.path.abspath(path):
+                raise OSError("disk full")
+            return real(p, data)
+        messages._write = failing
+        try:
+            with self.assertRaises(OSError):
+                owner_call.downgrade(HOME, did, "BOARD", "a session answered it; nothing to decide")
+        finally:
+            messages._write = real
+        self.assertEqual(rd("decisions", did + ".json"), before)
+        self.assertEqual(len([x for x in replies(m["id"]) if x.get("notice") == "owner_downgraded"]), 1)
+        # the operator (its code in any case: recorded as written in operator_codes)
+        rc, out, err = self.fyi_cli([did], "board")
         self.assertEqual((rc, out.strip()), (0, "%s downgraded" % did), err)
         d = rd("decisions", did + ".json")
         self.assertEqual((d["status"], d["answer"], d["fyi"], d["options"], d["committee_options"]),
@@ -1370,6 +1399,89 @@ class OwnerCall(unittest.TestCase):
         self.assertEqual((e["level"], e["escalate"], e["repeat"], e["acked_by"]), ("info", False, False, "auto"))
         self.assertNotIn("capped", e)
 
+    def test_27_serve_fyi(self):
+        """POST /api/decisions/<id>/fyi on board-serve: an owner only (403 not_owner), never from a
+        client under a Claude Code session (403 agent_session), {"confirm": "fyi"} (400 bad_fyi), a
+        production gate or a red line stays (409); else 200 and recorded as board:<owner>; then an
+        answer is refused (409 fyi_noted_only)."""
+        import http.client
+        import socket
+        import time
+        mk = lambda text, **kw: owner_call.create(HOME, asker_msg(text, to="API")["id"], "BOARD", **kw)[0]  # noqa: E731
+        did, dp, dr = mk("please pick a venue"), mk("please ship it", production=True), mk("grant access", red_line=True)
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+        s.close()
+        cfg = os.path.join(TMP, "cfg-serve-fyi")
+        os.makedirs(cfg, exist_ok=True)
+        with open(os.path.join(CFG, "fleet.yaml"), encoding="utf-8") as fh:
+            fleet_yaml = fh.read() + "serve:\n  enabled: true\n  port: %d\n" % port
+
+        def write(text):
+            with open(os.path.join(cfg, "fleet.yaml"), "w", encoding="utf-8") as fh:
+                fh.write(text)
+        write(fleet_yaml)
+        sess = os.path.join(TMP, "sessions-fyi")
+        os.makedirs(sess, exist_ok=True)
+        env = dict(os.environ, BOARD_CONFIG_DIR=cfg, BOARD_COMMITTEE_TEST="1", CLAUDE_SESSIONS_DIR=sess)
+        srv = subprocess.Popen([os.path.join(REPO, "bin", "board-serve"), "--quiet"], env=env,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        reg = os.path.join(sess, "%d.json" % os.getpid())
+
+        def post(d, body, what="fyi"):
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+            c.request("POST", "/api/decisions/%s/%s" % (d, what), body=json.dumps(body),
+                      headers={"Content-Type": "application/json", "X-Board": "1",
+                               "Origin": "http://127.0.0.1:%d" % port})
+            r = c.getresponse()
+            out = json.loads(r.read() or b"null")
+            c.close()
+            return r.status, (out or {}).get("error") if r.status != 200 else out
+        ok = {"confirm": "fyi", "reason": "a session answered it"}
+        try:
+            for _ in range(100):
+                try:
+                    socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
+                    break
+                except OSError:
+                    time.sleep(0.1)
+            before = rd("decisions", did + ".json")
+            # not an owner (local is only an approver here): 403, audited
+            write(fleet_yaml.replace("owners: [%s, local]" % BOSS, "owners: [%s]" % BOSS))
+            self.assertEqual(post(did, ok), (403, "not_owner"))
+            self.assertTrue([e for e in events() if e.get("action") == "owner-call-fyi" and e.get("result") == "refused"
+                             and e.get("reason") == "not an owner"])
+            write(fleet_yaml)
+            # a client under a Claude Code session: 403
+            with open("/proc/self/stat", encoding="utf-8") as fh:
+                st = fh.read()
+            with open(reg, "w", encoding="utf-8") as fh:
+                json.dump({"pid": os.getpid(), "sessionId": "s-x", "name": "API",
+                           "procStart": st[st.rindex(")") + 2:].split()[19]}, fh)
+            self.assertEqual(post(did, ok), (403, "agent_session"))
+            os.remove(reg)
+            # a bad body: 400
+            for body in ({}, {"confirm": "yes"}, {"confirm": "fyi", "reason": 3}, dict(ok, extra=1)):
+                self.assertEqual(post(did, body), (400, "bad_fyi"), body)
+            self.assertEqual(rd("decisions", did + ".json"), before)
+            # a production gate and a red line stay decisions: 409
+            self.assertEqual(post(dp, ok), (409, "production"))
+            self.assertEqual(post(dr, ok), (409, "red_line"))
+            # the owner: 200
+            self.assertEqual(post(did, ok), (200, {"id": did, "status": "fyi"}))
+            d = rd("decisions", did + ".json")
+            self.assertEqual((d["fyi"], d["downgraded"]["by"], d["downgraded"]["reason"]),
+                             (True, "board:local", "a session answered it"))
+            self.assertEqual(post(did, ok), (409, "already_fyi"))
+            # it is no decision now: an answer is refused
+            self.assertEqual(post(did, {"answer": "Pass it to a session"}, "answer"), (409, "fyi_noted_only"))
+        finally:
+            if os.path.exists(reg):
+                os.remove(reg)
+            srv.terminate()
+            srv.wait(10)
+
     # ------------------------------------------------------------ D: "may be out of date"
     def test_25_due_dates(self):
         import datetime as dt
@@ -1386,13 +1498,37 @@ class OwnerCall(unittest.TestCase):
         self.assertEqual(when("due 12/28"), ["2026-12-28 23:59"])
         self.assertEqual(when("12/30前完成"), ["2026-12-30 23:59"])
         self.assertEqual(when("see you 1/5"), [])              # after a word that is not a date word
-        self.assertEqual(when("on 1/5"), ["2027-01-05 23:59"])   # the year closest to the card
+        self.assertEqual(when("by 1/5"), ["2027-01-05 23:59"])   # the year closest to the card
+        self.assertEqual(when("on 1/5"), [])                   # only by / due / until / till / before / deadline
+        self.assertEqual(when("Friday 1/1"), ["2027-01-01 23:59"])
+        self.assertEqual(when("12/28 中午 1:00 前"), ["2026-12-28 13:00"])   # 中午 1-11 add 12
+        self.assertEqual(when("12/28 中午 12:30 前"), ["2026-12-28 12:30"])
+        self.assertEqual(when("12/28 晚上 12:00 前"), ["2026-12-28 23:59"])  # that day, not the next morning
+        self.assertEqual(when("12/28 晚上 9:00"), ["2026-12-28 21:00"])
+        self.assertEqual(when("by 12/28."), ["2026-12-28 23:59"])
+        self.assertEqual(when("by 12/28 前"), ["2026-12-28 23:59"])
         self.assertEqual(when("今天 17:00 前請決定"), ["2026-12-20 17:00"])
         self.assertEqual(when("明天前給我"), ["2026-12-21 23:59"])
         self.assertEqual(when("today by 18:00"), ["2026-12-20 18:00"])
         for text in ("今天起暫停", "今天看一下", "今天前往機房", "merge-gate 1/2 passed", "step 3/4", "v1/2",
-                     "example.com/12/30", "DEMO-12-3", "13/40", "2/30", "12-16 已加好", "今天 09:00 前"):
+                     "example.com/12/30", "DEMO-12-3", "13/40", "2/30", "12-16 已加好", "今天 09:00 前",
+                     "by 1/2 的 reviewers", "reduced to 1/2", "進度 3/4", "完成度 1/2", "第 1/2 階段",
+                     "x=1/2", "x = 1/2", "x＝1/2", "今天之前的紀錄", "closes 12/30", "see 12/30"):
             self.assertEqual(when(text), [], text)
+        # the base is when the message was written: 明天 and "already past" follow it, not the card
+        sent = ms(2026, 12, 18, 10, 0)
+        self.assertEqual(when("明天前給我", created=(2026, 12, 18, 10, 0)), ["2026-12-19 23:59"])
+        d = {"id": "d-1-mt", "kind": "owner_call", "status": "pending", "created_at": ms(2026, 12, 20, 10, 0),
+             "request": {"note": "", "excerpt": "明天前給我, 12/19 17:00 停機", "message_at": sent}}
+        got = [dt.datetime.fromtimestamp(x / 1000).strftime("%Y-%m-%d %H:%M") for x in owner_call.card_dates(d)]
+        self.assertEqual(got, ["2026-12-19 17:00", "2026-12-19 23:59"])
+        d["request"].pop("message_at")           # no message_at: the time in the message id
+        d["message_id"] = "m-%d-abc123" % sent
+        self.assertEqual(owner_call.message_ms(d), sent)
+        d.pop("message_id")                      # neither: the card's created_at
+        self.assertEqual(owner_call.message_ms(d), ms(2026, 12, 20, 10, 0))
+        got = [dt.datetime.fromtimestamp(x / 1000).strftime("%Y-%m-%d %H:%M") for x in owner_call.card_dates(d)]
+        self.assertEqual(got, ["2026-12-21 23:59"])   # 明天 from the card; 12/19 is past then: background
         self.assertEqual(owner_call.due_dates("", 1), [])
         self.assertEqual(owner_call.due_dates(None, 1), [])
 
@@ -1408,29 +1544,30 @@ class OwnerCall(unittest.TestCase):
         def card(note, **kw):
             return dict({"id": "d-1-st", "kind": "owner_call", "status": "pending", "created_at": created,
                          "request": {"note": note, "excerpt": "please look"}}, **kw)
-        h = owner_call.stale_hint(card("the window closes %s" % past), now)
+        h = owner_call.stale_hint(card("the window closes until %s" % past), now)
         self.assertEqual(set(h), {"latest"})
         self.assertLess(h["latest"], now)
-        self.assertIsNone(owner_call.stale_hint(card("the window closes %s and %s" % (past, ahead)), now))
+        self.assertIsNone(owner_call.stale_hint(card("the window closes until %s and %s" % (past, ahead)), now))
         self.assertEqual(owner_call.stale_hint(card("no dates here"), now), {"waited_days": 10})
         self.assertIsNone(owner_call.stale_hint(card("no dates here", created_at=now - 86400000), now))
-        self.assertIsNone(owner_call.stale_hint(card("closes %s" % past, status="relayed"), now))
+        self.assertIsNone(owner_call.stale_hint(card("until %s" % past, status="relayed"), now))
         # stored request.dates win over the text (a card made with this version)
         self.assertEqual(owner_call.stale_hint(card("no dates", request={"dates": [created + 1000]}), now),
                          {"latest": created + 1000})
-        self.assertEqual(chain.decision_row(card("closes %s" % past))["stale_hint"], h)
-        self.assertNotIn("stale_hint", chain.decision_row(card("closes %s" % past, status="relayed")))
+        self.assertEqual(chain.decision_row(card("until %s" % past))["stale_hint"], h)
+        self.assertNotIn("stale_hint", chain.decision_row(card("until %s" % past, status="relayed")))
         # create stores request.dates
         m = asker_msg("please decide before %s" % ahead, to="API")
         did = owner_call.create(HOME, m["id"], "BOARD")[0]
         self.assertEqual(len(rd("decisions", did + ".json")["request"]["dates"]), 1)
         # the CLI: a STALE column in board decisions, "may be out of date" in board ls
-        m = asker_msg("the window closes %s" % past, to="API")
+        m = asker_msg("the window closes until %s" % past, to="API")
         old = owner_call.create(HOME, m["id"], "BOARD")[0]
         path = os.path.join(HOME, "decisions", old + ".json")
         d = rd("decisions", old + ".json")
         d["created_at"] = created
-        d["request"].pop("dates")          # a card made before request.dates
+        d["request"].pop("dates")          # a card made before request.dates, its message 10 days old
+        d["request"]["message_at"] = created
         with open(path, "w", encoding="utf-8") as fh:
             json.dump(d, fh)
         self.assertIn(old, owner_call.stale_map(HOME))

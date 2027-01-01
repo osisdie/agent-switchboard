@@ -2309,6 +2309,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if rc == 2 and option is not None:
                 self.audit(ident, via, "answer", id=did, result="refused", reason="option does not match")
                 raise Refused(400, "bad_option", "that option does not match the question; reload and try again")
+            if rc == 2 and kind == "owner_call" \
+                    and (read_json(os.path.join(home, "decisions", did + ".json")) or {}).get("fyi") is True:
+                # turned into a notice a moment ago (`board answer` checks again under the lock)
+                self.audit(ident, via, "answer", id=did, result="refused", reason="an FYI is only noted")
+                raise Refused(409, "fyi_noted_only", "this became a notice for you, not a decision: mark it noted")
             if rc == 9:  # the committee decided it a moment ago (under the same lock)
                 self.audit(ident, via, "answer", id=did, result="gone", reason="decided by the committee")
                 raise Refused(409, "committee_decided", "the committee decided this while you were away")

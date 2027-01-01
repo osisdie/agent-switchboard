@@ -625,7 +625,9 @@ class Api:
         d = self.S.read_json(os.path.join(self.h.server.home, "decisions", did + ".json"))
         if not isinstance(d, dict) or d.get("id") != did:
             raise ApiError(404, "not_found", "no such decision")
-        return self.ok(self.S.guard.scrub_tree({k: d[k] for k in self.S.DECISION_KEYS if k in d}))
+        # a card older than the state's newest 200: the same projection as the state's rows
+        # (lib/chain.py decision_row, then the viewer mask in ok()), never the raw record's fields
+        return self.ok(self.S.guard.scrub_tree(self.S.chain.decision_row(d)))
 
     def tasks(self):
         return self.ok({"tasks": self._st().get("tasks") or []})

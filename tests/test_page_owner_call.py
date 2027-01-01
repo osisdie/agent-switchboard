@@ -248,7 +248,7 @@ def main():
             check("zh-TW: the Noted button", pg.text_content("#dec-%s .noted-row .btn" % f3) == "知悉")
             pg.click("#fyi-all")
             pg.wait_for_selector("#noted-yes", timeout=4000)
-            check("zh-TW: Mark all noted asks in the page, for the FYI only", "要把 1 筆主人決定事項標為知悉嗎" in pg.text_content("#noted-bar"))
+            check("zh-TW: Mark all noted asks in the page, for the FYI only", "要把 1 筆主人裁決標為知悉嗎" in pg.text_content("#noted-bar"))
             check("  the decision ticked before is no longer selected",
                   not pg.evaluate("(id) => document.querySelector('#dec-' + id + ' .note-pick').checked", d5))
             pg.click("#noted-yes")

@@ -1241,6 +1241,12 @@ cmd_answer() {
   # interleave and whoever comes first wins. Without flock, `board advise` can't run at all.
   if command -v flock >/dev/null 2>&1; then lock_board; fi
   local cur; cur="$(jq -r '.status' "$f")"
+  # Again under the lock: an owner's call turned into a notice meanwhile (lib/owner_call.py
+  # downgrade holds this same lock) takes no answer either.
+  if [ "$(jq -r '(.kind == "owner_call") and (.fyi == true)' "$f")" = true ]; then
+    echo "board answer: $id became an FYI for the owner, not a decision: mark it noted (board answer $id --noted --by WHO); nothing recorded" >&2
+    exit 2
+  fi
   # A committee decision is final, relayed or not: it is relayed as it is, and the owner reviews it
   # afterwards. Checked before the status, so a late answer after the relay says so too.
   if [ "$(jq -r '.answered_by // empty' "$f")" = committee ]; then

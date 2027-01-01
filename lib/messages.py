@@ -1342,10 +1342,17 @@ def send_guard(home, to, what="send"):
     return False
 
 
+def committee_operator_codes(home):
+    """BOARD and operator.json's operator_session (lib/committee.py operator_codes)."""
+    import committee  # noqa: PLC0415 - lib/committee.py
+    return committee.operator_codes(home)
+
+
 def owner_call_fyi(home, args):
     """`board message owner-call-fyi ID... --by WHO --reason TEXT` (lib/owner_call.py downgrade): the
-    operator (by process ancestry: operator_guard, never a claimed --by) or the owner (the owner's
-    terminal, --by an owner: owner_call.owner_of). Anyone else: exit 4, audited. One line per id
+    operator (by process ancestry: operator_guard, never a claimed --by; its --by must be its own
+    code, else exit 2 bad_by) or the owner (the owner's terminal, --by an owner: owner_call.owner_of).
+    Anyone else: exit 4, audited. --reason is required, non-empty. One line per id
     ("<id> downgraded" or "<id> <error>: <why>"); exit 0 all, 1 some failed, 2 usage."""
     import owner_call  # noqa: WPS433
     ids = list(args.ids)
@@ -1358,7 +1365,13 @@ def owner_call_fyi(home, args):
     if not via:
         return 4
     by = args.by
-    if via != "operator":
+    if via == "operator":
+        # the operator records its own code, never a claimed owner (board:/cli:) or an email
+        ops = {c.casefold(): c for c in committee_operator_codes(home)}
+        if not CODE_RE.fullmatch(args.by) or args.by.casefold() not in ops:
+            raise MessageError("bad_by", "the operator's --by is its own session code (%s)" % ", ".join(sorted(ops.values())))
+        by = ops[args.by.casefold()]
+    else:
         # not the operator: only the owner (the owner's terminal, or board-serve's child for them)
         owner = owner_call.owner_of(fleet.load_fleet(), args.by)
         if owner is None:
@@ -1369,7 +1382,8 @@ def owner_call_fyi(home, args):
             return 4
         by = "cli:" + owner
     try:
-        owner_call.clean_reason(args.reason)
+        if not owner_call.clean_reason(args.reason):
+            raise owner_call.NotedError("bad_reason", "--reason: one line saying why no decision is needed")
     except owner_call.NotedError as exc:
         raise MessageError("bad_reason", exc.detail) from None
     failed = 0
@@ -1540,9 +1554,8 @@ def main(argv):
                 raise MessageError("bad_by", "--by must be a session code, an email or board:/cli:<id>")
             import owner_call  # noqa: WPS433
             answered = owner_call.replied_by(home, args.id) if args.decision else []
-            if answered:
-                sys.stderr.write("board message: %s already replied; use --fyi if the owner only needs to know\n"
-                                 % ", ".join(answered))
+            hint = ("board message: %s already replied; use --fyi if the owner only needs to know\n"
+                    % ", ".join(answered)) if answered else ""
             try:
                 did, created = owner_call.create(home, args.id, args.by, options=args.option or None,
                                                  note=_text(None, args.note_file) if args.note_file else None,
@@ -1550,7 +1563,11 @@ def main(argv):
                                                  red_line=args.red_line,
                                                  committee_options=args.committee_option, fyi=args.fyi)
             except owner_call.messages.MessageError as exc:   # that module's import of this file
+                if exc.code == "bad_note":
+                    sys.stderr.write(hint)
                 raise MessageError(exc.code, exc.detail) from None
+            if created:     # not when an open card was reused ("<id> exists")
+                sys.stderr.write(hint)
             print(did if created else "%s exists" % did)
             return 0
         if args.cmd == "owner-call-fyi":
