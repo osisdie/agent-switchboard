@@ -734,10 +734,11 @@ a broadcast**: it reaches the right session, or nobody.
    `board notify --link <id> "triage <id>: no session fits; asked the sender to name one"`.
 6. **When it is the owner's call, make it a pending owner decision.** Some messages no session can
    settle: "please review and merge this", "please decide X", "<owner>, please do Y", or anything
-   that needs the owner's approval. Run `board message owner-call <id> --by BOARD` (section
-   "An owner's call" below). Do this instead of step 5, or after routing it when a session should
-   also look at it. When the owner only needs to **know** (a notice, information passed on, "please
-   tell <someone not in a session>"), add `--fyi` (section "Decision or FYI" below).
+   that needs the owner's approval. Run `board message owner-call <id> --by BOARD --decision`
+   (section "An owner's call" below). Do this instead of step 5, or after routing it when a session
+   should also look at it. When the owner only needs to **know** (a notice, information passed on,
+   "please tell <someone not in a session>", a request a session already answered), use `--fyi`
+   instead (section "Decision or FYI" below). One of `--decision` and `--fyi` is always given.
 7. Replies come back as usual (`[re <id>]`, "Worker replies").
 
 ### Relaying a follow-up
@@ -773,7 +774,19 @@ when the owner misses them.
 
 #### Decision or FYI
 
-Before you run it, decide which one it is:
+First store what the sessions said: every `[re <id>]` reply goes in with `board message reply`
+before you decide (section "Worker replies"). Then decide, then open the card. Ask two questions:
+
+1. Does the asker need the owner **personally** to choose, approve or act?
+2. Has a session already given the answer in the thread?
+
+When a session answered and nothing needs the owner personally, it is an **FYI**. Approvals and
+authorizations are always decisions, whoever answered. For example:
+
+- "The office network at example.com is down Friday evening; does that block you?", and API
+  replied "not blocking": FYI (`--fyi`). The owner only needs to know.
+- "Please approve merging DEMO-123" or "please approve the release": a decision (`--decision`),
+  even when a session reviewed it and said it looks fine.
 
 - **FYI (`--fyi`)**: the owner only needs to see it. Pure notices and information ("for the record:
   the DEMO-123 review moved to Thursday", "the docs site at example.com is back up"); a message
@@ -784,29 +797,44 @@ Before you run it, decide which one it is:
   advisor and no committee: the owner marks it noted. It is not counted as a decision waiting and
   sends one info notice, never an escalating alert. The thread says it went to the owner as a
   notification, no decision needed.
-- **Decision (no `--fyi`)**: the owner must **choose, approve or authorize** something: pick an
-  option, approve a merge or a release, grant access, spend money, decide between A and B, take on
-  work. Run it as below.
+- **Decision (`--decision`)**: the owner must **choose, approve or authorize** something personally:
+  pick an option, approve a merge or a release, grant access, spend money, decide between A and B,
+  take on work. Run it as below.
 
-When unsure whether anyone must decide, it is a decision. Never use `--fyi` for anything that asks
-for an approval, an authorization or a choice, even politely worded ("FYI, I'll merge DEMO-123
-unless you object" asks for a decision). `--fyi` takes no `--option`, `--committee-option`,
-`--advisor`, `--gate` or `--red-line` (exit 2). If an FYI later turns out to need a decision, run
-`owner-call` again without `--fyi`: the decision replaces the FYI.
+`owner-call` refuses to guess: without `--decision` or `--fyi` it exits 2. Never use `--fyi` for
+anything that asks for an approval, an authorization or a choice, even politely worded ("FYI, I'll
+merge DEMO-123 unless you object" asks for a decision). `--fyi` takes no `--option`,
+`--committee-option`, `--advisor`, `--gate` or `--red-line` (exit 2). If an FYI later turns out to
+need a decision, run `owner-call` again with `--decision`: the decision replaces the FYI.
+
+**`--decision` after a session replied.** When a session already replied in the thread, `owner-call
+--decision` prints `<CODE> already replied; use --fyi if the owner only needs to know` and requires
+`--note-file` with one line on what the owner must decide (exit 2 without it). Read the hint: most
+such cards are FYIs. The card then shows "<CODE> replied in the thread" to the owner.
+
+**A decision that turns out to be an FYI.** If a card you opened as a decision only needs the owner
+to know (a session answered it, nothing is left to choose), turn it into a notice:
+`board message owner-call-fyi <decision-id>... --by BOARD --reason "<one line>"` (at most 50 ids).
+It is not an answer: the card stays open under "For your information" until the owner marks it
+noted, its committee advice freezes, the thread says it became a notice, and its alert drops to one
+info notice. Refused for a production gate, a red line, an FYI already, or a card that is no longer
+pending. Only you and the owner do this: another session is refused (exit 4); a session that thinks
+a card is only an FYI says so in its advice. To undo it, run `owner-call <msg> --decision` again.
 
 The owner may also close any owner's call as **noted** (seen, no decision) on the board or with
 `board answer <id> --noted` in their own terminal. Only the owner does that: never run `--noted`
 yourself (it is refused under a Claude Code session), and never read a noted call as an approval.
 
 1. Write your one-line summary for the owner to a file if you have one, then run
-   `board message owner-call <id> --by BOARD [--note-file <file>] [--option "<label>"]...
+   `board message owner-call <id> --by BOARD --decision [--note-file <file>] [--option "<label>"]...
    [--committee-option "<label>"]... [--advisor <CODE>] [--gate production] [--red-line]`. It prints the decision id (`<id> exists`
    when one is already open for the message: nothing new is made; refused with `settling` right
    after the last one was answered, until the sweep writes it back: run it again then; refused with
    `busy` (exit 1) while the consensus lock is held: run it again). Board code then:
    - creates a pending decision of kind `owner_call` linked to the message (`message_id`), `from`
-     the asker, in the board's decisions list like any board ask (default options: I'll handle it /
-     Pass it to a session / Decline (say why));
+     the asker, in the board's decisions list like any board ask (default options: I'll handle it
+     myself / A session handled it — noted / Pass it to a session / Decline (say why); the page
+     shows them translated, the answer stays the English text);
    - sets the message to `awaiting_owner` and writes a thread note from BOARD: "Waiting for the
      owner's decision <decision id>." While the owner is away the note says so and that it is
      queued;
@@ -825,12 +853,14 @@ yourself (it is refused under a Claude Code session), and never read a noted cal
    as for any board ask: the advisor gets the advice digest like an asking session; a committee
    decision happens only where the owner opted in, and red lines and the production gate still wait
    for the owner. The committee decides an owner's call only by an option on its allowlist
-   (`committee_options`: by default I'll handle it / Pass it to a session; with your own
+   (`committee_options`: by default A session handled it — noted / Pass it to a session, never
+   "I'll handle it myself", which nobody would act on while the owner is away; with your own
    `--option`s, only those you also give as `--committee-option`, never a decline or any other way
    of declining, in any language). A free-text
    recommendation never decides one: declining an asker's request stays the owner's. When the
    committee does decide, the thread note says the sessions decided on the owner's behalf and that
-   the owner follows up when back, so "I'll handle it" is never read as nobody acting.
+   the owner follows up when back. "A session handled it — noted" is an ordinary answer (the thread
+   says "The owner decided: …"), not the owner's noted path.
 5. An owner's call never times out or goes stale: it stays in the decisions list and keeps
    escalating until it is answered or noted (an FYI sends one info notice and never escalates).
    `board mark` refuses it (and a `desk_forward` card).
@@ -864,10 +894,11 @@ ticket.
 When a worker sends `[re <msgId>] <text>`, write the text to a file with your file-writing tool and
 run `board message reply <msgId> --from <sender code> --file <file>`. When that reply says the
 session handed it to the owner ("passed to the owner", "this is the owner's call", "已轉給主人" or the
-owner's name), it is an owner's call too: after storing the reply, run `board message owner-call
-<msgId> --by BOARD --advisor <sender code>` ("An owner's call" above). When the session already
-answered the asker in that reply and only the owner's knowing is left, use `board message
-owner-call <msgId> --by BOARD --fyi` instead ("Decision or FYI"). Don't write the reply JSON by
+owner's name), it is an owner's call too: after storing the reply, decide ("Decision or FYI"). When
+the owner must choose or approve something personally, run `board message owner-call <msgId> --by
+BOARD --decision --advisor <sender code> --note-file <file>` (the note says what the owner decides).
+When the session already answered the asker in that reply and only the owner's knowing is left, use
+`board message owner-call <msgId> --by BOARD --fyi` instead. Don't write the reply JSON by
 hand, and never put the text on the command line. It writes `messages/<msgId>/replies/<rid>.json` atomically with the text **scrubbed** by the
 secret guard, and sets the message to `replied`. When something had to be redacted, it prints
 `<rid> redacted`, audits it and raises the `guard:redacted:<msgId>` alert itself. Never repeat the

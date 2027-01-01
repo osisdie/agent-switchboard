@@ -65,13 +65,21 @@ CLI (bin/board message ...):
                                                           CODEs: status relayed (replied stays),
                                                           relayed_to, relayed_at; under the thread
                                                           lock, audited; a triage message: route
-  messages.py owner-call MSG_ID --by WHO [--option X]... [--committee-option X]... [--note-file F]
-                         [--advisor CODE] [--gate production] [--red-line] [--fyi]
+  messages.py owner-call MSG_ID --by WHO (--decision | --fyi) [--option X]... [--committee-option X]...
+                         [--note-file F] [--advisor CODE] [--gate production] [--red-line]
                                                           the operator: the message is the owner's
                                                           call: a pending owner decision linked to
                                                           it (lib/owner_call.py); prints its id.
                                                           --fyi: only for the owner to see (no
-                                                          options, no committee): marked noted
+                                                          options, no committee): marked noted.
+                                                          --fyi or --decision is required (else
+                                                          exit 2); --decision on a thread a session
+                                                          already replied in: a hint on stderr and
+                                                          --note-file required (exit 2 without)
+  messages.py owner-call-fyi DECISION_ID... --by WHO --reason TEXT
+                                                          the operator or the owner: open owner's
+                                                          calls become notices (no decision, not an
+                                                          answer); anyone else: exit 4
   A held message is released or declined only on the board (board-serve's verified listeners,
   POST /api/messages/<id>/release|decline): there is no CLI for either, so a session can never
   lift a hold with a --by it typed itself.
@@ -141,7 +149,7 @@ FOLLOWUP_SENDER = ("only the sender follows up a thread: an asker's thread its a
                    "that key, any other thread an approver or release manager")
 DESK_STATES = ("queued", "delivered", "answered", "withheld")
 NOTICES = ("held", "released", "held_declined", "owner_call", "owner_call_away", "owner_answer", "owner_fyi",
-           "owner_noted")
+           "owner_noted", "owner_downgraded")
 
 
 class MessageError(Exception):
@@ -1301,7 +1309,11 @@ def _discard(home, atts):
                          "hour\n" % exc.detail)
 
 
-OWNER_CALL_OPTIONS = ("I'll handle it", "Pass it to a session", "Decline (say why)")   # lib/owner_call.py OPTIONS
+# lib/owner_call.py OPTIONS: stored in English, shown translated on the page (display only). The
+# committee may pick only the second and third (owner_call.COMMITTEE_OPTIONS); none starts with a
+# decline word (advice.DECLINE_RE). An old card keeps its own options ("I'll handle it").
+OWNER_CALL_OPTIONS = ("I'll handle it myself", "A session handled it — noted", "Pass it to a session",
+                      "Decline (say why)")
 
 
 def send_guard(home, to, what="send"):
@@ -1328,6 +1340,46 @@ def send_guard(home, to, what="send"):
                      "agent session (%s); the owner sends on the board; a session answers with board message "
                      "reply; nothing sent\n" % (sess or "unregistered"))
     return False
+
+
+def owner_call_fyi(home, args):
+    """`board message owner-call-fyi ID... --by WHO --reason TEXT` (lib/owner_call.py downgrade): the
+    operator (by process ancestry: operator_guard, never a claimed --by) or the owner (the owner's
+    terminal, --by an owner: owner_call.owner_of). Anyone else: exit 4, audited. One line per id
+    ("<id> downgraded" or "<id> <error>: <why>"); exit 0 all, 1 some failed, 2 usage."""
+    import owner_call  # noqa: WPS433
+    ids = list(args.ids)
+    if len(ids) > owner_call.MAX_BATCH or len(set(ids)) != len(ids) \
+            or any(not owner_call.ID_RE.fullmatch(i) for i in ids):
+        raise MessageError("bad_ids", "1 to %d distinct decision ids" % owner_call.MAX_BATCH)
+    if not BY_RE.fullmatch(args.by):
+        raise MessageError("bad_by", "--by must be a session code, an email or board:/cli:<id>")
+    via = operator_guard(home, "owner-call-fyi", ids[0])
+    if not via:
+        return 4
+    by = args.by
+    if via != "operator":
+        # not the operator: only the owner (the owner's terminal, or board-serve's child for them)
+        owner = owner_call.owner_of(fleet.load_fleet(), args.by)
+        if owner is None:
+            audit(home, {"type": "message", "action": "owner-call-downgrade", "decisions": ids,
+                         "by": guard.scrub(args.by)[:200], "result": "refused", "reason": "not the operator or an owner"})
+            sys.stderr.write("board message: owner-call-fyi: refused — only the operator (BOARD) or the board's owner "
+                             "turns an owner's call into a notice; a session suggests it in its advice\n")
+            return 4
+        by = "cli:" + owner
+    try:
+        owner_call.clean_reason(args.reason)
+    except owner_call.NotedError as exc:
+        raise MessageError("bad_reason", exc.detail) from None
+    failed = 0
+    for did, res, why in owner_call.downgrade_many(home, ids, by, args.reason):
+        if res in ("downgraded", "message_gone"):
+            print("%s downgraded%s" % (did, " (its message is gone)" if res == "message_gone" else ""))
+        else:
+            failed += 1
+            print("%s %s: %s" % (did, res, why))
+    return 1 if failed else 0
 
 
 def main(argv):
@@ -1378,14 +1430,22 @@ def main(argv):
     oc.add_argument("--advisor", help="the session that advises while the owner is away (default: the one "
                                       "the message went to)")
     oc.add_argument("--committee-option", dest="committee_option", action="append", default=None,
-                    help="an option the committee may pick while the owner is away (repeat; default: the two "
-                         "default options that are not a decline; with custom --option, none unless named)")
+                    help="an option the committee may pick while the owner is away (repeat; default: %s; "
+                         "with custom --option, none unless named)" % " / ".join(OWNER_CALL_OPTIONS[1:3]))
     oc.add_argument("--gate", choices=["production"], help="a production gate: release managers decide")
     oc.add_argument("--red-line", dest="red_line", action="store_true", help="a red line: the committee "
                     "decides it only when the owner let it decide red lines")
-    oc.add_argument("--fyi", action="store_true", help="only for the owner to see (a notice, information passed "
-                    "on, a request a session already answered): no decision, no options, no committee; the "
-                    "owner marks it noted; not counted as a decision waiting, one info notice, never escalating")
+    kind = oc.add_mutually_exclusive_group(required=True)
+    kind.add_argument("--fyi", action="store_true", help="only for the owner to see (a notice, information passed "
+                      "on, a request a session already answered): no decision, no options, no committee; the "
+                      "owner marks it noted; not counted as a decision waiting, one info notice, never escalating")
+    kind.add_argument("--decision", action="store_true", help="the owner must choose, approve or act personally; "
+                      "when a session already replied in the thread, --note-file must say what the owner decides")
+    of = sub.add_parser("owner-call-fyi", help="the operator or the owner: open owner's calls become notices for the "
+                                               "owner (no decision; not an answer: the owner still marks them noted)")
+    of.add_argument("ids", nargs="+", metavar="DECISION_ID")
+    of.add_argument("--by", required=True)
+    of.add_argument("--reason", required=True, help="one line: why no decision is needed")
     args = ap.parse_args(argv[1:])
     home = fleet.ensure_home()
     try:
@@ -1479,6 +1539,10 @@ def main(argv):
             if not BY_RE.fullmatch(args.by):
                 raise MessageError("bad_by", "--by must be a session code, an email or board:/cli:<id>")
             import owner_call  # noqa: WPS433
+            answered = owner_call.replied_by(home, args.id) if args.decision else []
+            if answered:
+                sys.stderr.write("board message: %s already replied; use --fyi if the owner only needs to know\n"
+                                 % ", ".join(answered))
             try:
                 did, created = owner_call.create(home, args.id, args.by, options=args.option or None,
                                                  note=_text(None, args.note_file) if args.note_file else None,
@@ -1489,6 +1553,8 @@ def main(argv):
                 raise MessageError(exc.code, exc.detail) from None
             print(did if created else "%s exists" % did)
             return 0
+        if args.cmd == "owner-call-fyi":
+            return owner_call_fyi(home, args)
         rec = read(home, args.id)
         if rec is None:
             raise MessageError("not_found", "no such message")

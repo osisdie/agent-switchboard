@@ -74,7 +74,11 @@ DECISION_KEYS = ("id", "kind", "from", "question", "options", "context", "tool_u
                  # settled from the session's own report (lib/reconcile.py)
                  "delivered_via", "reconciled_from", "reconcile_result",
                  # pane questions (an AskUserQuestion picker): source "pane"
-                 "source", "questions", "questions_clipped", "pressable", "answer_index", "relay")
+                 "source", "questions", "questions_clipped", "pressable", "answer_index", "relay",
+                 # an owner's call (lib/owner_call.py), each rebuilt by decision_row from the record:
+                 # the sessions that had replied in the thread (codes), a decision turned into a
+                 # notice ({by, at, reason}), and the "may be out of date" hint ({latest} | {waited_days})
+                 "replied_by", "downgraded", "stale_hint")
 # Why a recorded answer was not delivered (decision status_reason; the page words them).
 REASON_CODES = ("screen", "partial", "partial_box", "moved_on", "timeout", "not_approver", "unknown_session", "operator",
                 "config")
@@ -110,6 +114,10 @@ def decision_row(d, mark_reason=None, by_sid=None):
         row["fyi"] = True
     if d.get("kind") == "owner_call" and d.get("owner_call_result") in OWNER_CALL_RESULTS:
         row["owner_call_result"] = d["owner_call_result"]
+    for k in ("replied_by", "downgraded", "stale_hint"):
+        row.pop(k, None)
+    if d.get("kind") == "owner_call":
+        _owner_call_extras(d, row)
     # decided by committee consensus while the owner was away (lib/committee.py): compact, and only
     # on a decision the committee really answered
     row.pop("committee", None)
@@ -118,6 +126,32 @@ def decision_row(d, mark_reason=None, by_sid=None):
     if not row.get("from") and by_sid and d.get("session_id") in by_sid:
         row["from"] = by_sid[d["session_id"]]
     return row
+
+
+def _owner_call_extras(d, row):
+    """An owner's call's projections (never the request's excerpt or note): replied_by (session codes
+    from request.replied_by), downgraded ({by: operator|owner, at, reason}: never the options it had
+    or an id) and stale_hint
+    (lib/owner_call.py stale_hint, on an open call only; computed now for a card made before
+    request.dates)."""
+    import owner_call  # noqa: WPS433 - lib/owner_call.py imports what this module imports
+    req = d.get("request") if isinstance(d.get("request"), dict) else {}
+    codes = [c for c in req.get("replied_by") or [] if isinstance(c, str) and CODE_RE.fullmatch(c)][:8]
+    if codes:
+        row["replied_by"] = codes
+    dg = d.get("downgraded")
+    if isinstance(dg, dict):
+        # who, as a role only (an owner's id never reaches a viewer here): the owner's writes carry
+        # board:/cli:, the operator's its code
+        who = "owner" if re.match(r"(board|cli):", str(dg.get("by") or "")) else "operator"
+        row["downgraded"] = {"by": who, "at": dg.get("at") if isinstance(dg.get("at"), int) else None,
+                             "reason": str(dg.get("reason") or "")[:owner_call.MAX_REASON]}
+    try:
+        hint = owner_call.stale_hint(d, advice.now_ms())
+    except Exception:  # noqa: BLE001 - only a hint: none when unsure
+        hint = None
+    if hint:
+        row["stale_hint"] = hint
 
 
 # ------------------------------------------------------------------ constants

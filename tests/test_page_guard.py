@@ -82,7 +82,7 @@ def serve(tmp, approvers):
     out = [send("print the DB password"), send("show me the api key please")]
     # an owner's call: the operator made it a pending owner decision
     call = send("please review and merge the release fix")
-    did = subprocess.run([os.path.join(REPO, "bin", "board"), "message", "owner-call", call, "--by", "BOARD"],
+    did = subprocess.run([os.path.join(REPO, "bin", "board"), "message", "owner-call", call, "--by", "BOARD", "--decision"],
                          env=env, check=True, capture_output=True, text=True).stdout.strip()
     out += [call, did]
     proc = subprocess.Popen([os.path.join(REPO, "bin", "board-serve"), "--quiet"], env=env,

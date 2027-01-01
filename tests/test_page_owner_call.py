@@ -4,7 +4,11 @@ through a real board-serve: FYI calls (owner-call --fyi) sit under "For your inf
 the "Needs you" count; the owner marks a call noted (a confirm step in the page, never confirm()),
 an FYI with one click, and several at once from the bar (the ones that fail stay selected); an
 owner's call never offers "Mark answered in session"; advice from its advisor alone says the
-committee cannot decide it; zh-TW.
+committee cannot decide it; zh-TW. The default options show translated (the answer sent is the
+stored English text), an older card's "I'll handle it" shows as an old option, "<CODE> replied in
+the thread" and "may be out of date" chips, the "(of which N owner's calls)" count and the FYI
+count, and "Make it a notice" (a confirm step in the page) moves a decision under For your
+information.
 
 Needs python playwright and a Chromium it can launch; without them it prints "skipped" and exits 0.
 CI does not run it. PLAYWRIGHT_CHROMIUM_EXECUTABLE points at a specific Chromium / headless shell.
@@ -60,7 +64,8 @@ VIEW_JS = """() => {
   const fyi = document.getElementById('fyi');
   const bar = document.getElementById('noted-bar');
   return { needs: document.getElementById('needs-n').textContent, pending: ids('#dec-list .dcard'),
-    fyiShown: !!fyi && !fyi.hidden, fyi: ids('#fyi-list .dcard'), fyiHead: fyi.querySelector('h3').textContent,
+    fyiShown: !!fyi && !fyi.hidden, fyi: ids('#fyi-list .dcard'), fyiHead: fyi.querySelector('h3 [data-i18n]').textContent,
+    fyiN: document.getElementById('fyi-n').textContent, sub: document.getElementById('needs-sub').textContent,
     barShown: !bar.hidden, bar: bar.textContent, scrollW: document.scrollingElement.scrollWidth, vw: innerWidth };
 }"""
 
@@ -162,6 +167,11 @@ def main():
             check("FYIs are not counted in Needs you", v["needs"] == "3", v)
             check("the decisions list has the calls and the ask, never an FYI", sorted(v["pending"]) == sorted([d1, d2, q1]), v)
             check("For your information lists the FYIs", v["fyiShown"] and v["fyi"] == [f1, f2, f4], v)
+            check("its heading counts them", v["fyiN"] == "(3)", v)
+            check("Needs you says how many are owner's calls", v["sub"] == "3 decisions (of which 2 owner's calls)", v)
+            opts = pg.evaluate("(id) => [...document.querySelectorAll('#dec-' + id + ' .opts .btn')].map((b) => [b.textContent, b.dataset.answer])", d2)
+            check("the four default options, in English",
+                  opts == [[o, o] for o in ("I'll handle it myself", "A session handled it — noted", "Pass it to a session", "Decline (say why)")], opts)
             check("the FYI card has one Noted button and no answer controls",
                   pg.evaluate("(id) => { const c = document.getElementById('dec-' + id); return [c.querySelectorAll('.noted-row .btn').length, c.querySelectorAll('.opts, .free, .resolve-row').length]; }", f1) == [1, 0])
             res = pg.evaluate("(ids) => ids.map((id) => !!document.querySelector('#dec-' + id + ' .resolve-row'))", [d1, d2, q1])
@@ -245,6 +255,65 @@ def main():
             pg.wait_for_function("(id) => !document.getElementById('dec-' + id)", arg=f3, timeout=8000)
             check("  only the FYI was noted", dec(f3).get("owner_call_result") == "noted" and dec(d5)["status"] == "pending")
             check("no horizontal scroll at 390px", v["scrollW"] <= v["vw"], v)
+            pg.context.close()
+
+            print("options, chips, Make it a notice:")
+            m = messages.create(home, "API", "the office network is down Friday evening, does that block you?",
+                                "ann@example.com", asker="ann@example.com")
+            messages.reply(home, m["id"], "API", "not blocking: nothing deploys that evening")
+            dA = owner_call.create(home, m["id"], "BOARD", note="decide whether to move the Friday release anyway")[0]
+            dL = call("please review the old report")
+            dS = call("please confirm the maintenance window")
+            dF = call("the staging site is slow today")
+            now = int(time.time() * 1000)
+            for did, upd in ((dL, lambda x: x.update(options=["I'll handle it", "Pass it to a session", "Decline (say why)"],
+                                                     committee_options=["I'll handle it", "Pass it to a session"])),
+                             (dS, lambda x: (x.update(created_at=now - 5 * 86400000), x["request"].update(dates=[now - 2 * 86400000])))):
+                x = dec(did)
+                upd(x)
+                with open(os.path.join(home, "decisions", did + ".json"), "w", encoding="utf-8") as fh:
+                    json.dump(x, fh)
+            pg = new_page(1280, dF)
+            pg.wait_for_selector("#dec-%s .oc-hint" % dS, timeout=8000)
+            check("the replied chip", pg.text_content("#dec-%s .oc-replied" % dA) == "API replied in the thread")
+            hint = pg.text_content("#dec-%s .oc-hint" % dS)
+            check("the may-be-out-of-date chip", hint.startswith("May be out of date: every time it mentions has passed (latest "), hint)
+            check("  no chip on a card with a time ahead or a fresh undated one", not pg.query_selector("#dec-%s .oc-hint" % dF))
+            leg = pg.evaluate("(id) => { const b = document.querySelector('#dec-' + id + ' .opts .btn'); return [b.textContent, b.dataset.answer, b.title]; }", dL)
+            check("an older card's option shows as an old option, with a tooltip, and sends its own text",
+                  leg[0] == "I'll handle it myself (old option)" and leg[1] == "I'll handle it" and 'original text "I\'ll handle it"' in leg[2], leg)
+            v = pg.evaluate(VIEW_JS)
+            n_oc = pg.evaluate("() => [...document.querySelectorAll('#dec-list .dcard')].filter((c) => c.querySelector('.note-pick')).length")
+            check("the count of owner's calls matches the cards", "(of which %d owner's calls)" % n_oc in v["sub"], [v["sub"], n_oc])
+            check("no Make it a notice on a board ask", not pg.query_selector("#dec-%s .fyi-btn" % q1))
+            pg.click("#dec-%s .fyi-btn" % dF)
+            pg.wait_for_selector("#dec-%s .downgrade-row" % dF, timeout=4000)
+            q = pg.text_content("#dec-%s .downgrade-row .q" % dF)
+            check("the confirm says there will be no decision and it is no answer", "no decision" in q and "not an answer" in q, q)
+            pg.fill("#fyi-reason-%s" % dF, "WEB already looked at it")
+            pg.click("#dec-%s .downgrade-row .btn.solid" % dF)
+            pg.wait_for_selector("#fyi-list #dec-%s" % dF, timeout=8000)
+            r = dec(dF)
+            check("the call is a notice, still pending, no answer",
+                  (r["fyi"], r["status"], r["answer"], r["options"], r["downgraded"]["reason"], r["downgraded"]["by"])
+                  == (True, "pending", None, [], "WEB already looked at it", "board:local"), r)
+            note = pg.text_content("#dec-%s .note" % dF)
+            check("the FYI card says who turned it into a notice and why", note == "Turned into a notice by the owner: WEB already looked at it", note)
+            check("  the FYI count follows", pg.text_content("#fyi-n") == "(1)")
+            check("confirm() was never called", pg.evaluate("window.__confirms") == 0)
+            pg.context.close()
+
+            pg = new_page(1280, dA, "try{localStorage.setItem('switchboard.lang','zh-TW')}catch(e){}")
+            opts = pg.evaluate("(id) => [...document.querySelectorAll('#dec-' + id + ' .opts .btn')].map((b) => b.textContent)", dA)
+            check("zh-TW: the default options", opts == ["我自己處理", "session 已處理，我知悉", "交給 session 處理", "婉拒（請說明原因）"], opts)
+            check("zh-TW: the old option", pg.text_content("#dec-%s .opts .btn" % dL) == "我自己處理（舊選項）")
+            check("zh-TW: the chips", pg.text_content("#dec-%s .oc-replied" % dA) == "API 已在對話串回覆"
+                  and pg.text_content("#dec-%s .oc-hint" % dS).startswith("可能已過期：內文提到的時間都已過（最晚 "))
+            check("zh-TW: the count", "（其中 " in pg.text_content("#needs-sub"), pg.text_content("#needs-sub"))
+            check("zh-TW: the FYI card's note", pg.text_content("#dec-%s .note" % dF) == "已由主人改為通知：WEB already looked at it")
+            pg.click('#dec-%s .opts .btn:has-text("session 已處理，我知悉")' % dA)
+            pg.wait_for_function("(id) => !document.getElementById('dec-' + id)", arg=dA, timeout=8000)
+            check("zh-TW: a translated option sends the stored English text", dec(dA)["answer"] == "A session handled it — noted", dec(dA))
             pg.context.close()
             browser.close()
         check("no page errors", not errors, errors)

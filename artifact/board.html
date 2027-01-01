@@ -512,6 +512,12 @@ dialog.notif { width: min(720px, calc(100vw - 24px)); }
 .fyi-head .hint { flex: 1 1 260px; font-size: 13px; color: var(--muted); }
 .dcard.fyicard { border-style: dashed; border-color: var(--rule); }
 .dcard.fyicard .kind { color: var(--muted); background: var(--off-soft); }
+/* an owner's call: "may be out of date" / "waiting N days" (a hint only) and "<CODE> replied" */
+.oc-hint { font-size: 12px; padding: 1px 8px; border-radius: 999px; background: var(--off-soft); color: var(--muted); overflow-wrap: anywhere; }
+.oc-hint.weak { background: none; box-shadow: inset 0 0 0 1px var(--rule); }
+.oc-replied { font-size: 12px; padding: 1px 8px; border-radius: 999px; box-shadow: inset 0 0 0 1px var(--rule); color: var(--ink); overflow-wrap: anywhere; }
+.fyi-head h3 .n { color: var(--muted); font-weight: 500; }
+.downgrade-row .reason { flex: 1 1 200px; min-width: 0; }
 .status.noted { background: var(--off-soft); color: var(--muted); }
 .btn.linkish { min-height: 32px; padding: 4px 10px; font-size: 13px; border-style: dashed; color: var(--muted); }
 .status.undelivered { background: var(--deny-soft); color: var(--deny); }
@@ -1951,7 +1957,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     <div class="dgrid" id="dec-list"></div>
     <section class="fyi" id="fyi" aria-labelledby="h-fyi" hidden>
       <div class="fyi-head">
-        <h3 id="h-fyi" data-i18n>For your information</h3>
+        <h3 id="h-fyi"><span data-i18n>For your information</span> <span class="n" id="fyi-n"></span></h3>
         <span class="hint" data-i18n>Asker messages passed on to you. No decision is needed: mark them noted once you have seen them.</span>
         <button class="btn" type="button" id="fyi-all" hidden data-i18n>Mark all noted…</button>
       </div>
@@ -2807,6 +2813,39 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   const pendingDecisions = () => S.decisions.filter((d) => isOpen(d) && !isFyi(d))
     .sort((a, b) => (maybeAnswered(a) - maybeAnswered(b)) || ts(a.created_at) - ts(b.created_at));
   const fyiDecisions = () => S.decisions.filter((d) => isOpen(d) && isFyi(d)).sort((a, b) => ts(a.created_at) - ts(b.created_at));
+  // An owner's call's default options (lib/messages.py OWNER_CALL_OPTIONS) are stored in English and
+  // shown translated; the answer sent stays the stored text (display only). A card made before the
+  // four defaults keeps its own options: LEGACY_LABELS only changes how such an option looks.
+  const OWNER_CALL_OPTIONS = ["I'll handle it myself", 'A session handled it — noted', 'Pass it to a session', 'Decline (say why)'];
+  const LEGACY_LABELS = { "I'll handle it": "I'll handle it myself (old option)" };
+  function ocLabel(o) {
+    o = str(o);
+    if (Object.hasOwn(LEGACY_LABELS, o)) return tr(LEGACY_LABELS[o]);
+    return OWNER_CALL_OPTIONS.includes(o) ? tr(o) : o;
+  }
+  // "May be out of date" (lib/owner_call.py stale_hint, a hint only: it never closes or answers a
+  // card): every time the card's text mentions has passed, or it mentions none and has waited days.
+  function staleChip(d) {
+    const hnt = d && d.stale_hint && typeof d.stale_hint === 'object' ? d.stale_hint : null;
+    if (!hnt) return null;
+    if (ts(hnt.latest)) {
+      const t = new Date(ts(hnt.latest)), p2 = (n) => String(n).padStart(2, '0');
+      const at = p2(t.getMonth() + 1) + '-' + p2(t.getDate()) + ' ' + p2(t.getHours()) + ':' + p2(t.getMinutes());
+      return h('span', { class: 'oc-hint', title: tr('A hint only: nothing was closed or answered.'), text: tr('May be out of date: every time it mentions has passed (latest {at})', { at }) });
+    }
+    const n = Number(hnt.waited_days);
+    if (Number.isFinite(n) && n > 0) return h('span', { class: 'oc-hint weak', text: tr(n === 1 ? 'Waiting {n} day' : 'Waiting {n} days', { n }) });
+    return null;
+  }
+  // "<CODE> replied in the thread": the operator opened it as a decision after a session answered.
+  function repliedChip(d) {
+    const codes = (Array.isArray(d.replied_by) ? d.replied_by : []).map(str).filter(Boolean);
+    return codes.length ? h('span', { class: 'oc-replied', text: tr('{who} replied in the thread', { who: codes.join(', ') }) }) : null;
+  }
+  // "Make it a notice": the owner turns an open owner's call into an FYI (lib/owner_call.py downgrade):
+  // never a production gate or a red line, never an answer.
+  const canDowngrade = (d) => d.kind === 'owner_call' && d.status === 'pending' && !isFyi(d) && !isProdGate(d) && d.red_line !== true
+    && canNote() && typeof adapter.downgradeDecision === 'function';
   // "Noted, no decision": the board's owner on the self-hosted board only (board-serve checks again).
   const canNote = () => isLocal() && S.isOwner === true && typeof adapter.noteDecision === 'function';
   function attention() {
@@ -2814,6 +2853,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     const fromCodes = new Set(pend.map((d) => lc(d.from)));
     const waitingSessions = S.sessions.filter((s) => s.state === 'needs-you' && !fromCodes.has(lc(s.code)) && !(s.aliases || []).some((a) => fromCodes.has(lc(a))));
     return { decisions: pend.length, sessions: waitingSessions.length, total: pend.length + waitingSessions.length,
+      ownerCalls: pend.filter((d) => d.kind === 'owner_call').length,
       decIds: pend.map((d) => str(d.id)), sessionCodes: waitingSessions.map((s) => str(s.code)) };
   }
 
@@ -2844,7 +2884,8 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     $('#needs-n').textContent = a.total;
     $('#needs-tile').classList.toggle('zero', a.total === 0);
     const parts = [];
-    if (a.decisions) parts.push(tr(a.decisions === 1 ? '{n} decision' : '{n} decisions', { n: a.decisions }));
+    if (a.decisions) parts.push(tr(a.decisions === 1 ? '{n} decision' : '{n} decisions', { n: a.decisions })
+      + (a.ownerCalls ? ' ' + tr(a.ownerCalls === 1 ? '(of which {n} owner\'s call)' : '(of which {n} owner\'s calls)', { n: a.ownerCalls }) : ''));
     if (a.sessions) parts.push(tr(a.sessions === 1 ? '{n} blocked session' : '{n} blocked sessions', { n: a.sessions }));
     $('#needs-sub').textContent = parts.length ? parts.join(' · ') : tr('Nothing waiting');
     const nd = $('#nav-dec'); nd.textContent = a.decisions; nd.classList.toggle('hot', a.decisions > 0);
@@ -3306,7 +3347,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
 
   /* committee advice (lib/advice.py): what sessions recommended while the owner was away. Shown on
      the card as information; it never answers, and the answer buttons stay the owner's. */
-  const ADV_FROZEN = { answered: 'frozen when the question was answered', owner_back: 'frozen when the owner came back', away_changed: 'frozen: from an earlier away period', decided: 'became the decision: every session asked agreed' };
+  const ADV_FROZEN = { answered: 'frozen when the question was answered', owner_back: 'frozen when the owner came back', away_changed: 'frozen: from an earlier away period', decided: 'became the decision: every session asked agreed', downgraded: 'frozen: it became a notice, no decision' };
   // The owner's setting (lib/committee.py): "committee" lets a unanimous recommendation become the
   // decision while the owner is away. Unknown (not mirrored yet) reads as owner_final, the default.
   const committeeDecides = (d) => {
@@ -3386,10 +3427,16 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     const card = h('article', { id: 'dec-' + d.id, class: 'dcard fyicard', 'aria-label': tr('For your information from {who}', { who: str(d.from) }) });
     card.append(h('div', { class: 'dmeta' },
       h('span', { class: 'kind', text: tr('FYI') }),
+      staleChip(d),
       h('span', { class: 'code-chip', text: str(d.from) || '?' }),
       timeEl(d.created_at),
       noteSelBox(d)));
     card.append(h('h3', { text: str(d.question) || tr('For your information') }));
+    const dg = d.downgraded && typeof d.downgraded === 'object' ? d.downgraded : null;
+    if (dg) {
+      const who = tr(str(dg.by) === 'owner' ? 'the owner' : 'the operator');
+      card.append(h('p', { class: 'note', role: 'note', text: str(dg.reason) ? tr('Turned into a notice by {who}: {reason}', { who, reason: str(dg.reason) }) : tr('Turned into a notice by {who}.', { who }) }));
+    }
     if (d.context) card.append(...[].concat(clampText('ctx:' + d.id, str(d.context), 'ctx')));
     if (busy) card.append(h('p', { class: 'saving', text: tr('Saving…') }));
     else if (canNote()) card.append(h('div', { class: 'noted-row' }, h('button', { class: 'btn primary', type: 'button', onclick: () => noteOne(d), text: tr('Noted') })));
@@ -3412,7 +3459,9 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     card.append(h('div', { class: 'dmeta' },
       h('span', { class: 'lamp needs', 'aria-hidden': 'true' }),
       h('span', { class: 'kind', text: kindLabel }),
+      d.kind === 'owner_call' ? staleChip(d) : null,
       h('span', { class: 'code-chip', text: str(d.from) || '?' }),
+      d.kind === 'owner_call' ? repliedChip(d) : null,
       d.status === 'unauthorized' ? h('span', { class: 'status unauthorized', text: tr('unauthorized') }) : null,
       escChip(d),
       timeEl(d.created_at),
@@ -3465,6 +3514,17 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     const canResolve = plainAsk && d.kind === 'question' && !busy && canAnswer() && isLocal() && appr !== false && typeof adapter.resolveDecision === 'function';
     // "Noted, no decision" on an owner's call: the owner only, with a confirm step.
     const canNoted = d.kind === 'owner_call' && !busy && canNote();
+    const canFyi = !busy && canDowngrade(d);
+    if (canFyi && conf === DOWNGRADE) {
+      const reason = h('input', { id: 'fyi-reason-' + d.id, class: 'reason', type: 'text', maxlength: '300', placeholder: tr('Why no decision is needed (optional)'), 'aria-label': tr('Why no decision is needed (optional)') });
+      reason.value = S.drafts['fyi:' + d.id] || '';
+      reason.addEventListener('input', () => { S.drafts['fyi:' + d.id] = reason.value; });
+      card.append(h('div', { class: 'confirm-row downgrade-row' },
+        h('span', { class: 'q', text: tr('Make this a notice? There will be no decision: it moves to For your information, and the thread says so. This is not an answer.') }),
+        reason,
+        h('button', { class: 'btn solid allow', type: 'button', dataset: { focus: 'confirm' }, onclick: () => downgradeOne(d, reason.value), text: tr('Yes, make it a notice') }),
+        h('button', { class: 'btn', type: 'button', onclick: () => { S.confirm = null; renderDecisions(); }, text: tr('Cancel') })));
+    }
     if (canNoted && conf === NOTED) {
       card.append(h('div', { class: 'confirm-row' },
         h('span', { class: 'q', text: tr('Mark this as noted? Nothing is decided: the thread says you have seen it, not a decision or an approval.') }),
@@ -3494,16 +3554,16 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       if (offline) { tip = tip || tr('Answers will queue until the operator returns'); card.append(h('p', { class: 'note queue', text: tr('Operator offline — answers are saved and queued until the operator returns.') })); }
       const opts = isPerm ? (truncated ? ['deny'] : ['allow', 'deny']) : Array.isArray(d.options) && d.options.length ? d.options.map(str).filter(Boolean) : isGate ? ['approve', 'request changes'] : [];
       const needsConfirm = isPerm || isProdGate(d);
-      if (conf && conf !== RESOLVE && conf !== NOTED) {
+      if (conf && conf !== RESOLVE && conf !== NOTED && conf !== DOWNGRADE) {
         const cls = optionClass(conf);
         const q = isPerm ? (conf === 'allow' ? tr('Allow {tool} to run?', { tool: str(d.tool_name) || tr('this') }) : tr('Deny this request?'))
-          : tr('Answer "{answer}" at the production gate?', { answer: conf });
+          : tr('Answer "{answer}" at the production gate?', { answer: d.kind === 'owner_call' ? ocLabel(conf) : conf });
         card.append(h('div', { class: 'confirm-row' },
           h('span', { class: 'q', text: q }),
           h('button', { class: 'btn solid ' + (cls === 'option' ? 'allow' : cls), type: 'button', dataset: { focus: 'confirm' },
-            onclick: () => answerDecision(d, conf), text: tr('Yes, {answer}', { answer: isPerm ? tr(conf === 'allow' ? 'allow' : 'deny') : conf }) }),
+            onclick: () => answerDecision(d, conf), text: tr('Yes, {answer}', { answer: isPerm ? tr(conf === 'allow' ? 'allow' : 'deny') : d.kind === 'owner_call' ? ocLabel(conf) : conf }) }),
           h('button', { class: 'btn', type: 'button', onclick: () => { S.confirm = null; renderDecisions(); }, text: tr('Cancel') })));
-      } else if (conf === RESOLVE || conf === NOTED) {
+      } else if (conf === RESOLVE || conf === NOTED || conf === DOWNGRADE) {
         // the confirm row above
       } else if (opts.length) {
         card.append(h('div', { class: 'opts', role: 'group', 'aria-label': tr('Options') },
@@ -3511,8 +3571,11 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
             const advised = !!adv && !isPerm && str(adv.option) !== '' && str(adv.option) === o;
             return h('button', { class: 'btn ' + optionClass(o) + (advised ? ' advised' : ''), type: 'button',
               onclick: () => (needsConfirm ? askConfirm(d.id, o) : answerDecision(d, o)),
-              'aria-describedby': advised ? 'adv-' + d.id : null, title: advised ? tr('Committee advice recommends this (not a decision)') : null,
-              text: isPerm ? tr(o === 'allow' ? 'Allow' : 'Deny') : o }, advised ? [' ', h('span', { class: 'adv-mark', 'aria-hidden': 'true', text: tr('advised') })] : null);
+              'aria-describedby': advised ? 'adv-' + d.id : null,
+              title: [advised ? tr('Committee advice recommends this (not a decision)') : '',
+                d.kind === 'owner_call' && Object.hasOwn(LEGACY_LABELS, o) ? tr('An older card\'s option, shown in today\'s words; the answer sent is its original text "{text}".', { text: o }) : ''].filter(Boolean).join(' · ') || null,
+              text: isPerm ? tr(o === 'allow' ? 'Allow' : 'Deny') : d.kind === 'owner_call' ? ocLabel(o) : o,
+              dataset: { answer: o } }, advised ? [' ', h('span', { class: 'adv-mark', 'aria-hidden': 'true', text: tr('advised') })] : null);
           })));
       }
       if (!isPerm && !conf) {
@@ -3523,13 +3586,15 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
         input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); submit(); } });
         card.append(h('div', { class: 'free' }, input, h('button', { class: 'btn primary', type: 'button', onclick: submit, text: tr('Send answer') })));
       }
-      if (tip) for (const b of card.querySelectorAll('.opts .btn, .free .btn, .confirm-row .btn')) b.title = tip + (b.classList.contains('advised') ? ' · ' + tr('Committee advice recommends this (not a decision)') : '');
+      // the option's own tooltip (advice, an older card's option) stays after the tip
+      if (tip) for (const b of card.querySelectorAll('.opts .btn, .free .btn, .confirm-row .btn')) b.title = tip + (b.title ? ' · ' + b.title : '');
     }
     if (canResolve && conf !== RESOLVE) {
       card.append(h('div', { class: 'resolve-row' }, h('button', { class: 'btn linkish', type: 'button', onclick: () => askConfirm(d.id, RESOLVE), text: tr('Mark answered in session') })));
     }
     if (canNoted && conf !== NOTED) {
-      card.append(h('div', { class: 'noted-row' }, h('button', { class: 'btn linkish', type: 'button', onclick: () => askConfirm(d.id, NOTED), text: tr('Noted, no decision') })));
+      card.append(h('div', { class: 'noted-row' }, h('button', { class: 'btn linkish', type: 'button', onclick: () => askConfirm(d.id, NOTED), text: tr('Noted, no decision') }),
+        canFyi && conf !== DOWNGRADE ? h('button', { class: 'btn linkish fyi-btn', type: 'button', onclick: () => askConfirm(d.id, DOWNGRADE), text: tr('Make it a notice') }) : null));
     }
     const link = sessionLink(d.from, tr(truncated ? 'Open in session' : 'Answer in session'));
     card.append(h('div', { class: 'dfoot' },
@@ -3548,6 +3613,19 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   }
   const RESOLVE = '\u0000resolve';  // the confirm step of "Mark answered in session" (never an option)
   const NOTED = '\u0000noted';      // the confirm step of "Noted, no decision" on an owner's call
+  const DOWNGRADE = '\u0000fyi';    // the confirm step of "Make it a notice" on an owner's call
+  function downgradeOne(d, reason) {
+    if (S.busy.has(d.id) || !canDowngrade(d)) return;
+    S.busy.add(d.id); S.confirm = null; renderDecisions();
+    adapter.downgradeDecision(d.id, str(reason).trim()).then(() => { delete S.drafts['fyi:' + d.id]; toast(tr('Made it a notice: it waits under For your information; mark it noted when seen.')); },
+      (e) => {
+        const code = e && e.code;
+        if (code === 'not_owner') { toast(tr('Only the board\'s owner turns an owner\'s call into a notice.'), true); return; }
+        if (code === 'agent_session') { toast(tr('Refused: this request came from a Claude Code session; only the owner makes it a notice.'), true); return; }
+        if (code === 'production' || code === 'red_line') { toast(tr('A production gate or a red line stays a decision.'), true); return; }
+        handleWriteError(e, code === 'gone' || code === 'not_found' || code === 'already_fyi');
+      }).finally(() => { S.busy.delete(d.id); renderDecisions(); });
+  }
   function noteOne(d) {
     if (S.busy.has(d.id) || !canNote()) return;
     S.busy.add(d.id); S.confirm = null; renderDecisions();
@@ -3941,6 +4019,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       buildDecision);
     const fyi = fyiDecisions();
     $('#fyi').hidden = fyi.length === 0;
+    $('#fyi-n').textContent = fyi.length ? '(' + fyi.length + ')' : '';
     reconcile($('#fyi-list'), fyi, (d) => d.id, (d) => JSON.stringify(d) + '|' + nctx + '|' + (S.busy.has(d.id) ? 'b' : ''), buildFyi);
     renderNotedBar();
 
@@ -3963,7 +4042,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
           h('span', { class: 'code-chip', text: str(d.from) || '?' }), ' ',
           str(d.question) || (d.kind === 'permission' ? tr('{tool} permission', { tool: str(d.tool_name) || 'tool' }) : isGateDecision(d) ? tr('{stage} gate', { stage: stageName(d.stage || d.gate) }) : tr('Question')),
           nd ? h('span', { class: 'undeliv' }, ' ', tr('Not delivered: {why}', { why: reasonText(d) })) : null,
-          d.answer != null && d.answer !== '' ? h('span', null, ' → ', h('span', { class: 'ans', text: str(d.answer) })) : null,
+          d.answer != null && d.answer !== '' ? h('span', null, ' → ', h('span', { class: 'ans', text: d.kind === 'owner_call' ? ocLabel(str(d.answer)) : str(d.answer) })) : null,
           sessionNote(d) ? h('span', { class: 'via-session' }, ' · ', sessionNote(d)) : null,
           cmtOf(d) ? h('span', { class: 'cmt-past' }, ' ', h('span', { class: 'cmt-tag', text: tr('Decided by committee') }),
             cmtRed(d) ? [' ', h('span', { class: 'cmt-red', text: tr(cmtOf(d).production ? 'red line · production gate' : 'red line') })] : null,
@@ -4984,9 +5063,10 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       case 'owner_fyi': return tr(str(a.away) === '1' ? 'Forwarded to the owner as a notification (FYI, no decision needed). The owner is away and sees it when back.'
         : 'Forwarded to the owner as a notification (FYI, no decision needed).');
       case 'owner_noted': return tr('The owner has seen this (noted, no decision). It is not a decision or an approval; nothing was decided for you.');
+      case 'owner_downgraded': return tr('Turned into a notice for the owner; there will be no decision. This is not an answer.');
       case 'owner_answer': return tr(str(a.by) === 'committee'
         ? 'While the owner was away, the sessions decided on the owner\'s behalf by unanimous agreement ({decision}): {answer}. The owner follows up when back.'
-        : 'The owner decided ({decision}): {answer}', v);
+        : 'The owner decided ({decision}): {answer}', Object.assign({}, v, { answer: ocLabel(v.answer) }));
       default: return null;
     }
   }
@@ -10845,6 +10925,8 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       resolveDecision(id) { return post('/api/decisions/' + encodeURIComponent(id) + '/resolve', { confirm: 'resolve' }); },
       // Owners only: an owner's call (or an FYI) seen, no decision (lib/owner_call.py note).
       noteDecision(id) { return post('/api/decisions/' + encodeURIComponent(id) + '/answer', { noted: true }); },
+      // Owners only: an owner's call becomes a notice, no decision, not an answer (lib/owner_call.py downgrade).
+      downgradeDecision(id, reason) { return post('/api/decisions/' + encodeURIComponent(id) + '/fyi', reason ? { confirm: 'fyi', reason } : { confirm: 'fyi' }); },
       // Approvers only; board-serve runs `board away on|off --by board:<identity>`.
       setAway(state, said) { return post('/api/away', { state, said }); },
       // Owners only: do not disturb (lib/availability.py); askers get a canned reply while it is on.
@@ -12981,6 +13063,33 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       "Clear": "清除",
       "noted": "知悉",
       "Only one session gives advice, so the committee cannot decide this for you: it waits for your decision.": "只有一個 session 提建議，委員會無法代決，等你決定。",
+      "I'll handle it myself": "我自己處理",
+      "A session handled it — noted": "session 已處理，我知悉",
+      "Pass it to a session": "交給 session 處理",
+      "Decline (say why)": "婉拒（請說明原因）",
+      "I'll handle it myself (old option)": "我自己處理（舊選項）",
+      "An older card's option, shown in today's words; the answer sent is its original text \"{text}\".": "舊卡片的選項，以現在的說法顯示；送出的回覆仍是原本的文字「{text}」。",
+      "(of which {n} owner's call)": "（其中 {n} 筆主人決定事項）",
+      "(of which {n} owner's calls)": "（其中 {n} 筆主人決定事項）",
+      "A hint only: nothing was closed or answered.": "只是提示：沒有關閉或回覆任何事項。",
+      "May be out of date: every time it mentions has passed (latest {at})": "可能已過期：內文提到的時間都已過（最晚 {at}）",
+      "Waiting {n} day": "已等 {n} 天",
+      "Waiting {n} days": "已等 {n} 天",
+      "{who} replied in the thread": "{who} 已在對話串回覆",
+      "the owner": "主人",
+      "the operator": "operator",
+      "Turned into a notice by {who}: {reason}": "已由{who}改為通知：{reason}",
+      "Turned into a notice by {who}.": "已由{who}改為通知。",
+      "Why no decision is needed (optional)": "為什麼不需要決定（選填）",
+      "Make this a notice? There will be no decision: it moves to For your information, and the thread says so. This is not an answer.": "要改為通知嗎？不會有決定：它會移到「給你的通知」，對話串也會註明。這不是回覆。",
+      "Yes, make it a notice": "是，改為通知",
+      "Make it a notice": "改為通知",
+      "Made it a notice: it waits under For your information; mark it noted when seen.": "已改為通知：它在「給你的通知」等你，看過後標為知悉。",
+      "Only the board's owner turns an owner's call into a notice.": "只有看板的主人可以把主人決定事項改為通知。",
+      "Refused: this request came from a Claude Code session; only the owner makes it a notice.": "已拒絕：這個請求來自 Claude Code session；只有主人可以改為通知。",
+      "A production gate or a red line stays a decision.": "production 關卡或紅線一律維持為決定。",
+      "Turned into a notice for the owner; there will be no decision. This is not an answer.": "已改為給主人的通知，不會做決定。這不是回覆。",
+      "frozen: it became a notice, no decision": "已凍結：已改為通知，不做決定",
       "With the owner as a notification (FYI): no decision is needed.": "已作為通知轉給主人（FYI），不需要決定。",
       "Forwarded to the owner as a notification (FYI, no decision needed). The owner is away and sees it when back.": "已轉給主人（通知，不需要決定）。主人目前不在，回來後會看到。",
       "Forwarded to the owner as a notification (FYI, no decision needed).": "已轉給主人（通知，不需要決定）。",
