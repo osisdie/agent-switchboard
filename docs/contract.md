@@ -2384,17 +2384,20 @@ decision replaces the FYI, as above).
 
 **May be out of date (a hint only).** `owner_call.due_dates(text, base_ms)` (pure) reads the
 operator's note and the asker's words; `base_ms` is when the message was written (`request.message_at`,
-else the time in its `m-<ms>-…` id, else the card's `created_at`): M/D, M-D or YYYY-MM-DD (also `/`
+else the time in its `m-<ms>-…` id, else the card's `created_at`; held within 60 days before the
+card's `created_at` and never after it): M/D, M-D or YYYY-MM-DD (also `/`
 or `.`), optionally a weekday such as （一） and `HH:MM` or `HH:MM 到 HH:MM` (the end counts;
 下午 / 晚上 / 中午 with 1-11 add 12, 晚上 12:00 is 23:59 that day); a date without a time is 23:59
 that day; the year is the one closest to the message (-60 to +300 days); only times still ahead when
 the message was written count (an earlier date is background, "12-16 已加好"); 今天 / 明天 (of that
 day) count only in a deadline phrase ("今天 17:00 前", "明天前"; never "今天起", "今天看",
 "今天之前的"). No date: a match right after a letter, digit, hyphen, slash, dot, colon or `=`
-("v1/2", "x = 1/2"); after a ratio word ("進度 3/4", "第 1/2 階段"); without a year, right after an
-English word other than by, due, until, till, before, deadline or a weekday ("merge-gate 1/2",
-"reduced to 1/2", "on 1/5"; "due 12/30", "Friday 12/30" count); after "by", a bare M/D that does not
-end the phrase ("by 1/2 的 reviewers"). When unsure, no date. `create` stores them as
+("v1/2", "x = 1/2"); after a ratio word ("進度 3/4", "第 1/2 階段"; not 約: "約 1/5 上線" counts);
+without a year, right after an English word other than by, due, until, till, before, deadline, eta,
+closes, ends, starts, expires or a weekday ("merge-gate 1/2", "reduced to 1/2", "on 1/5"; "due
+12/30", "ETA 1/5", "Friday 12/30" count); after "by", a bare M/D that neither ends the phrase nor
+goes on with a time or a weekday ("by 1/2 的 reviewers"; "by 12/30 at 17:00", "by 12/30 (Fri)",
+"by 1/2 下班前" count). When unsure, no date. `create` stores them as
 `request.dates` (epoch ms); an older card gets them computed the same way when read. `decision_row` serves `stale_hint` on an open owner's
 call: `{latest}` when every counted time has passed (the latest), `{waited_days}` when it names none
 and is older than 3 days. The page shows a grey chip by the kind label ("May be out of date: every

@@ -1309,6 +1309,19 @@ class OwnerCall(unittest.TestCase):
             rc, _out, err = self.fyi_cli([did], claimed)
             self.assertEqual(rc, 2, claimed)
             self.assertIn("its own session code", err)
+        # the operator's codes cannot be read: exit 2 with a plain message, no traceback
+        real_ops = messages.committee_operator_codes
+
+        def broken(home):
+            raise ValueError("bad json")
+        messages.committee_operator_codes = broken
+        try:
+            rc, _out, err = self.fyi_cli([did], "BOARD")
+        finally:
+            messages.committee_operator_codes = real_ops
+        self.assertEqual(rc, 2, err)
+        self.assertIn("cannot read the operator's codes (ValueError)", err)
+        self.assertNotIn("Traceback", err)
         self.assertEqual(rd("decisions", did + ".json"), before)
         # a write that fails half-way: the decision is written last, so it stays a decision and a
         # second run finishes it (one thread note, not two)
@@ -1507,13 +1520,19 @@ class OwnerCall(unittest.TestCase):
         self.assertEqual(when("12/28 晚上 9:00"), ["2026-12-28 21:00"])
         self.assertEqual(when("by 12/28."), ["2026-12-28 23:59"])
         self.assertEqual(when("by 12/28 前"), ["2026-12-28 23:59"])
+        for text, day in (("ETA 1/5", "2027-01-05"), ("expires 12/30", "2026-12-30"), ("約 1/5 上線", "2027-01-05"),
+                          ("closes 12/30", "2026-12-30"), ("ends 12/30", "2026-12-30"), ("starts 12/30", "2026-12-30"),
+                          ("by 1/2 下班前", "2027-01-02"), ("by 12/30 at 17:00", "2026-12-30"),
+                          ("by 12/30 (Fri)", "2026-12-30"), ("by 12/30（五）", "2026-12-30")):
+            got = when(text)
+            self.assertEqual([x[:10] for x in got], [day], (text, got))
         self.assertEqual(when("今天 17:00 前請決定"), ["2026-12-20 17:00"])
         self.assertEqual(when("明天前給我"), ["2026-12-21 23:59"])
         self.assertEqual(when("today by 18:00"), ["2026-12-20 18:00"])
         for text in ("今天起暫停", "今天看一下", "今天前往機房", "merge-gate 1/2 passed", "step 3/4", "v1/2",
                      "example.com/12/30", "DEMO-12-3", "13/40", "2/30", "12-16 已加好", "今天 09:00 前",
                      "by 1/2 的 reviewers", "reduced to 1/2", "進度 3/4", "完成度 1/2", "第 1/2 階段",
-                     "x=1/2", "x = 1/2", "x＝1/2", "今天之前的紀錄", "closes 12/30", "see 12/30"):
+                     "x=1/2", "x = 1/2", "x＝1/2", "今天之前的紀錄", "see 12/30"):
             self.assertEqual(when(text), [], text)
         # the base is when the message was written: 明天 and "already past" follow it, not the card
         sent = ms(2026, 12, 18, 10, 0)
@@ -1525,6 +1544,16 @@ class OwnerCall(unittest.TestCase):
         d["request"].pop("message_at")           # no message_at: the time in the message id
         d["message_id"] = "m-%d-abc123" % sent
         self.assertEqual(owner_call.message_ms(d), sent)
+        # held within [created_at - 60 days, created_at]: an odd id never moves the base far
+        card_at = ms(2026, 12, 20, 10, 0)
+        d["message_id"] = "m-9999999999999-x"
+        self.assertEqual(owner_call.message_ms(d), card_at)
+        d["message_id"] = "m-1234567890-x"
+        self.assertEqual(owner_call.message_ms(d), card_at - 60 * 86400000)
+        d["message_id"] = "m-%d-abc123" % sent
+        d["request"]["message_at"] = card_at + 86400000
+        self.assertEqual(owner_call.message_ms(d), card_at)
+        d["request"].pop("message_at")
         d.pop("message_id")                      # neither: the card's created_at
         self.assertEqual(owner_call.message_ms(d), ms(2026, 12, 20, 10, 0))
         got = [dt.datetime.fromtimestamp(x / 1000).strftime("%Y-%m-%d %H:%M") for x in owner_call.card_dates(d)]

@@ -1367,7 +1367,11 @@ def owner_call_fyi(home, args):
     by = args.by
     if via == "operator":
         # the operator records its own code, never a claimed owner (board:/cli:) or an email
-        ops = {c.casefold(): c for c in committee_operator_codes(home)}
+        try:
+            ops = {c.casefold(): c for c in committee_operator_codes(home)}
+        except Exception as exc:  # noqa: BLE001 - said plainly, no traceback
+            raise MessageError("bad_operator", "cannot read the operator's codes (%s); check operator.json"
+                               % type(exc).__name__) from None
         if not CODE_RE.fullmatch(args.by) or args.by.casefold() not in ops:
             raise MessageError("bad_by", "the operator's --by is its own session code (%s)" % ", ".join(sorted(ops.values())))
         by = ops[args.by.casefold()]

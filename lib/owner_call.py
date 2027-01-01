@@ -360,7 +360,7 @@ def _create(home, mid, by, options, note, advisor, production, red_line, cfg, co
     op_note = clean(guard.scrub(re.sub(r"\s+", " ", note).strip())) if note and note.strip() else ""
     words = untrusted(rec.get("body"))
     # the message's own time: its "明天前" and its past dates are read from when it was written
-    msg_at = _ms(rec.get("created_at")) or now
+    msg_at = min(_ms(rec.get("created_at")) or now, now)
     # the operator's note first, the asker's words last, labelled and fenced: nothing in them can
     # read as the operator's or the board's
     ctx = ("Operator's note: %s " % op_note) if op_note else ""
@@ -515,12 +515,14 @@ REL_RE = re.compile(r"(今天|今日|明天|明日)\s*(?:(上午|下午|晚上|�
                     r"|\b(today|tomorrow)\s+(?:by|before)\s+([01]?\d|2[0-3]):([0-5]\d)\b", re.I)
 # English words after which a date still reads as one ("due 12/30", "Friday 12/30"); after any other
 # word ("merge-gate 1/2", "reduced to 1/2", "step 3/4") it is taken as a count or a fraction: no date
-DATE_WORDS = {"by", "due", "until", "till", "before", "deadline", "monday", "tuesday", "wednesday", "thursday",
+DATE_WORDS = {"by", "due", "until", "till", "before", "deadline", "eta", "closes", "ends", "starts", "expires", "monday", "tuesday", "wednesday", "thursday",
               "friday", "saturday", "sunday", "mon", "tue", "wed", "thu", "fri", "sat", "sun"}
-# Chinese words after which M/D is a ratio or a count ("進度 3/4", "第 1/2 階段", "約 1/3")
-RATIO_RE = re.compile(r"(?:進度|进度|完成度|比例|比率|約|约|共|第|佔|占|得分|分數|分数|票數|票数|通過|通过|剩|剩下)\s*$")
-# after "by" a bare M/D must end the phrase ("by 12/30.", "by 12/30 前"): "by 1/2 的 reviewers" is a share
-BY_END_RE = re.compile(r"\s*(?:$|[.,;:!?)\]，。；：！？）」』]|之前|以前|前|截止|為止|为止)")
+# Chinese words after which M/D is a ratio or a count ("進度 3/4", "第 1/2 階段"); not 約 ("約 1/5 上線")
+RATIO_RE = re.compile(r"(?:進度|进度|完成度|比例|比率|共|第|佔|占|得分|分數|分数|票數|票数|通過|通过|剩|剩下)\s*$")
+# after "by" a bare M/D must end the phrase ("by 12/30.", "by 12/30 前") or go on with a time or a
+# weekday ("by 12/30 at 17:00", "by 12/30 (Fri)", "by 1/2 下班前"): "by 1/2 的 reviewers" is a share
+BY_END_RE = re.compile(r"\s*(?:$|[.,;:!?)\]，。；：！？）」』]|之前|以前|前|截止|為止|为止"
+                       r"|at\b|\(|（|下班|中午|晚上|下午|上午)")
 DATE_MIN_DAYS, DATE_MAX_DAYS = -60, 300     # the year: the one that puts the date closest to the message
 
 
@@ -556,18 +558,29 @@ def _not_a_date(text, m, year=False, bare=False):
     return word == "by" and bare and not BY_END_RE.match(text, m.end())
 
 
+MESSAGE_MAX_AGE_MS = 60 * 86400000     # a message at most this much older than its card
+
+
 def message_ms(d):
     """When the card's message was written: request.message_at, else the time in its message id
-    (m-<ms>-…), else the card's own created_at."""
+    (m-<ms>-…), else the card's own created_at. Held within [created_at - 60 days, created_at]
+    when the card's created_at is known (a wrong or odd id never moves the base far)."""
     req = d.get("request") if isinstance(d.get("request"), dict) else {}
+    created = _ms(d.get("created_at"))
     at = req.get("message_at")
+    v = None
     if isinstance(at, int) and not isinstance(at, bool) and at > 0:
-        return at
-    mm = re.fullmatch(r"m-([0-9]{10,16})-[a-z0-9]+", str(d.get("message_id") or req.get("message_id") or ""))
-    if mm:
-        v = int(mm.group(1))
-        return v if v >= 10 ** 12 else v * 1000
-    return _ms(d.get("created_at"))
+        v = at
+    else:
+        mm = re.fullmatch(r"m-([0-9]{10,16})-[a-z0-9]+", str(d.get("message_id") or req.get("message_id") or ""))
+        if mm:
+            v = int(mm.group(1))
+            v = v if v >= 10 ** 12 else v * 1000
+    if v is None:
+        return created
+    if created > 0:
+        v = max(created - MESSAGE_MAX_AGE_MS, min(v, created))
+    return v
 
 
 def due_dates(text, base_ms):
