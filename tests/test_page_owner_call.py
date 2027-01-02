@@ -5,10 +5,14 @@ the "Needs you" count; the owner marks a call noted (a confirm step in the page,
 an FYI with one click, and several at once from the bar (the ones that fail stay selected); an
 owner's call never offers "Mark answered in session"; advice from its advisor alone says the
 committee cannot decide it; zh-TW. The default options show translated (the answer sent is the
-stored English text), an older card's "I'll handle it" shows as an old option, "<CODE> replied in
-the thread" and "may be out of date" chips, the "(of which N owner's calls)" count and the FYI
-count, and "Make it a notice" (a confirm step in the page) moves a decision under For your
-information.
+stored English text), an older card's "I'll handle it" shows in today's words (never "old"),
+"<CODE> replied in the thread" and "may be out of date" chips, out-of-date calls sorted after the
+fresh ones under their own heading, the "(of which N owner's calls)" count, the FYI count and a
+Select all that says it includes the FYIs, and "Make it a notice" (a confirm step in the page)
+moves a decision under For your information. A card's headline is the asker's words (the stored
+question in its tooltip), with whose words they are (untrusted), the message and the advisor on a
+smaller line after them; the noted bar never prints "null". The zh-TW confirms say "not a
+decision" once.
 
 Needs python playwright and a Chromium it can launch; without them it prints "skipped" and exits 0.
 CI does not run it. PLAYWRIGHT_CHROMIUM_EXECUTABLE points at a specific Chromium / headless shell.
@@ -36,6 +40,7 @@ except ImportError:
     sys.exit(0)
 
 passed = failed = 0
+PAGE_FILE = os.path.join(REPO, "artifact", "board.html")
 
 
 def check(name, cond, detail=None):
@@ -70,7 +75,18 @@ VIEW_JS = """() => {
 }"""
 
 
+def zh_repeats():
+    """zh-TW strings that say "not a decision" (不是決定 / 不算決定) more than once."""
+    import re
+    with open(PAGE_FILE, encoding="utf-8") as fh:
+        page = fh.read()
+    vals = re.findall(r'^\s*"(?:[^"\\]|\\.)*": "((?:[^"\\]|\\.)*)",?$', page, re.M)
+    return [v for v in vals if len(re.findall("(?:不是|不算)決定", v)) > 1 or v.count("不是決定") + v.count("沒有做決定") > 1]
+
+
 def main():
+    bad = zh_repeats()
+    check("zh-TW: no string says 'not a decision' twice", not bad, bad)
     tmp = tempfile.mkdtemp(prefix="switchboard-owner-call-page.", dir="/tmp")
     srv = None
     try:
@@ -125,6 +141,9 @@ def main():
         d1 = call("please choose the rollout day for the new search page")
         as_session("API", "advise", d1, "--from", "API", "--option", "1", "I can take it: the change is small.")
         d2 = call("please approve the new vendor contract")
+        LONG = ("please move the quarterly planning review to next week, because half of the team is at the "
+                "offsite and the numbers from finance are not final yet; tell me if that breaks anything")
+        dLong = call(LONG)
         f1 = call("please tell the design lead the review moved to 3pm", fyi=True)
         f2 = call("the docs site at example.com is back up", fyi=True)
         f4 = call("DEMO-123 shipped to staging", fyi=True)
@@ -164,11 +183,35 @@ def main():
             print("layout:")
             pg = new_page(1280, f2)
             v = pg.evaluate(VIEW_JS)
-            check("FYIs are not counted in Needs you", v["needs"] == "3", v)
-            check("the decisions list has the calls and the ask, never an FYI", sorted(v["pending"]) == sorted([d1, d2, q1]), v)
+            check("FYIs are not counted in Needs you", v["needs"] == "4", v)
+            check("the decisions list has the calls and the ask, never an FYI", sorted(v["pending"]) == sorted([d1, d2, dLong, q1]), v)
             check("For your information lists the FYIs", v["fyiShown"] and v["fyi"] == [f1, f2, f4], v)
             check("its heading counts them", v["fyiN"] == "(3)", v)
-            check("Needs you says how many are owner's calls", v["sub"] == "3 decisions (of which 2 owner's calls)", v)
+            check("Needs you says how many are owner's calls, and that the FYIs are not counted",
+                  v["sub"] == "4 decisions (of which 3 owner's calls) · 3 FYI not counted", v)
+            check("Select all says it includes the FYIs (it adds up with Needs you and the FYI count)",
+                  pg.text_content("#noted-all") == "Select all (6: 3 to decide + 3 FYI)", pg.text_content("#noted-all"))
+            check("the noted bar with nothing ticked prints no null/undefined",
+                  "null" not in v["bar"] and "undefined" not in v["bar"] and v["bar"].startswith("Owner's calls: tick"), v["bar"])
+            card = pg.evaluate("""(id) => { const c = document.getElementById('dec-' + id), hd = c.querySelector('h3');
+              const kids = [...c.children].map((e) => e.className || e.tagName);
+              return { head: hd.textContent, cls: hd.className, title: hd.title, src: c.querySelector('.oc-src').textContent,
+                after: kids.indexOf('oc-src') === kids.indexOf('oc-head') + 1, words: !!c.querySelector('.oc-words'),
+                text: c.innerText }; }""", d1)
+            m1 = dec(d1)["message_id"]
+            check("an owner's call's headline is what the asker asks", card["cls"] == "oc-head"
+                  and card["head"] == "«please choose the rollout day for the new search page»", card)
+            check("  the stored question stays in its tooltip", card["title"] == "Owner's call: ann@example.com's request (message %s)" % m1, card)
+            check("  a smaller line after it: whose words (untrusted), the message, the advisor",
+                  card["after"] and card["src"] == "The asker's words, untrusted · message %s · advisor while you are away: API" % m1, card)
+            check("  the boilerplate is gone from in front of the words; short words are not repeated",
+                  "Asker's words (untrusted" not in card["text"] and "Advisor while you are away" not in card["text"] and not card["words"], card)
+            fy = pg.evaluate("(id) => { const c = document.getElementById('dec-' + id); return [c.querySelector('h3').textContent, c.querySelector('.oc-src').textContent]; }", f2)
+            check("  an FYI card too", fy[0] == "«the docs site at example.com is back up»" and fy[1].startswith("The asker's words, untrusted · message "), fy)
+            lc = pg.evaluate("(id) => { const c = document.getElementById('dec-' + id); return [c.querySelector('h3').textContent, (c.querySelector('.oc-words') || {}).textContent || '']; }", dLong)
+            check("  long words: a clipped headline, the whole words under it",
+                  lc[0].startswith("«please move the quarterly planning") and lc[0].endswith("…»") and len(lc[0]) <= 114
+                  and lc[1] == LONG, lc)
             opts = pg.evaluate("(id) => [...document.querySelectorAll('#dec-' + id + ' .opts .btn')].map((b) => [b.textContent, b.dataset.answer])", d2)
             check("the four default options, in English",
                   opts == [[o, o] for o in ("I'll handle it myself", "A session handled it — noted", "Pass it to a session", "Decline (say why)")], opts)
@@ -209,19 +252,24 @@ def main():
             pg.route("**/api/decisions/%s/answer" % f2, fake(409, "gone"))
             pg.route("**/api/decisions/%s/answer" % f4, fake(503, "busy"))
             pg.click("#noted-all")
-            pg.wait_for_function("() => document.querySelectorAll('.note-pick:checked').length === 3", timeout=4000)
+            pg.wait_for_function("() => document.querySelectorAll('.note-pick:checked').length === 4", timeout=4000)
             pg.click("#noted-ask")
             pg.wait_for_selector("#noted-yes", timeout=4000)
-            check("the bar asks first, in the page", "Mark 3 owner's calls as noted?" in pg.text_content("#noted-bar"))
+            bar = pg.text_content("#noted-bar")
+            check("the bar asks first, in the page, and says it once: no decision",
+                  "Mark 4 owner's calls as noted? Each thread only records that you have seen it: not a decision or an approval." in bar, bar)
             during = pg.evaluate("(id) => { document.getElementById('noted-yes').click(); const c = document.getElementById('dec-' + id); return [!!c.querySelector('.noted-row .btn'), c.querySelector('.note-pick').disabled]; }", f4)
             check("while the batch runs, a card in it has no Noted button and its box is locked", during == [False, True], during)
             pg.wait_for_function("() => { const r = document.getElementById('noted-res'); return r && r.textContent.includes('could not be'); }", timeout=8000)
             res = pg.text_content("#noted-res")
             check("the result: noted, already gone, and the one that failed",
-                  res == "1 marked noted. Already closed or gone: %s. 1 could not be marked: %s (busy). They stay selected." % (f2, f4), res)
+                  res == "2 marked noted. Already closed or gone: %s. 1 could not be marked: %s (busy). They stay selected." % (f2, f4), res)
             check("  shown as a failure", pg.evaluate("document.getElementById('noted-res').classList.contains('bad')"))
             pg.wait_for_function("(id) => !document.getElementById('dec-' + id)", arg=d1, timeout=8000)
-            check("the decision was noted", dec(d1).get("owner_call_result") == "noted")
+            pg.wait_for_function("(id) => !document.getElementById('dec-' + id)", arg=dLong, timeout=8000)
+            check("the decisions were noted", dec(d1).get("owner_call_result") == "noted" and dec(dLong).get("owner_call_result") == "noted")
+            bar = pg.text_content("#noted-bar")
+            check("the noted bar after a batch prints no null/undefined", "null" not in bar and "undefined" not in bar, bar)
             picks = pg.evaluate("(ids) => ids.map((id) => document.querySelector('#dec-' + id + ' .note-pick').checked)", [f2, f4])
             check("the gone one leaves the selection; the failed one stays selected", picks == [False, True], picks)
             check("each was sent once", sorted(sent.values()) == [1, 1], sent)
@@ -231,6 +279,8 @@ def main():
             pg.click("#noted-ask")
             pg.click("#noted-yes")
             pg.wait_for_function("() => { const r = document.getElementById('noted-res'); return r && r.textContent === '2 marked noted.'; }", timeout=8000)
+            bar = pg.text_content("#noted-bar")
+            check("  nothing left ticked: still no null/undefined in the bar", "null" not in bar and "undefined" not in bar, bar)
             check("  a clean result is not shown as a failure", not pg.evaluate("document.getElementById('noted-res').classList.contains('bad')"))
             pg.wait_for_function("() => document.getElementById('fyi').hidden", timeout=8000)
             check("retried: noted, the FYI section is gone", dec(f2).get("owner_call_result") == "noted"
@@ -248,7 +298,8 @@ def main():
             check("zh-TW: the Noted button", pg.text_content("#dec-%s .noted-row .btn" % f3) == "知悉")
             pg.click("#fyi-all")
             pg.wait_for_selector("#noted-yes", timeout=4000)
-            check("zh-TW: Mark all noted asks in the page, for the FYI only", "要把 1 筆主人裁決標為知悉嗎" in pg.text_content("#noted-bar"))
+            check("zh-TW: Mark all noted asks in the page, for the FYI only, saying 'not a decision' once",
+                  "要把 1 筆主人裁決標為知悉嗎？每個對話串只會記下你已經看過，不算決定，也不算核可。" in pg.text_content("#noted-bar"), pg.text_content("#noted-bar"))
             check("  the decision ticked before is no longer selected",
                   not pg.evaluate("(id) => document.querySelector('#dec-' + id + ' .note-pick').checked", d5))
             pg.click("#noted-yes")
@@ -277,11 +328,20 @@ def main():
             pg.wait_for_selector("#dec-%s .oc-hint" % dS, timeout=8000)
             check("the replied chip", pg.text_content("#dec-%s .oc-replied" % dA) == "API replied in the thread")
             hint = pg.text_content("#dec-%s .oc-hint" % dS)
-            check("the may-be-out-of-date chip", hint.startswith("May be out of date: every time it mentions has passed (latest "), hint)
+            check("the may-be-out-of-date chip", hint.startswith("May be out of date: every date it mentions has passed (latest "), hint)
+            order = pg.evaluate("() => [...document.querySelectorAll('#dec-list > *')].map((e) => e.classList.contains('dgroup') ? 'HEAD:' + e.textContent : e.id.slice(4))")
+            check("the out-of-date call sorts after the fresh ones, under its own heading",
+                  order[-2:] == ["HEAD:May be out of date (1): every date it mentions has passed", dS] and all(x in order[:-2] for x in (dA, dL, dF, q1)), order)
+            src = pg.evaluate("(id) => [...document.getElementById('dec-' + id).children].map((e) => [e.className, e.textContent])", dA)
+            cls = [c for c, _ in src]
+            check("the operator's note follows the words and the untrusted line, labelled",
+                  "oc-src" in cls and "ctx oc-note" in cls and cls.index("ctx oc-note") == cls.index("oc-src") + 1
+                  and dict(src)["ctx oc-note"] == "Operator's note: decide whether to move the Friday release anyway", src)
             check("  no chip on a card with a time ahead or a fresh undated one", not pg.query_selector("#dec-%s .oc-hint" % dF))
             leg = pg.evaluate("(id) => { const b = document.querySelector('#dec-' + id + ' .opts .btn'); return [b.textContent, b.dataset.answer, b.title]; }", dL)
-            check("an older card's option shows as an old option, with a tooltip, and sends its own text",
-                  leg[0] == "I'll handle it myself (old option)" and leg[1] == "I'll handle it" and 'original text "I\'ll handle it"' in leg[2], leg)
+            check("an older card's option shows in today's words, never 'old', with a tooltip, and sends its own text",
+                  leg[0] == "I'll handle it myself" and leg[1] == "I'll handle it" and 'original text "I\'ll handle it"' in leg[2], leg)
+            check("  no option anywhere is called old", "old option" not in pg.text_content("#dec-list"))
             v = pg.evaluate(VIEW_JS)
             n_oc = pg.evaluate("() => [...document.querySelectorAll('#dec-list .dcard')].filter((c) => c.querySelector('.note-pick')).length")
             check("the count of owner's calls matches the cards", "(of which %d owner's calls)" % n_oc in v["sub"], [v["sub"], n_oc])
@@ -306,9 +366,12 @@ def main():
             pg = new_page(1280, dA, "try{localStorage.setItem('switchboard.lang','zh-TW')}catch(e){}")
             opts = pg.evaluate("(id) => [...document.querySelectorAll('#dec-' + id + ' .opts .btn')].map((b) => b.textContent)", dA)
             check("zh-TW: the default options", opts == ["我自己處理", "session 已處理，我知悉", "交給 session 處理", "婉拒（請說明原因）"], opts)
-            check("zh-TW: the old option", pg.text_content("#dec-%s .opts .btn" % dL) == "我自己處理（舊選項）")
+            check("zh-TW: an older card's option in today's words", pg.text_content("#dec-%s .opts .btn" % dL) == "我自己處理")
+            check("zh-TW: the headline's untrusted line and the stale heading",
+                  pg.text_content("#dec-%s .oc-src" % dA).startswith("asker 的原話（不受信任） · 訊息 ")
+                  and pg.text_content("#dec-list .oc-stale-head") == "可能已過期（1）：內文提到的日期都已過", pg.text_content("#dec-list .oc-stale-head"))
             check("zh-TW: the chips", pg.text_content("#dec-%s .oc-replied" % dA) == "API 已在對話串回覆"
-                  and pg.text_content("#dec-%s .oc-hint" % dS).startswith("可能已過期：內文提到的時間都已過（最晚 "))
+                  and pg.text_content("#dec-%s .oc-hint" % dS).startswith("可能已過期：內文提到的日期都已過（最晚 "))
             check("zh-TW: the count", "（其中 " in pg.text_content("#needs-sub"), pg.text_content("#needs-sub"))
             check("zh-TW: the FYI card's note", pg.text_content("#dec-%s .note" % dF) == "已由主人改為通知：WEB already looked at it")
             pg.click('#dec-%s .opts .btn:has-text("session 已處理，我知悉")' % dA)

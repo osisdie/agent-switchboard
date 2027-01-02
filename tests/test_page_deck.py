@@ -196,6 +196,18 @@ def write(path, data):
             json.dump(data, fh)
 
 
+HITL_LAB_JS = """(word) => { const k = document.querySelector('#deck-grid .dkey.hitl'), l = k.querySelector('.k-lab');
+  if (word) l.children[1].textContent = word;
+  const kr = k.getBoundingClientRect(), sec = document.querySelector('#deck-grid [data-deck=hitl] .dsec');
+  const sr = sec ? sec.getBoundingClientRect() : null;
+  const spans = [...l.children].filter((e) => getComputedStyle(e).display !== 'none');
+  const bad = spans.filter((e) => { const r = e.getBoundingClientRect();
+    return e.scrollWidth > e.clientWidth + 1 || r.right > kr.right - 2
+      || (sr && r.right > sr.left && r.left < sr.right && r.bottom > sr.top && r.top < sr.bottom); }).map((e) => e.textContent);
+  const sub = k.querySelector('.k-sub');
+  return { shown: spans.map((e) => e.textContent), bad, subCut: sub.scrollHeight > sub.clientHeight + 2 }; }"""
+
+
 def by_key(keys):
     return {k["key"]: k for k in keys}
 
@@ -234,8 +246,14 @@ def main():
                   [x["key"] for x in keys])
             check("every key is a real button with a label", all(x["tag"] == "BUTTON" and x["type"] == "button" and x["label"] for x in keys),
                   [(x["key"], x["tag"], x["label"][:30]) for x in keys if x["tag"] != "BUTTON" or not x["label"]])
-            check("HITL: sessions waiting and the longest wait", k["hitl"]["text"].lower().startswith("waiting") and " 5 " in " " + k["hitl"]["text"] + " "
-                  and "longest 25m" in k["hitl"]["text"], k["hitl"]["text"])
+            check("HITL: what waits, from how many, and the longest wait", k["hitl"]["text"].lower().startswith("waiting")
+                  and "from 5 · longest 25m" in k["hitl"]["text"], k["hitl"]["text"])
+            big = pg.evaluate("() => [document.querySelector('#deck-grid .dkey.hitl .k-big').textContent, document.getElementById('needs-n').textContent]")
+            check("  its big number counts what waits, the same as the Needs you tile", big[0] == big[1] and big[0] != "5", big)
+            for word in ("question", "permission", "account switch"):
+                lab = pg.evaluate(HITL_LAB_JS, word)
+                check("  1280px: the HITL label \"Waiting %s\" is whole, never clipped or under the corner button" % word,
+                      lab["shown"] == ["Waiting", word] and not lab["bad"] and not lab["subCut"], lab)
             check("S1-S8: code, state, time in state, title", "API" in k["s1"]["text"] and "permission · 4m" in k["s1"]["text"]
                   and "Paginate the orders endpoint" in k["s1"]["text"], k["s1"]["text"])
             check("  an offline session sits last", "MOBILE" in k["s8"]["text"] and "offline" in k["s8"]["text"], k["s8"]["text"])
@@ -358,6 +376,9 @@ def main():
               return { out, ellipsis: cs.textOverflow, oom: oom.textContent, oomCut: oom.scrollWidth > oom.clientWidth + 1 }; }""")
             check("S-key state line and the OOM badge stay inside their keys", not fit["out"], fit)
             check("  a long state line ends in an ellipsis; the OOM count is whole", fit["ellipsis"] == "ellipsis" and fit["oom"] == "OOM 1" and not fit["oomCut"], fit)
+            lab = pg.evaluate(HITL_LAB_JS, "question")
+            check("  390px: the HITL label is \"Waiting\" alone and whole; the line under the number is not cut",
+                  lab["shown"] == ["Waiting"] and not lab["bad"] and not lab["subCut"], lab)
             pg.tap("#deck-grid .dkey.hitl")
             pg.wait_for_timeout(700)
             check("a tap on HITL jumps too", pg.evaluate(ACTIVE_JS)["card"] == "dec-d-7-demo")
@@ -370,7 +391,7 @@ def main():
             k = by_key(pg.evaluate(KEYS_JS))
             z = pg.evaluate("() => [document.getElementById('h-deck').textContent, document.getElementById('deck-toggle').textContent.trim(), document.getElementById('deck-grid').getAttribute('aria-label')]")
             check("heading, toggle and group label", z == ["按鍵面板", "收起面板", "面板按鍵"], z)
-            check("HITL label and text", k["hitl"]["text"].startswith("等待中") and "最久" in k["hitl"]["text"] and "個在等" in k["hitl"]["label"], k["hitl"])
+            check("HITL label and text", k["hitl"]["text"].startswith("等待中") and "來自 5 方 · 最久" in k["hitl"]["text"] and "個在等" in k["hitl"]["label"], k["hitl"])
             check("kinds, burn, quiet, owner", "權限" in k["s1"]["text"] and "問題" in k["s2"]["text"] and "計畫" in k["s3"]["text"]
                   and "後到 5h 上限" in k["burn"]["text"] and "勿擾" in k["quiet"]["text"] and "主人" in k["away"]["text"],
                   [k[x]["text"] for x in ("s1", "s2", "s3", "burn", "quiet", "away")])
