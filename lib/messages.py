@@ -1400,6 +1400,24 @@ def owner_call_fyi(home, args):
     return 1 if failed else 0
 
 
+def _parse(ap, argv):
+    """ap.parse_args, also on an older argparse (Python 3.12 before 3.12.7, 3.13.0 and older): it
+    gives an optional positional that follows a required positional nothing at the first option
+    boundary, so `reply ID --from CODE TEXT`, `followup ID --by WHO TEXT` and `route ID --by WHO
+    CODE...` left the words over as unrecognized. Those words are put back where a current argparse
+    puts them; anything else left over (a mistyped flag, a second text) is still an error."""
+    args, extra = ap.parse_known_args(argv)
+    words = [x for x in extra if x == "-" or not x.startswith("-")]
+    if extra and words == extra:
+        if args.cmd in ("reply", "followup") and args.text is None and len(extra) == 1:
+            args.text, extra = extra[0], []
+        elif args.cmd == "route" and not args.codes:
+            args.codes, extra = extra, []
+    if extra:
+        ap.error("unrecognized arguments: %s" % " ".join(extra))
+    return args
+
+
 def main(argv):
     import argparse
     ap = argparse.ArgumentParser(prog="board message", description="board messages through the secret guard")
@@ -1464,7 +1482,7 @@ def main(argv):
     of.add_argument("ids", nargs="+", metavar="DECISION_ID")
     of.add_argument("--by", required=True)
     of.add_argument("--reason", required=True, help="one line: why no decision is needed")
-    args = ap.parse_args(argv[1:])
+    args = _parse(ap, argv[1:])
     home = fleet.ensure_home()
     try:
         if args.cmd == "send":

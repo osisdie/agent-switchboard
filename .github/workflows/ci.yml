@@ -146,6 +146,8 @@ jobs:
         run: python3 tests/test_askers.py -v
       - name: message attachments tests (image uploads, caps, relay paths)
         run: python3 tests/test_uploads.py -v
+      - name: voice proxy tests (GET /api/voice/config, POST /api/voice/stt|tts, fake upstream)
+        run: python3 tests/test_voice.py -v
       - name: message routing tests (about, triage, askers never message all)
         run: python3 tests/test_routing.py -v
       - name: owner's call tests (a message that needs the owner becomes a pending decision)
@@ -186,3 +188,11 @@ jobs:
         env:
           CHAIN_PAGE_REQUIRED: "1"
         run: /tmp/pw/bin/python tests/test_page_chain.py -v
+      - name: voice page check (must run here; a missing browser fails)
+        env:
+          VOICE_PAGE_REQUIRED: "1"
+        run: /tmp/pw/bin/python tests/test_page_voice.py -v
+      # This runner's python3 predates 3.12.7: its argparse leaves `reply ID --from CODE TEXT`'s words
+      # over (lib/messages.py _parse), which the tests job's newer image cannot show.
+      - name: message CLI on this runner's older python3
+        run: python3 tests/test_followup.py

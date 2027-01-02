@@ -62,6 +62,14 @@ client that can't be told is allowed, audited peer_unresolved, except the presen
                                        $BOARD_HOME/uploads (lib/uploads.py), never served back
   POST /api/uploads/<id>/delete        {}  the page's ✕: the caller's own upload that no message
                                        carries yet (204); unknown or someone else's: 404 not_found
+  GET  /api/voice/config               the optional server speech proxy (lib/voice.py, fleet.yaml
+                                       voice:): {stt: {enabled, max_bytes, max_seconds, label}, tts:
+                                       {enabled, max_chars, label, format}}; never a URL or key
+  POST /api/voice/stt                  the raw bytes of one recording (Content-Type audio/webm|ogg|wav|
+                                       x-wav|mp4|mpeg, at most 2 MiB; X-Lang: zh-TW ...): who may send
+                                       messages only; 200 {text}; never stored (404 voice_off when off)
+  POST /api/voice/tts                  {"text": "..."} (at most 2000 characters): any board reader;
+                                       200 with the audio bytes, Cache-Control no-store
   POST /api/messages/<id>/release      {"confirm": "release", "note"?: "..."}  (owners only: release a
                                        held message after a false positive; the optional note is shown
                                        to the sender; audited)
@@ -210,6 +218,7 @@ import serve_dev  # noqa: E402
 _SELF = sys.modules[__name__]   # handed to serve_api for its helpers (no second import of this file)
 import tickets  # noqa: E402
 import uploads  # noqa: E402
+import voice  # noqa: E402
 
 REPO = fleet.REPO
 BOARD = os.path.join(REPO, "bin", "board")
@@ -1174,7 +1183,8 @@ def render_page(nonce):
 def csp(nonce):
     return ("default-src 'none'; script-src 'nonce-%s'; style-src 'self' 'unsafe-inline' "
             "https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src 'self'; "
-            "img-src 'self' data:; manifest-src 'self'; base-uri 'none'; form-action 'none'; "
+            "img-src 'self' data:; media-src 'self' blob:; manifest-src 'self'; base-uri 'none'; "
+            "form-action 'none'; "
             "frame-ancestors 'none'" % nonce)
 
 
@@ -1449,6 +1459,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.releases_get(ident, via)
         if path == "/api/bg":
             return self.bg_get(ident, via)
+        if path == "/api/voice/config":
+            return self.send_json(200, voice.public(voice.settings()))
         m = CHAIN_GET_RE.fullmatch(path)
         if m:
             return self.chains_get(m.group(1), ident, via)
@@ -1920,6 +1932,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Content-Security-Policy", csp(nonce))
+        self.send_header("Permissions-Policy", "microphone=(self)")   # the 🎤 (Web Speech or recording)
         self.common_headers()
         self.end_headers()
         if self.command != "HEAD":
@@ -2022,6 +2035,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.message(body, ident, via)
             if path == "/api/uploads":      # raw image bytes, not JSON: its own body reader
                 return self.upload(ident, via)
+            if path == "/api/voice/stt":    # raw audio bytes, not JSON: its own body reader
+                return self.voice_stt(ident, via)
+            if path == "/api/voice/tts":
+                return self.voice_tts(ident, via)
             m = re.fullmatch(r"/api/uploads/([^/]+)/delete", path)
             if m:
                 self.read_body()
@@ -2506,6 +2523,80 @@ class Handler(http.server.BaseHTTPRequestHandler):
             raise Refused(exc.status, exc.code, exc.detail) from exc
         self.audit(ident, via, "upload", id=rec["id"], size=rec["size"], type=rec["type"], result="stored")
         return self.send_json(201, rec)
+
+    @staticmethod
+    def voice_refused(exc):
+        return Refused(exc.status, exc.code, exc.detail,
+                       headers={"Retry-After": str(exc.retry_after)} if exc.retry_after else None)
+
+    def voice_stt(self, ident, via):
+        """POST /api/voice/stt: the raw bytes of one short recording -> {"text"} (lib/voice.py).
+        Who may send messages only (it fills a composer); everything is checked before the body is
+        read. The audio goes to the configured upstream and is dropped: never stored, never logged,
+        and neither is the text."""
+        cfg = fleet.load_fleet()
+        if match_id(ident, sorted(messagers(cfg))) is None:
+            self.audit(ident, via, "voice-stt", result="refused", reason="not an approver or asker")
+            raise Refused(403, "forbidden", "only approvers, release managers and askers may dictate")
+        half = voice.settings(cfg)["stt"]
+        if not half:
+            raise Refused(404, "voice_off", "server speech-to-text is not configured")
+        ctype = self.headers.get("Content-Type")
+        if not voice.audio_type(ctype):
+            raise Refused(415, "bad_type", "Content-Type must be one of %s" % ", ".join(sorted(voice.AUDIO_TYPES)))
+        try:
+            n = int(self.headers.get("Content-Length") or "-1")
+        except ValueError:
+            n = -1
+        if n < 0:
+            raise Refused(411, "length_required", "Content-Length required")
+        if n == 0:
+            raise Refused(400, "empty", "the recording is empty")
+        if n > voice.MAX_AUDIO:
+            raise Refused(413, "too_large", "a recording is at most %d MiB" % (voice.MAX_AUDIO // (1024 * 1024)))
+        try:
+            voice.check_rate(voice.STT_LIMIT, ident)
+        except voice.Error as exc:
+            raise self.voice_refused(exc) from exc
+        chunks, left = [], n
+        while left > 0:
+            chunk = self.rfile.read(min(left, 65536))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            left -= len(chunk)
+        self.body_read = True
+        if left:
+            self.close_connection = True
+            raise Refused(400, "short_body", "the body is shorter than its Content-Length")
+        try:
+            text = voice.transcribe(half, b"".join(chunks), ctype, voice.whisper_lang(self.headers.get("X-Lang")))
+        except voice.Error as exc:
+            raise self.voice_refused(exc) from exc
+        return self.send_json(200, {"text": text})
+
+    def voice_tts(self, ident, via):
+        """POST /api/voice/tts {"text"}: the upstream's audio for text the page shows (lib/voice.py).
+        Anyone who may read the board; the text is never stored or logged."""
+        half = voice.settings()["tts"]
+        if not half:
+            raise Refused(404, "voice_off", "server text-to-speech is not configured")
+        body = self.read_body(limit=voice.TTS_BODY)
+        try:
+            text = voice.tts_text(body.get("text"))
+            voice.check_rate(voice.TTS_LIMIT, ident)
+            data, ctype = voice.speak(half, text)
+        except voice.Error as exc:
+            raise self.voice_refused(exc) from exc
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.common_headers()
+        if self.close_connection:
+            self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(data)
+        return None
 
     def upload_delete(self, uid, ident, via):
         """POST /api/uploads/<id>/delete: the page's ✕ frees the caller's own unsent upload at once

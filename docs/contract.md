@@ -1037,6 +1037,8 @@ for non-owners too, and so is every `/api/v1/events` frame.
 | turn an owner's call into a **notice** (`/api/decisions/<id>/fyi`) | if approver | no | no | no | no |
 | resolve a board ask (`/resolve`) | if approver | yes | no | no | no |
 | send a message (`/api/messages`) | yes | yes | yes | yes (10 per 10 min) | no |
+| dictate (`POST /api/voice/stt`, when configured) | yes | yes | yes | yes | no |
+| hear text read aloud (`POST /api/voice/tts`, when configured) | yes | yes | yes | yes | yes |
 | release or decline a held message (`/api/messages/<id>/release`, `/decline`) | if approver | no | no | no | no |
 | owner-away (`/api/away`) | if approver | no | no | no | no |
 | do not disturb (`/api/dnd`) | if approver | no | no | no | no |
@@ -1164,6 +1166,9 @@ $BOARD_HOME/
 | `GET /api/messages?ids=<id>,<id>,…` | only those threads, by id (the page's pinned threads outside the state's window; the pins themselves stay in the viewer's browser). The same headers and readers as the history above, and the same viewer filter (ticket text for deciders, other people's emails for owners only: "Who sees whose identity"). `ids` goes alone: with `before`, `limit`, `to` or `q`, or given twice → 400 `bad_request`; at most 200 ids, each `^m-[0-9]+-[a-z0-9]+$`, else 400 `bad_request` (a bad id is never skipped); a duplicate counts once. → 200 `{messages, replies, next: null}`, latest activity first. An id with no thread is left out with no error; every unknown id gets the same answer. `/api/v1/messages` takes no `ids` |
 | `POST /api/uploads` (raw image bytes) | one image for a message about to be sent (see "Message attachments"). Same Host / identity / CSRF checks as every POST; only `approvers` ∪ `release_managers` ∪ `askers` (else 403 `not_approver`, audited, body not read). `Content-Type` must be `image/png`, `image/jpeg`, `image/gif` or `image/webp` (else 415 `image_only`); `Content-Length` required (411), 0 → 400 `empty`, over 5 MiB → 413 `too_large` (before reading); the bytes must be one of those four formats (else 415 `not_image`; the stored type is the one the bytes show). `X-Filename`: the percent-encoded file name, display text only. Caps: 12 unsent images per uploader (429 `too_many_pending`), 64 MiB per uploader per day and 128 MiB held in all (48 MiB for an asker) (429 `quota`), 256 MiB on disk, of which askers together fill at most 192 MiB so approvers keep 64 MiB (507 `storage_full`; "askers" by `fleet.yaml` now, not when each image was uploaded). The image store's lock not free within 5 s → 503 `busy`. Stored → 201 `{id, name, size, type}`, audited (`upload`) |
 | `POST /api/uploads/<id>/delete` `{}` | the composer's ✕: deletes the caller's own upload that no message carries yet → 204, audited (`upload-delete`). Same Host / identity / CSRF checks, and like an upload only `approvers` ∪ `release_managers` ∪ `askers` (else 403 `not_approver`, audited); the lock not free within 5 s → 503 `busy`; an invalid id → 400 `bad_id`; an unknown id and someone else's alike → 404 `not_found`; one a message carries → 409 `in_use` (it ages out) |
+| `GET /api/voice/config` | the optional server speech proxy (see "Voice"); any identity that may read the board → 200 `{stt: {enabled, max_bytes, max_seconds, label}, tts: {enabled, max_chars, label, format}}`, also when `fleet.yaml` has no `voice:` (both off). Never a URL, model or key |
+| `POST /api/voice/stt` (raw audio bytes) | one short recording → 200 `{text}` (see "Voice"). Same Host / identity / CSRF checks as every POST; only `approvers` ∪ `release_managers` ∪ `askers` (else 403 `forbidden`, audited as `voice-stt`, body not read); STT not configured → 404 `voice_off`; `Content-Type` `audio/webm`, `audio/ogg`, `audio/wav`, `audio/x-wav`, `audio/mp4` or `audio/mpeg` (parameters such as `;codecs=opus` allowed; else 415 `bad_type`); `Content-Length` required (411 `length_required`), 0 → 400 `empty`, over 2 MiB → 413 `too_large`; more than 20 a minute per identity → 429 `rate_limited` with `Retry-After`; all before the body is read. Optional `X-Lang` (a BCP 47 tag: `zh-TW` → whisper `zh`) |
+| `POST /api/voice/tts` `{text}` | the audio for `text` (see "Voice"). Same Host / identity / CSRF checks; any identity that may read the board; TTS not configured → 404 `voice_off`; body JSON of at most 32 KiB (else 415 / 413); `text` not a string or empty after cleaning → 400 `bad_text`, over 2000 characters → 413 `too_large`; more than 30 a minute per identity → 429 `rate_limited` with `Retry-After`. → 200 with the audio bytes, `Content-Type` from `voice.tts.format` (`audio/mpeg` for mp3), `Cache-Control: no-store` |
 | `POST /api/messages` `{to, body, attachments?}` | `attachments`: at most 4 distinct upload ids, each uploaded by this same identity and still stored; anything else (an unknown id or someone else's, a duplicate, a fifth, not a list) → 400 `bad_attachments`, audited, nothing written. The image store's lock not free within 5 s → 503 `busy` with `Retry-After`, nothing written (the images are marked as carried before the message is written), so a retry never duplicates it. `to`: a session code, `"triage"` (the operator routes it, see "Message routing") or `"all"`. Only for `approvers` ∪ `release_managers` ∪ `askers` (else 403 `not_approver`); an asker who is not an approver or release manager may not send to `"all"` (403 `asker_no_all`, audited, nothing written); `all` / `triage` in another case → 400 `bad_to`, a code that is not a session on the board → 400 `unknown_session`; writes `messages/<id>.json` (`^m-[0-9]+-[a-z0-9]+$`) with `by: <identity>`, the body scrubbed, and `status: "new"`, or `"held"` when the secret guard flags it → 201 `{id, status, reason?}` (see "Secret guardrails"). From an asker while the owner is on do-not-disturb or compute is short: `status: "declined"`, the canned reply added from BOARD, never relayed → 201 `{id, status: "declined", reason: "owner_dnd"\|"owner_away"\|"compute_low", reply}` (after the rate limit, which still applies; the secret guard's hold comes first) (see "Owner availability") On the loopback listener a client under an agent session → 403 `agent_session`, audited, nothing written ("Who may act for someone else"). |
 | `POST /api/messages/<id>/decline` `{confirm: "decline", reason}` | declines a `held` message: never relayed. The same rules as release (owners only, the two verified listeners only → else 403 `decline_refused`, the sender with more than one owner → 403 `self_decline`, 400 `confirm_required`, 404, 409 `not_held`). `reason` is required, at most 500 characters (else 400 `bad_reason`), scrubbed by the secret guard and defanged. Sets `status: "declined"`, `declined_reason: "held_declined"`, `declined_at`, `declined_by`, `decline_note`; writes a BOARD thread note to the sender ("A board owner did not relay this message: <reason>", `notice: "held_declined"`); audited (`guard` `decline` with the note, `serve` `message-decline`); resolves the held alert → 200 `{id, status: "declined"}` |
 | `POST /api/messages/<id>/followup` `{body}` | a follow-up in a thread (see "Thread follow-ups"): `lib/messages.py` `followup`. The body may be up to 192 KiB (16000 characters of any script, JSON-escaped), else 413 `too_large`; `body` a non-empty string, else 400 `bad_body`. Only for `approvers` ∪ `release_managers` ∪ `askers` (else 403 `not_approver`, audited); on the loopback listener a client under an agent session → 403 `agent_session`, audited, nothing written ("Who may act for someone else"). Then: no such message → 404 `not_found`; not this thread's sender → 403 `not_sender`; still `new` → 409 `followup_pending`; held, declined, with the local desk, an owner's call or a ticket relay → 409 `not_followable`; over 16000 characters after trimming → 400 `bad_body` (never cut); a request for a secret value → 400 `held_followup` (audited `held-followup`, alert `guard:held-followup:<id>`, nothing stored); the sender's last follow-up declined in the same spell of declining → 409 `followup_declined`; the thread locked by another writer over 10 s → 503 `busy`. Otherwise 201 `{id, followup: <reply id>, status: "new"}`, or `{id, followup, status: "declined", reason, reply}` for an asker's follow-up while askers are declined. Audited (`message-followup`). |
@@ -1194,7 +1199,7 @@ Request framing, for every method: `Transfer-Encoding` is not accepted, nor seve
 on a method that takes none (GET, HEAD, PUT, OPTIONS, ...) is dropped the same way and the
 connection closes after the one reply, so it is never read as another request. `OPTIONS` and every other method → 405, and no
 `Access-Control-*` header is ever sent. Every write appends `{type: "serve", action:
-"answer"|"press"|"message"|"message-release"|"away"|"dnd"|"notify-prefs"|"presence"|"alerts-ack"|"rc"|"session-action"|"release-probe", by, via: "loopback"|"cf-jwt", id, result}` to
+"answer"|"press"|"message"|"message-release"|"away"|"dnd"|"notify-prefs"|"presence"|"alerts-ack"|"rc"|"session-action"|"release-probe"|"voice-stt" (refusals only), by, via: "loopback"|"cf-jwt", id, result}` to
 `events.jsonl` (`presence` only when visibility changes).
 
 State (`/api/state` and every SSE frame):
@@ -2038,6 +2043,54 @@ Artifact db stores no files, so the claude.ai board shows no attach control.
   A held message keeps them (it may be released). Without board-serve running, the next upload or
   `board message send --attach` prunes. A relay of a message whose image is gone still
   names the path; the session finds no file.
+
+## Voice
+
+The board page dictates (🎤 in the message, follow-up and free-text answer boxes) and reads aloud
+(🔊). By default it uses the browser's own engines and board-serve is not involved: Web Speech
+recognition (Chrome sends the audio to Google, Edge to Microsoft) and `speechSynthesis` (on the
+device). The page labels where the audio goes. Recognized text only fills the box; it is never
+sent by itself.
+
+**Server proxy (optional, `lib/voice.py`).** `fleet.yaml` `voice:` points either half at an
+OpenAI-compatible audio endpoint:
+
+```yaml
+voice:
+  stt: {base_url: http://127.0.0.1:8000/v1, model: ..., key_env: VOICE_STT_KEY, language: zh,
+        prompt: "以下是繁體中文。", label: 本機 whisper, timeout_s: 60}
+  tts: {base_url: https://gw.example.com/v1, model: tts-1, voice: alloy, key_env: VOICE_TTS_KEY,
+        format: mp3, label: LiteLLM TTS, timeout_s: 30}
+```
+
+- A half is on only with a valid `base_url`: http(s), a host, no user name or password, no query
+  or fragment; plain http only to a loopback or private address (the `lib/desk.py` rule). A
+  refused `base_url` turns that half off (logged to stderr).
+- `key_env` names a variable read from the process environment, else `<config dir>/.env`; sent
+  only as `Authorization: Bearer …` to that half's `base_url`. Never in fleet.yaml, never logged,
+  never served.
+- Defaults: `stt.model` `whisper-1`; `tts.model` `tts-1`, `tts.voice` `alloy`, `tts.format` `mp3`
+  (`mp3`, `opus`, `aac`, `flac` or `wav`); `timeout_s` 60 (STT) / 30 (TTS), 1–300. `language`: a
+  2–3 letter whisper code; the request's `X-Lang` wins. `prompt`: at most 500 characters.
+  `label`: one clean line of at most 40 characters (an ellipsis when cut), or `null`.
+- STT: `POST {base_url}/audio/transcriptions`, multipart `file` (`audio.<webm|ogg|wav|mp4|mp3>`
+  with the request's type), `model`, `response_format=json`, `language?`, `prompt?`. The answer's
+  `text` is cleaned to one line (control, format, bidi and separator characters removed,
+  whitespace collapsed); over 4000 characters, or no JSON `text` → 502 `upstream_error`.
+- TTS: `POST {base_url}/audio/speech` JSON `{model, voice, input, response_format}`; the bytes
+  (at most 16 MiB) are passed on with board-serve's own `Content-Type` for the format. The text is
+  cleaned the same way first and must be 1–2000 characters (refused, never cut).
+- The upstream call never follows a redirect and never uses a proxy. A redirect, an HTTP error,
+  an unreachable host or an unexpected answer → 502 `upstream_error`; no answer within
+  `timeout_s` → 504 `upstream_timeout`. The upstream's body never reaches the page; stderr gets a
+  short reason (`stt upstream answered http_500`), never the audio, the text or the key.
+- Audio is never written to disk. Neither the audio nor the text is logged or audited; only a
+  refused STT caller is audited (`voice-stt`), because every audit line refreshes every open board.
+- Rate limits are in memory, per identity: 20 STT and 30 TTS calls in any 60 s (a restart forgets).
+
+Routes and codes: "Local adapter API" (`GET /api/voice/config`, `POST /api/voice/stt`,
+`POST /api/voice/tts`). The page's CSP allows `media-src 'self' blob:`, and the page response
+carries `Permissions-Policy: microphone=(self)`.
 
 ## Thread follow-ups
 

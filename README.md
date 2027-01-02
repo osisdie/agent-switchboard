@@ -642,6 +642,30 @@ of links (which scrolls sideways and fades at an edge when they do not all fit):
 same list as a dropdown under the button, with the counts, **↑ Top**, **Collapse all** and
 **Expand all**; Escape or a click outside closes it, and the round **↑** shows once you scroll down.
 
+### Voice
+
+🎤 dictates into the message, follow-up and free-text answer boxes; the text lands in the box and
+is never sent by itself, so you correct it first. 🔊 reads a question or a reply aloud. A small
+label by the microphone says where your audio goes.
+
+- **By default the browser's own speech is used; board-serve is not involved.** Recognition
+  (Web Speech) is done by the browser's vendor: Chrome sends the audio to Google, Edge to
+  Microsoft. Speaking (`speechSynthesis`) runs on your device.
+- **Optional: your own server.** Add a `voice:` section to `fleet.yaml` (see
+  `fleet.example.yaml`) and board-serve relays short recordings and the text to read to any
+  OpenAI-compatible audio endpoint: a local [speaches](https://github.com/speaches-ai/speaches)
+  (faster-whisper) for speech-to-text, a LiteLLM gateway, or OpenAI itself. STT and TTS are set up
+  separately; a half without `base_url` stays off. `base_url` must be https (plain http only to a
+  loopback or private address).
+- **The key stays on the server.** `key_env` names a variable in the environment or in
+  `<config dir>/.env`. The page only learns whether each half is on, its limits and its `label`;
+  never a URL, model or key. Audio is never written to disk, and neither the audio nor the text
+  is logged.
+- **Limits:** a recording is at most 2 MiB (the page stops at 60 s), text to read at most 2000
+  characters (longer is refused, never cut), 20 recognitions and 30 readings a minute per person.
+  Dictation is for people who may send messages; anyone who can open the board may use 🔊.
+  Routes and error codes: docs/contract.md, "Voice".
+
 ### Reminders
 
 Your own alarms: `board remind add "Meeting" --at 3pm` (or `15:00`) sends a notice 5 minutes
