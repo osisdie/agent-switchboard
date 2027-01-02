@@ -235,6 +235,32 @@ serve:
 # cards:
 #   show_prompt: true
 
+# Voice on the self-hosted board (lib/voice.py, docs/contract.md "Voice"). Without this section the
+# page uses the browser's own speech (Chrome's recognition sends audio to Google, Edge's to
+# Microsoft; speechSynthesis speaks on the device). With it, board-serve relays short recordings and
+# the text to speak to any OpenAI-compatible audio endpoint (speaches / faster-whisper-server, a
+# LiteLLM gateway, ...). A half without base_url stays off. base_url: https, or http only to a
+# loopback or private address. The key never goes here: key_env names a variable in the
+# environment or <config dir>/.env. The page sees only on/off, the limits and `label` (one line,
+# at most 40 characters: where the audio goes). Audio is never stored.
+# voice:
+#   stt:
+#     base_url: http://127.0.0.1:8000/v1
+#     model: deepdml/faster-whisper-large-v3-turbo-ct2
+#     key_env: VOICE_STT_KEY          # optional (a local speaches needs none)
+#     language: zh                    # optional; the page's X-Lang (zh-TW -> zh) wins
+#     prompt: "以下是繁體中文。"          # optional: nudges whisper toward Traditional Chinese
+#     label: 本機 whisper
+#     timeout_s: 60
+#   tts:
+#     base_url: https://gateway.example.com/v1
+#     model: tts-1
+#     voice: alloy
+#     key_env: VOICE_TTS_KEY
+#     format: mp3                     # mp3 | opus | aac | flac | wav
+#     label: LiteLLM TTS
+#     timeout_s: 30
+
 # `board press` safety settings: a key is only sent when the last `lines` lines of the pane
 # match `prompt_regex` (permission prompts) or `question_regex` (an AskUserQuestion picker; its
 # option is chosen with its number key, free text through "Type something"). A form of several

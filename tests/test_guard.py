@@ -711,7 +711,7 @@ class EndToEnd(unittest.TestCase):
                 routes.add(pat)
         self.assertEqual(routes, {
             "/", "/index.html", "/api/state", "/api/events", "/api/me",
-            "/api/messages", "/api/done-tickets", "/api/releases", "/api/releases/probe", "/api/bg", "/api/bg/suggest", "/api/uploads", "/api/away", "/api/dnd", "/api/asker-route", "/api/away-decisions", "/api/notify-prefs", "/api/presence", "/api/alerts/ack", "/api/rc", "/api/resume",
+            "/api/messages", "/api/done-tickets", "/api/releases", "/api/releases/probe", "/api/bg", "/api/bg/suggest", "/api/uploads", "/api/voice/config", "/api/voice/stt", "/api/voice/tts", "/api/away", "/api/dnd", "/api/asker-route", "/api/away-decisions", "/api/notify-prefs", "/api/presence", "/api/alerts/ack", "/api/rc", "/api/resume",
             "/api/decisions/([^/]+)/answer", "/api/decisions/([^/]+)/resolve", "/api/decisions/([^/]+)/fyi", "/api/messages/([^/]+)/release", "/api/messages/([^/]+)/decline", "/api/messages/([^/]+)/followup", "/api/uploads/([^/]+)/delete",
             "/api/sessions/([^/]+)/action", "/api/lessons", "/api/lessons/([^/]+)", "/api/pomodoro/day",
             "/api/tickets/([^/]+)", "/api/tickets/take", "/api/tickets/([^/]+)/(comment|transition|assign|release)", "/api/reminders", "/api/reminders/([^/]+)",

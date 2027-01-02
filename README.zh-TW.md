@@ -570,6 +570,24 @@ BOARD 轉送時，要等轉送後才能再追問；主人開著勿擾或不在�
 按下會在按鈕下方展開同一份清單，附上各區的數量、**回到頂端**、**全部收合** 和 **全部展開**；按 Esc 或點清單外面就會關閉，
 往下捲動後也會出現圓形的 **↑** 按鈕。
 
+### 語音
+
+🎤 可以用講的輸入訊息、follow-up 和決策的自由文字；辨識出來的文字只會填進輸入框，不會自己送出，讓你先校正。
+🔊 會把問題或回覆唸出來。麥克風旁邊有一個小標籤，寫著你的聲音會送到哪裡。
+
+- **預設用瀏覽器內建的語音，不經過 board-serve。** 語音辨識（Web Speech）由瀏覽器廠商處理：
+  Chrome 會把聲音送到 Google，Edge 送到 Microsoft。朗讀（`speechSynthesis`）在你的裝置上進行。
+- **可選：用自己的伺服器。** 在 `fleet.yaml` 加上 `voice:` 區段（寫法見 `fleet.example.yaml`），
+  board-serve 就會把短錄音和要唸的文字轉給任何 OpenAI 相容的 audio 端點：本機的
+  [speaches](https://github.com/speaches-ai/speaches)（faster-whisper）做語音轉文字、LiteLLM 閘道，或 OpenAI 本身。
+  STT 和 TTS 分開設定，沒填 `base_url` 的那一半就不啟用。`base_url` 必須是 https（只有 loopback 或私有位址可以用 http）。
+- **key 只留在伺服器上。** `key_env` 填環境變數的名稱，值放在環境變數或 `<config dir>/.env`。
+  頁面只會知道每一半有沒有開、上限和 `label`，拿不到網址、模型名稱或 key。
+  錄音不會寫進磁碟，錄音和文字也都不會寫進 log。
+- **上限：** 一段錄音最多 2 MiB（頁面錄到 60 秒就停），要唸的文字最多 2000 字（超過就拒絕，不會截斷），
+  每個人每分鐘最多辨識 20 次、朗讀 30 次。能送訊息的人才能用語音輸入；能開看板的人都能用 🔊。
+  路由和錯誤代碼見 docs/contract.md 的「Voice」。
+
 ### 提醒（Reminders）
 
 你自己的鬧鐘：`board remind add "Meeting" --at 3pm`（或 `15:00`）會在下午 3 點前 5 分鐘通知一次，
