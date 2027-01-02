@@ -48,6 +48,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 import urllib.error
 import urllib.request
 
@@ -154,6 +155,17 @@ class Rules(unittest.TestCase):
         return cm.exception.code
 
     def test_status_new_and_relay(self):
+        # Rows stored in the same millisecond sort by their random id (lib/messages.py _replies), so
+        # the "last reply before follow-up #2" below would be a coin toss on a fast machine: every row
+        # this test stores gets its own, later millisecond instead.
+        tick = [int(time.time() * 1000)]
+
+        def now_ms():
+            tick[0] += 1
+            return tick[0]
+        patcher = mock.patch.object(M, "now_ms", now_ms)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         mid = thread()
         row, r = M.followup(HOME, mid, "local", "  Which commit? And \"DEMO-124\"?  ")
         self.assertEqual((row["kind"], row["by"], row["body"], "from" in row), ("followup", "local",
@@ -173,7 +185,6 @@ class Rules(unittest.TestCase):
         rec_ = rec(mid)
         rec_.update({"status": "relayed", "relayed_at": int(time.time() * 1000)})
         wj(M.path_of(HOME, mid), rec_)
-        time.sleep(0.005)                 # replies are ordered by their millisecond
         M.reply(HOME, mid, "WEB", "commit def5678")
         self.assertEqual(rec(mid)["status"], "replied")
         row2, r2 = M.followup(HOME, mid, APPROVER, "thanks, and the tag?")

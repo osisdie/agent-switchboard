@@ -1081,30 +1081,41 @@ class Hub:
         self.state_json = None
         self.sig = None
         self.stopping = False
+        # One refresh at a time (the poll thread and handlers' hub_kick): signature, build and
+        # publish run in order, so a build that read older files can never publish after a newer
+        # one. SSE streams never take this lock (they wait on cond and write outside it).
+        self.refresh_lock = threading.Lock()
         self.refresh(force=True)
 
     def refresh(self, force=False):
-        sig = self.builder.signature()
-        if not force and sig == self.sig:
-            return False
-        self.sig = sig
-        state = self.builder.build(fleet.load_fleet())
-        js = json.dumps(state, sort_keys=True, ensure_ascii=False)
-        with self.cond:
-            if js == self.state_json:
+        with self.refresh_lock:
+            sig = self.builder.signature()
+            if not force and sig == self.sig:
                 return False
-            self.state, self.state_json = state, js
-            self.version += 1
-            self.cond.notify_all()
-        return True
+            state = self.builder.build(fleet.load_fleet())
+            js = json.dumps(state, sort_keys=True, ensure_ascii=False)
+            # Only now: a build that raised leaves the old signature, so the next poll retries.
+            self.sig = sig
+            with self.cond:
+                if js == self.state_json:
+                    return False
+                self.state, self.state_json = state, js
+                self.version += 1
+                self.cond.notify_all()
+            return True
 
     def run(self):
+        last_err = None
         while not self.stopping:
             time.sleep(POLL_S)
             try:
                 self.refresh()
+                last_err = None
             except Exception as exc:  # noqa: BLE001 - keep serving
-                sys.stderr.write("board-serve: refresh failed: %s\n" % exc)
+                # A failing build is now retried every poll: log it once, not once a second.
+                if str(exc) != last_err:
+                    sys.stderr.write("board-serve: refresh failed: %s\n" % exc)
+                last_err = str(exc)
 
     def stop(self):
         with self.cond:

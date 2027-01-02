@@ -497,7 +497,7 @@ def _settle(home, path, cfg, now):
 
 # ------------------------------------------------------------------ "may be out of date": a hint only
 # The dates a card's text names (the operator's note and the asker's words), so the board can say
-# "every time it mentions has passed". Only a hint: it never closes, answers or re-alerts a card.
+# "every date it mentions has passed". Only a hint: it never closes, answers or re-alerts a card.
 # When unsure, no date: a wrong "out of date" hides a live request, a missing one costs nothing.
 _WEEKDAY = r"(?:\s*[（(][一二三四五六日天][)）])?"
 _CLOCK = r"(?:\s*(上午|下午|晚上|早上|中午)?\s*([01]?\d|2[0-3])[:：]([0-5]\d))?"

@@ -384,6 +384,9 @@ dialog.notif { width: min(720px, calc(100vw - 24px)); }
 .dcard h3 { font-size: 18px; font-weight: 650; font-stretch: 92%; line-height: 1.3; overflow-wrap: anywhere; }
 .dcard .ctx { margin: 0; color: var(--muted); font-size: 14px; overflow-wrap: anywhere; }
 .dcard .ctx.press-note { color: var(--lamp-ink); }
+.dcard .oc-src { margin: 0; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.dcard .oc-note b { color: var(--ink); font-weight: 600; }
+.dgroup { grid-column: 1 / -1; margin: 6px 0 -4px; font-size: 13px; color: var(--muted); border-top: 1px solid var(--rule); padding-top: 8px; }
 .dcard .press-stuck { border: 1px solid var(--lamp-ink); border-radius: 8px; padding: 8px 12px; margin: 8px 0; }
 .dcard .press-stuck p { margin: 4px 0; overflow-wrap: anywhere; }
 .dcard .press-stuck .ps-head { font-weight: 600; color: var(--lamp-ink); }
@@ -1337,6 +1340,11 @@ a.rel-tag, .rel-sub a.mono, a.rel-ticket { text-decoration: underline; text-unde
 .dkey .k-state .k-sub { min-width: 0; flex: 1 1 auto; }
 .dkey .k-lab > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .dkey .k-lab > .k-oom { flex: none; overflow: visible; }
+/* the waiting key: its label ("Waiting", then the longest wait's kind) wraps a word to the next line
+   rather than clipping both, and the line under the number may take two lines */
+.dkey.hitl .k-lab { flex-wrap: wrap; white-space: normal; row-gap: 0; line-height: 1.25; }
+.dkey.hitl .k-lab > span { overflow: visible; text-overflow: clip; }
+.dkey.hitl .k-sub { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .dkey .k-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--dk-off); flex: none; }
 .dkey.st-working .k-dot { background: var(--dk-work); }
 .dkey.st-done .k-dot { background: var(--dk-ok); }
@@ -1427,6 +1435,10 @@ a.rel-tag, .rel-sub a.mono, a.rel-ticket { text-decoration: underline; text-unde
   .dkey .k-ring svg { width: 32px; height: 32px; }
   .dkey .k-ring .pct { font-size: 18px; }
   .dkey.wide { grid-template-columns: minmax(0, 1fr); }
+  /* a phone's key is narrow: "Waiting" alone (the key's colour and its label name the kind) */
+  .dkey.hitl .k-lab { letter-spacing: .03em; }
+  .dcell.has-sec .dkey.hitl .k-lab { padding-right: 30px; }
+  .dkey.hitl .k-lab > span + span { display: none; }
 }
 /* ---------- pomodoro: the card ring, the Deck key "🍅 Today", its panel, the celebration ---------- */
 :root { --pomo: #c23b26; --pomo-soft: #fbe4de; --pomo-leaf: #2f8a4c; --dk-pomo: #ff7558; }
@@ -2408,6 +2420,11 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     return el;
   }
   const str = (v) => (typeof v === 'string' ? v : v == null ? '' : String(v));
+  // Native Element.append prints null/false as text ("nullnull"); appendSome skips them the way h() does.
+  function appendSome(el, ...kids) {
+    for (const c of kids.flat()) if (c != null && c !== false) el.append(c instanceof Node ? c : String(c));
+    return el;
+  }
 
   /* ----------------------------------------------------------------- i18n */
   // One language at a time: English (default) or Traditional Chinese. The English UI string is the
@@ -2810,20 +2827,30 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
   // An owner's call only for the owner to see (lib/owner_call.py --fyi): no decision, never counted as
   // waiting; listed under "For your information" and marked noted.
   const isFyi = (d) => d.kind === 'owner_call' && d.fyi === true;
+  // An owner's call whose every mentioned date has passed (stale_hint.latest, "May be out of date") sorts
+  // after the fresh ones, under its own small heading; never hidden (a hint only).
+  const ocOutOfDate = (d) => d.kind === 'owner_call' && !!d.stale_hint && typeof d.stale_hint === 'object' && ts(d.stale_hint.latest) > 0;
   const pendingDecisions = () => S.decisions.filter((d) => isOpen(d) && !isFyi(d))
-    .sort((a, b) => (maybeAnswered(a) - maybeAnswered(b)) || ts(a.created_at) - ts(b.created_at));
-  const fyiDecisions = () => S.decisions.filter((d) => isOpen(d) && isFyi(d)).sort((a, b) => ts(a.created_at) - ts(b.created_at));
+    .sort((a, b) => (ocOutOfDate(a) - ocOutOfDate(b)) || (maybeAnswered(a) - maybeAnswered(b)) || ts(a.created_at) - ts(b.created_at));
+  const fyiDecisions = () => S.decisions.filter((d) => isOpen(d) && isFyi(d)).sort((a, b) => (ocOutOfDate(a) - ocOutOfDate(b)) || ts(a.created_at) - ts(b.created_at));
+  // The list with a heading before the first out-of-date owner's call, when fresh cards come first.
+  const OC_STALE_SEP = { sep: 'stale' };
+  function withStaleSep(list) {
+    const i = list.findIndex(ocOutOfDate);
+    return i > 0 ? list.slice(0, i).concat([Object.assign({ n: list.length - i }, OC_STALE_SEP)], list.slice(i)) : list;
+  }
+  const staleSep = (it) => h('p', { class: 'dgroup oc-stale-head', role: 'heading', 'aria-level': '3',
+    text: tr(it.n === 1 ? 'May be out of date ({n}): every date it mentions has passed' : 'May be out of date ({n}): every date they mention has passed', { n: it.n }) });
   // An owner's call's default options (lib/messages.py OWNER_CALL_OPTIONS) are stored in English and
   // shown translated; the answer sent stays the stored text (display only). A card made before the
-  // four defaults keeps its own options: LEGACY_LABELS only changes how such an option looks.
+  // four defaults keeps its own options: LEGACY_LABELS shows such an option in today's words. It is
+  // never called "old": it means the same as today's option and may be the committee's advised or
+  // allowed one. Only its button's tooltip says the answer sent is its original text.
   const OWNER_CALL_OPTIONS = ["I'll handle it myself", 'A session handled it — noted', 'Pass it to a session', 'Decline (say why)'];
-  // LEGACY (the card's buttons and the production confirm only) adds "(old option)"; an answer
-  // already given (the thread notice, the history) reads in today's words without it.
-  const LEGACY_LABELS = { "I'll handle it": "I'll handle it myself (old option)" };
-  const LEGACY_TODAY = { "I'll handle it": "I'll handle it myself" };
-  function ocLabel(o, legacy) {
+  const LEGACY_LABELS = { "I'll handle it": "I'll handle it myself" };
+  function ocLabel(o) {
     o = str(o);
-    if (Object.hasOwn(LEGACY_LABELS, o)) return tr(legacy ? LEGACY_LABELS[o] : LEGACY_TODAY[o]);
+    if (Object.hasOwn(LEGACY_LABELS, o)) return tr(LEGACY_LABELS[o]);
     return OWNER_CALL_OPTIONS.includes(o) ? tr(o) : o;
   }
   // "May be out of date" (lib/owner_call.py stale_hint, a hint only: it never closes or answers a
@@ -2834,11 +2861,52 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     if (ts(hnt.latest)) {
       const t = new Date(ts(hnt.latest)), p2 = (n) => String(n).padStart(2, '0');
       const at = p2(t.getMonth() + 1) + '-' + p2(t.getDate()) + ' ' + p2(t.getHours()) + ':' + p2(t.getMinutes());
-      return h('span', { class: 'oc-hint', title: tr('A hint only: nothing was closed or answered.'), text: tr('May be out of date: every time it mentions has passed (latest {at})', { at }) });
+      return h('span', { class: 'oc-hint', title: tr('A hint only: nothing was closed or answered.'), text: tr('May be out of date: every date it mentions has passed (latest {at})', { at }) });
     }
     const n = Number(hnt.waited_days);
     if (Number.isFinite(n) && n > 0) return h('span', { class: 'oc-hint weak', text: tr(n === 1 ? 'Waiting {n} day' : 'Waiting {n} days', { n }) });
     return null;
+  }
+  // An owner's call's context (lib/owner_call.py create): "[Operator's note: … ][Advisor while you are
+  // away: CODE. ][For your information: … ]Asker's words (untrusted, message m-…): «…»". The asker's
+  // words come last, and every quote mark inside them is a ' so the «…» can't be closed from inside.
+  // Cards already on disk keep this text, so the page reads it; anything else reads as before (null).
+  const OC_WORDS_RE = /Asker's words \(untrusted, message ([^)]*)\): «([^«»]*)»\s*$/;
+  function ocParts(d) {
+    if (!d || d.kind !== 'owner_call') return null;
+    const ctx = str(d.context), m = OC_WORDS_RE.exec(ctx);
+    const words = m ? m[2].replace(/\s+/g, ' ').trim() : '';
+    if (!words) return null;
+    let rest = ctx.slice(0, m.index).replace(/For your information: no decision is needed; mark it noted\.\s*$/, '');
+    let advisor = '';
+    rest = rest.replace(/Advisor while you are away: ([^\s.]+)\.\s*$/, (x, c) => { advisor = c; return ''; });
+    let note = '';
+    if (rest.trim()) {
+      if (!rest.startsWith("Operator's note: ")) return null;
+      note = rest.slice("Operator's note: ".length).trim();
+    }
+    return { words, mid: m[1], advisor, note };
+  }
+  // The card's headline: what is asked (the asker's words, clipped on a word where there is one);
+  // the stored question ("Owner's call: <asker>'s request (message …)") stays in its tooltip.
+  const OC_HEAD_MAX = 110;
+  function ocHeadline(words) {
+    if (words.length <= OC_HEAD_MAX) return { text: words, cut: false };
+    let t = words.slice(0, OC_HEAD_MAX);
+    const sp = t.lastIndexOf(' ');
+    if (sp > OC_HEAD_MAX * 0.6) t = t.slice(0, sp);
+    return { text: t.replace(/[\s,.;:，。；：、]+$/, '') + '…', cut: true };
+  }
+  // The headline, the whole words when clipped, then a smaller line: whose words (untrusted), the
+  // message and the advisor; the operator's own note last, labelled.
+  function ocBody(d, oc) {
+    const head = ocHeadline(oc.words);
+    const out = [h('h3', { class: 'oc-head', title: str(d.question) || null, text: '«' + head.text + '»' })];
+    if (head.cut) out.push(...[].concat(clampText('ctx:' + d.id, oc.words, 'ctx oc-words')));
+    out.push(h('p', { class: 'oc-src', text: [tr('The asker\'s words, untrusted'), oc.mid ? tr('message {id}', { id: oc.mid }) : '',
+      oc.advisor ? tr('advisor while you are away: {code}', { code: oc.advisor }) : ''].filter(Boolean).join(' · ') }));
+    if (oc.note) out.push(h('p', { class: 'ctx oc-note' }, h('b', { text: tr('Operator\'s note:') }), ' ', oc.note));
+    return out;
   }
   // "<CODE> replied in the thread": the operator opened it as a decision after a session answered.
   function repliedChip(d) {
@@ -2890,6 +2958,9 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     if (a.decisions) parts.push(tr(a.decisions === 1 ? '{n} decision' : '{n} decisions', { n: a.decisions })
       + (a.ownerCalls ? ' ' + tr(a.ownerCalls === 1 ? '(of which {n} owner\'s call)' : '(of which {n} owner\'s calls)', { n: a.ownerCalls }) : ''));
     if (a.sessions) parts.push(tr(a.sessions === 1 ? '{n} blocked session' : '{n} blocked sessions', { n: a.sessions }));
+    // the FYIs are owner's calls too (the noted bar's Select all counts them), but never waiting
+    const nFyi = fyiDecisions().length;
+    if (nFyi) parts.push(tr('{n} FYI not counted', { n: nFyi }));
     $('#needs-sub').textContent = parts.length ? parts.join(' · ') : tr('Nothing waiting');
     const nd = $('#nav-dec'); nd.textContent = a.decisions; nd.classList.toggle('hot', a.decisions > 0);
     $('#nav-board').textContent = S.sessions.length;
@@ -3434,7 +3505,9 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       h('span', { class: 'code-chip', text: str(d.from) || '?' }),
       timeEl(d.created_at),
       noteSelBox(d)));
-    card.append(h('h3', { text: str(d.question) || tr('For your information') }));
+    const oc = ocParts(d);
+    if (oc) card.append(...ocBody(d, oc));
+    else card.append(h('h3', { text: str(d.question) || tr('For your information') }));
     const dg = d.downgraded && typeof d.downgraded === 'object' ? d.downgraded : null;
     if (dg) {
       const own = str(dg.by) === 'owner', reason = str(dg.reason);
@@ -3442,7 +3515,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
         ? tr(own ? 'Turned into a notice by the owner: {reason}' : 'Turned into a notice by the operator: {reason}', { reason })
         : tr(own ? 'Turned into a notice by the owner.' : 'Turned into a notice by the operator.') }));
     }
-    if (d.context) card.append(...[].concat(clampText('ctx:' + d.id, str(d.context), 'ctx')));
+    if (d.context && !oc) card.append(...[].concat(clampText('ctx:' + d.id, str(d.context), 'ctx')));
     if (busy) card.append(h('p', { class: 'saving', text: tr('Saving…') }));
     else if (canNote()) card.append(h('div', { class: 'noted-row' }, h('button', { class: 'btn primary', type: 'button', onclick: () => noteOne(d), text: tr('Noted') })));
     else if (isLocal()) card.append(h('p', { class: 'note owneronly', text: tr('Only the board\'s owner marks it noted.') }));
@@ -3479,9 +3552,13 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
         task ? h('span', { text: str(task.title) }) : d.task_id ? h('span', { class: 'mono', text: str(d.task_id) }) : null,
         d.artifact_ref ? artChip(str(d.artifact_ref).split(/[\/#?]/).filter(Boolean).pop() || 'artifact', str(d.artifact_ref)) : null));
     }
-    const title = str(d.question) || (isPerm ? tr('{tool} wants to run', { tool: str(d.tool_name) || tr('A tool') }) : isGate ? tr('Approve {stage}?', { stage: stageName(d.stage || d.gate) }) : tr('Question'));
-    card.append(h('h3', { text: title }));
-    if (d.context) card.append(...[].concat(clampText('ctx:' + d.id, str(d.context), 'ctx')));
+    const oc = ocParts(d);
+    if (oc) card.append(...ocBody(d, oc));
+    else {
+      const title = str(d.question) || (isPerm ? tr('{tool} wants to run', { tool: str(d.tool_name) || tr('A tool') }) : isGate ? tr('Approve {stage}?', { stage: stageName(d.stage || d.gate) }) : tr('Question'));
+      card.append(h('h3', { text: title }));
+      if (d.context) card.append(...[].concat(clampText('ctx:' + d.id, str(d.context), 'ctx')));
+    }
     // The last press found the session's screen scrolled: nothing was pressed, it can be answered again.
     if (d.status === 'pending' && d.press_note) card.append(pressNote(d));
     if (pressStuck(d)) card.append(pressStuckBox(d));
@@ -3532,7 +3609,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     }
     if (canNoted && conf === NOTED) {
       card.append(h('div', { class: 'confirm-row' },
-        h('span', { class: 'q', text: tr('Mark this as noted? Nothing is decided: the thread says you have seen it, not a decision or an approval.') }),
+        h('span', { class: 'q', text: tr('Mark this as noted? The thread only records that you have seen it: not a decision or an approval.') }),
         h('button', { class: 'btn solid allow', type: 'button', dataset: { focus: 'confirm' }, onclick: () => noteOne(d), text: tr('Yes, noted') }),
         h('button', { class: 'btn', type: 'button', onclick: () => { S.confirm = null; renderDecisions(); }, text: tr('Cancel') })));
     }
@@ -3562,11 +3639,11 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       if (conf && conf !== RESOLVE && conf !== NOTED && conf !== DOWNGRADE) {
         const cls = optionClass(conf);
         const q = isPerm ? (conf === 'allow' ? tr('Allow {tool} to run?', { tool: str(d.tool_name) || tr('this') }) : tr('Deny this request?'))
-          : tr('Answer "{answer}" at the production gate?', { answer: d.kind === 'owner_call' ? ocLabel(conf, true) : conf });
+          : tr('Answer "{answer}" at the production gate?', { answer: d.kind === 'owner_call' ? ocLabel(conf) : conf });
         card.append(h('div', { class: 'confirm-row' },
           h('span', { class: 'q', text: q }),
           h('button', { class: 'btn solid ' + (cls === 'option' ? 'allow' : cls), type: 'button', dataset: { focus: 'confirm' },
-            onclick: () => answerDecision(d, conf), text: tr('Yes, {answer}', { answer: isPerm ? tr(conf === 'allow' ? 'allow' : 'deny') : d.kind === 'owner_call' ? ocLabel(conf, true) : conf }) }),
+            onclick: () => answerDecision(d, conf), text: tr('Yes, {answer}', { answer: isPerm ? tr(conf === 'allow' ? 'allow' : 'deny') : d.kind === 'owner_call' ? ocLabel(conf) : conf }) }),
           h('button', { class: 'btn', type: 'button', onclick: () => { S.confirm = null; renderDecisions(); }, text: tr('Cancel') })));
       } else if (conf === RESOLVE || conf === NOTED || conf === DOWNGRADE) {
         // the confirm row above
@@ -3579,7 +3656,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
               'aria-describedby': advised ? 'adv-' + d.id : null,
               title: [advised ? tr('Committee advice recommends this (not a decision)') : '',
                 d.kind === 'owner_call' && Object.hasOwn(LEGACY_LABELS, o) ? tr('An older card\'s option, shown in today\'s words; the answer sent is its original text "{text}".', { text: o }) : ''].filter(Boolean).join(' · ') || null,
-              text: isPerm ? tr(o === 'allow' ? 'Allow' : 'Deny') : d.kind === 'owner_call' ? ocLabel(o, true) : o,
+              text: isPerm ? tr(o === 'allow' ? 'Allow' : 'Deny') : d.kind === 'owner_call' ? ocLabel(o) : o,
               dataset: { answer: o } }, advised ? [' ', h('span', { class: 'adv-mark', 'aria-hidden': 'true', text: tr('advised') })] : null);
           })));
       }
@@ -3672,6 +3749,12 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     toast(S.noteResult, bad.length > 0);
     renderDecisions();
   }
+  // "Select all" ticks every open owner's call, the FYIs too: it says so, so it adds up with Needs you
+  // (decisions only) and the For your information count.
+  function selectAllLabel(open) {
+    const f = open.filter(isFyi).length;
+    return f ? tr('Select all ({n}: {d} to decide + {f} FYI)', { n: open.length, d: open.length - f, f }) : tr('Select all ({n})', { n: open.length });
+  }
   // The bar above the cards: select all, how many are ticked, and the in-page confirm step.
   function renderNotedBar() {
     const bar = $('#noted-bar');
@@ -3686,12 +3769,12 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     const n = S.noteSel.size;
     if (S.noteBusy) bar.append(h('span', { class: 'saving', text: tr('Marking noted…') }));
     else if (S.noteAsk && n) {
-      bar.append(h('span', { class: 'nb-q', text: tr('Mark {n} owner\'s calls as noted? Nothing is decided: each thread says you have seen it, not a decision or an approval.', { n }) }),
+      bar.append(h('span', { class: 'nb-q', text: tr('Mark {n} owner\'s calls as noted? Each thread only records that you have seen it: not a decision or an approval.', { n }) }),
         h('button', { class: 'btn solid allow', type: 'button', id: 'noted-yes', dataset: { focus: 'confirm' }, onclick: () => noteBatch(), text: tr('Yes, mark {n} noted', { n }) }),
         h('button', { class: 'btn', type: 'button', id: 'noted-cancel', onclick: () => { S.noteAsk = false; renderNotedBar(); }, text: tr('Cancel') }));
     } else if (open.length) {
-      bar.append(h('span', { class: 'nb-n', text: n ? tr('{n} selected', { n }) : tr('Owner\'s calls: tick the ones you have seen to mark them noted together.') }),
-        h('button', { class: 'btn linkish', type: 'button', id: 'noted-all', onclick: () => { for (const d of open) S.noteSel.add(d.id); S.noteResult = ''; renderNotedBar(); }, text: tr('Select all ({n})', { n: open.length }) }),
+      appendSome(bar, h('span', { class: 'nb-n', text: n ? tr('{n} selected', { n }) : tr('Owner\'s calls: tick the ones you have seen to mark them noted together.') }),
+        h('button', { class: 'btn linkish', type: 'button', id: 'noted-all', onclick: () => { for (const d of open) S.noteSel.add(d.id); S.noteResult = ''; renderNotedBar(); }, text: selectAllLabel(open) }),
         n ? h('button', { class: 'btn', type: 'button', id: 'noted-ask', onclick: () => { S.noteAsk = true; S.noteResult = ''; renderNotedBar(); }, text: tr('Mark noted…') }) : null,
         n ? h('button', { class: 'btn linkish', type: 'button', id: 'noted-clear', onclick: () => { S.noteSel.clear(); S.noteAsk = false; renderNotedBar(); }, text: tr('Clear') }) : null);
     }
@@ -4019,13 +4102,14 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     const ctx = [canAnswer() ? 'w' : 'r', operatorOffline() ? 'off' : 'on', String(approverState()),
       S.away ? 'away' : 'here', S.awayDec ? str(S.awayDec.mode) + '/' + str(S.awayDec.red_lines) : '-'].join('|');
     const nctx = canNote() ? 'n' + (S.noteBusy ? 'b' : '') : '';
-    reconcile($('#dec-list'), pend, (d) => d.id,
-      (d) => JSON.stringify(d) + '|' + JSON.stringify(adviceFor(d.id)) + '|' + JSON.stringify(S.myAnswers.get(d.id) || null) + '|' + ctx + '|' + nctx + '|' + (S.busy.has(d.id) ? 'b' : '') + '|' + (S.confirm && S.confirm.id === d.id ? S.confirm.choice : '') + '|' + str(findSession(d.from) && findSession(d.from).remote_url) + '|' + (askerOffline(d) ? 'off' : '') + '|' + str((S.tasks.find((t) => t.id === d.task_id) || {}).title),
-      buildDecision);
+    reconcile($('#dec-list'), withStaleSep(pend), (d) => (d.sep ? 'sep:' + d.sep : d.id),
+      (d) => d.sep ? 'sep|' + d.n : JSON.stringify(d) + '|' + JSON.stringify(adviceFor(d.id)) + '|' + JSON.stringify(S.myAnswers.get(d.id) || null) + '|' + ctx + '|' + nctx + '|' + (S.busy.has(d.id) ? 'b' : '') + '|' + (S.confirm && S.confirm.id === d.id ? S.confirm.choice : '') + '|' + str(findSession(d.from) && findSession(d.from).remote_url) + '|' + (askerOffline(d) ? 'off' : '') + '|' + str((S.tasks.find((t) => t.id === d.task_id) || {}).title),
+      (d) => (d.sep ? staleSep(d) : buildDecision(d)));
     const fyi = fyiDecisions();
     $('#fyi').hidden = fyi.length === 0;
     $('#fyi-n').textContent = fyi.length ? '(' + fyi.length + ')' : '';
-    reconcile($('#fyi-list'), fyi, (d) => d.id, (d) => JSON.stringify(d) + '|' + nctx + '|' + (S.busy.has(d.id) ? 'b' : ''), buildFyi);
+    reconcile($('#fyi-list'), withStaleSep(fyi), (d) => (d.sep ? 'sep:' + d.sep : d.id),
+      (d) => (d.sep ? 'sep|' + d.n : JSON.stringify(d) + '|' + nctx + '|' + (S.busy.has(d.id) ? 'b' : '')), (d) => (d.sep ? staleSep(d) : buildFyi(d)));
     renderNotedBar();
 
     const past = S.decisions.filter((d) => !isOpen(d))
@@ -5067,7 +5151,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
         : 'The owner is away. Your request is queued as pending owner decision {decision}; the owner decides when they are back.', v);
       case 'owner_fyi': return tr(str(a.away) === '1' ? 'Forwarded to the owner as a notification (FYI, no decision needed). The owner is away and sees it when back.'
         : 'Forwarded to the owner as a notification (FYI, no decision needed).');
-      case 'owner_noted': return tr('The owner has seen this (noted, no decision). It is not a decision or an approval; nothing was decided for you.');
+      case 'owner_noted': return tr('The owner has seen this and marked it noted: nothing was decided or approved for you.');
       case 'owner_downgraded': return tr('Turned into a notice for the owner; there will be no decision. This is not an answer.');
       case 'owner_answer': return tr(str(a.by) === 'committee'
         ? 'While the owner was away, the sessions decided on the owner\'s behalf by unanimous agreement ({decision}): {answer}. The owner follows up when back.'
@@ -5820,7 +5904,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
           cb.addEventListener('change', () => { TK.opts[k] = cb.checked; });
           return h('label', { class: 'lf-check' }, cb, label);
         };
-        f.append(opt('comment', tr('Post the pickup comment'), take.comment && tkCan(t, 'comment')),
+        appendSome(f, opt('comment', tr('Post the pickup comment'), take.comment && tkCan(t, 'comment')),
           opt('transition', tr('Move it to {state}', { state: str(take.transition) }), take.transition && tkCan(t, 'transition')),
           opt('assign', tr('Assign it to {who}', { who: str(take.assign) }), take.assign && tkCan(t, 'assign')));
         f.append(h('div', { class: 'lacts' },
@@ -7830,11 +7914,14 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     let key = null, sec = null;
     if (m.key === 'hitl') {
       const clear = m.live && m.items === 0;
-      const label = !m.live ? tr('Waiting: not known yet') : clear ? tr('Nothing is waiting') : tr('{n} waiting, longest {t}. Press to jump to the longest wait; press again within 5 seconds for the next.', { n: m.n, t: m.longest });
+      // the big number counts what waits (decisions and blocked sessions), as the Needs you tile does;
+      // the line under it says how many askers or sessions that is, when it differs
+      const label = !m.live ? tr('Waiting: not known yet') : clear ? tr('Nothing is waiting') : tr('{n} waiting, longest {t}. Press to jump to the longest wait; press again within 5 seconds for the next.', { n: m.items, t: m.longest });
       key = keyBtn('hitl' + (clear ? ' clear' : m.items ? ' hot waiting w-' + m.kind : ''), label, () => hitlPress(),
         h('span', { class: 'k-lab' }, h('span', { text: tr('Waiting') }), m.items ? h('span', { text: tr(WAIT_LABEL[m.kind]) }) : null),
-        h('span', { class: 'k-big', text: !m.live ? '—' : clear ? '✓' : String(m.n) }),
-        h('span', { class: 'k-sub', text: !m.live ? '' : clear ? tr('all clear') : tr('longest {t}', { t: m.longest }) }));
+        h('span', { class: 'k-big', text: !m.live ? '—' : clear ? '✓' : String(m.items) }),
+        h('span', { class: 'k-sub', text: !m.live ? '' : clear ? tr('all clear')
+          : m.n < m.items ? tr('from {n} · longest {t}', { n: m.n, t: m.longest }) : tr('longest {t}', { t: m.longest }) }));
       if (m.ack) {
         sec = secBtn('✓✓', tr('Acknowledge all open alerts'), () => askDeck('ack'));
         let timer = null, fired = false;
@@ -8456,7 +8543,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
     else wrap.append(h('p', { class: 'note', text: q ? tr('Nothing matches "{q}".', { q: pomoQuery.trim() }) : none }));
     const quiet = order.filter((o) => !o.some).length;
     if (!q && (pomoAll || order.length > shown.length)) {
-      wrap.append(h('button', { class: 'btn pm-all', type: 'button', 'aria-pressed': pomoAll ? 'true' : 'false',
+      appendSome(wrap, h('button', { class: 'btn pm-all', type: 'button', 'aria-pressed': pomoAll ? 'true' : 'false',
         onclick: () => { pomoAll = !pomoAll; renderPomoPanel(); const b = $('#pomo-body .pm-all'); if (b) b.focus({ preventScroll: true }); },
         text: pomoAll ? tr('Show the top {n}', { n: POMO_TOP }) : tr('Show all ({n})', { n: order.length }) }),
         !pomoAll && quiet ? h('span', { class: 'note pm-quiet', text: ' ' + tr('{n} with nothing today are hidden.', { n: quiet }) }) : null);
@@ -12591,6 +12678,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       "{n} waiting, longest {t}. Press to jump to the longest wait; press again within 5 seconds for the next.": "{n} 個在等，最久 {t}。按一下跳到等最久的；5 秒內再按跳到下一個。",
       "all clear": "全部清空",
       "longest {t}": "最久 {t}",
+      "from {n} · longest {t}": "來自 {n} 方 · 最久 {t}",
       "question": "問題",
       "plan": "計畫",
       "permission": "權限",
@@ -13048,7 +13136,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       "Noted": "知悉",
       "Only the board's owner marks it noted.": "只有看板的主人可以標為知悉。",
       "No decision is needed. Marking it noted tells the asker you have seen it.": "不需要做決定。標為知悉後，asker 會知道你已經看過。",
-      "Mark this as noted? Nothing is decided: the thread says you have seen it, not a decision or an approval.": "要標為知悉嗎？這不是決定：對話串只會說你已經看過，不是決定，也不是核可。",
+      "Mark this as noted? The thread only records that you have seen it: not a decision or an approval.": "要標為知悉嗎？對話串只會記下你已經看過，不算決定，也不算核可。",
       "Yes, noted": "是，標為知悉",
       "Noted, no decision": "知悉，不用回",
       "Marked noted: the thread says you have seen it.": "已標為知悉：對話串會顯示你已經看過。",
@@ -13059,11 +13147,13 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       "{n} could not be marked: {list}. They stay selected.": "{n} 筆無法標記：{list}。這些仍保持選取。",
       "{ok} marked noted.": "已將 {ok} 筆標為知悉。",
       "Marking noted…": "標記知悉中…",
-      "Mark {n} owner's calls as noted? Nothing is decided: each thread says you have seen it, not a decision or an approval.": "要把 {n} 筆主人裁決標為知悉嗎？這不是決定：每個對話串只會說你已經看過，不是決定，也不是核可。",
+      "Mark {n} owner's calls as noted? Each thread only records that you have seen it: not a decision or an approval.": "要把 {n} 筆主人裁決標為知悉嗎？每個對話串只會記下你已經看過，不算決定，也不算核可。",
       "Yes, mark {n} noted": "是，將 {n} 筆標為知悉",
       "{n} selected": "已選取 {n} 筆",
       "Owner's calls: tick the ones you have seen to mark them noted together.": "主人裁決：勾選你已經看過的，一次標為知悉。",
       "Select all ({n})": "全選（{n}）",
+      "Select all ({n}: {d} to decide + {f} FYI)": "全選（{n}：{d} 筆待決定 + {f} 筆通知）",
+      "{n} FYI not counted": "另有 {n} 筆通知不計入",
       "Mark noted…": "標為知悉…",
       "Clear": "清除",
       "noted": "知悉",
@@ -13072,12 +13162,17 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       "A session handled it — noted": "session 已處理，我知悉",
       "Pass it to a session": "交給 session 處理",
       "Decline (say why)": "婉拒（請說明原因）",
-      "I'll handle it myself (old option)": "我自己處理（舊選項）",
       "An older card's option, shown in today's words; the answer sent is its original text \"{text}\".": "舊卡片的選項，以現在的說法顯示；送出的回覆仍是原本的文字「{text}」。",
       "(of which {n} owner's call)": "（其中 {n} 筆主人裁決）",
       "(of which {n} owner's calls)": "（其中 {n} 筆主人裁決）",
       "A hint only: nothing was closed or answered.": "只是提示：沒有關閉或回覆任何事項。",
-      "May be out of date: every time it mentions has passed (latest {at})": "可能已過期：內文提到的時間都已過（最晚 {at}）",
+      "May be out of date: every date it mentions has passed (latest {at})": "可能已過期：內文提到的日期都已過（最晚 {at}）",
+      "The asker's words, untrusted": "asker 的原話（不受信任）",
+      "message {id}": "訊息 {id}",
+      "advisor while you are away: {code}": "你不在時的顧問：{code}",
+      "Operator's note:": "operator 備註：",
+      "May be out of date ({n}): every date it mentions has passed": "可能已過期（{n}）：內文提到的日期都已過",
+      "May be out of date ({n}): every date they mention has passed": "可能已過期（{n}）：內文提到的日期都已過",
       "Waiting {n} day": "已等 {n} 天",
       "Waiting {n} days": "已等 {n} 天",
       "{who} replied in the thread": "{who} 已在對話串回覆",
@@ -13098,7 +13193,7 @@ button.pm-day:focus-visible { outline: 2px solid var(--cord); outline-offset: 1p
       "With the owner as a notification (FYI): no decision is needed.": "已作為通知轉給主人（FYI），不需要決定。",
       "Forwarded to the owner as a notification (FYI, no decision needed). The owner is away and sees it when back.": "已轉給主人（通知，不需要決定）。主人目前不在，回來後會看到。",
       "Forwarded to the owner as a notification (FYI, no decision needed).": "已轉給主人（通知，不需要決定）。",
-      "The owner has seen this (noted, no decision). It is not a decision or an approval; nothing was decided for you.": "主人已經看過（知悉，沒有做決定）。這不是決定，也不是核可；沒有替你做任何決定。",
+      "The owner has seen this and marked it noted: nothing was decided or approved for you.": "主人已經看過並標為知悉，沒有替你做決定，也沒有核可。",
       "red line": "紅線",
       "While you are away, it becomes the decision once every session asked agrees and nobody objects; silence is no opinion. Until then the buttons below are yours.": "你不在時，只要每個被詢問的 session 都同意、沒有人反對，這個建議就會成為決定；沉默不算意見。在那之前，下面的按鈕仍由你決定。",
       "Decided by committee": "由委員會決定",

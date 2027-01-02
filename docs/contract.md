@@ -2222,8 +2222,9 @@ decision was answered but not yet written back by the sweep. Otherwise it writes
 options (default, stored in English: I'll handle it myself / A session handled it — noted / Pass it
 to a session / Decline (say why); the page shows them translated, display only: the answer sent and
 checked by `guard.screen_answer` is the stored text; a card keeps its own options, so an older card's
-"I'll handle it" stays, shown through the page's LEGACY_LABELS as "I'll handle it myself (old
-option)" with a tooltip), context ("Operator's
+"I'll handle it" stays, shown through the page's LEGACY_LABELS in today's words ("I'll handle it
+myself"; never called "old", since it may be the committee's advised option) with a tooltip naming
+the original text sent), context ("Operator's
 note: …" first, then "Asker's words (untrusted, message <id>): «…»" with every quote mark inside
 turned into `'`; scrubbed and defanged), status: "pending", message_id, request: {kind,
 message_id, asker, by, at, away, excerpt, message_at, dates, note?, replied_by?}, advisor?, gate?: "production",
@@ -2401,13 +2402,20 @@ goes on with a time or a weekday ("by 1/2 的 reviewers"; "by 12/30 at 17:00", "
 `request.dates` (epoch ms); an older card gets them computed the same way when read. `decision_row` serves `stale_hint` on an open owner's
 call: `{latest}` when every counted time has passed (the latest), `{waited_days}` when it names none
 and is older than 3 days. The page shows a grey chip by the kind label ("May be out of date: every
-time it mentions has passed (latest 12-30 17:00)", weaker "Waiting N days"); `board decisions` a
+date it mentions has passed (latest 12-30 17:00)", weaker "Waiting N days") and lists such
+calls after the fresh ones under a small "May be out of date (N)" heading (never hidden); `board decisions` a
 STALE column (`⌛MM-DD HH:MM` or `Nd`); `board ls` "N may be out of date". It never closes, answers or
 re-alerts a card.
 
 **Counts.** The page's "Needs you" counts pending decisions that are not FYIs, plus blocked sessions;
-its line says "N decisions (of which X owner's calls) · M blocked sessions", and "For your
-information (K)" counts the FYIs. `board ls` says the same: "N pending decision(s) (of which X
+its line says "N decisions (of which X owner's calls) · M blocked sessions · K FYI not counted", and
+"For your information (K)" counts the FYIs. The noted bar's Select all ticks every open owner's call,
+the FYIs too, and says so ("Select all (X+K: X to decide + K FYI)"). The Deck's Waiting key counts
+what waits as Needs you does (decisions and blocked sessions; also a session held on an account
+switch), with "from N" when that comes from fewer askers or sessions. An owner's call's card headline is the asker's words from its context (clipped,
+the whole words under it when long; the stored question in its tooltip), then a smaller line "The
+asker's words, untrusted · message <id> · advisor while you are away: <CODE>", then the operator's
+note; cards already on disk are read the same way. `board ls` says the same: "N pending decision(s) (of which X
 owner's call(s))" and "K FYI for the owner".
 
 `all` interrupts every live session. Askers (and keys issued to them) may not send to it on any

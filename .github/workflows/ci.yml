@@ -84,6 +84,8 @@ jobs:
         run: python3 tests/test_guard.py -v
       - name: thread follow-up tests (board message followup, POST /api/messages/<id>/followup)
         run: python3 tests/test_followup.py -v
+      - name: board-serve state hub tests (one refresh at a time, a failed build is retried)
+        run: python3 tests/test_serve_hub.py -v
       - name: pane prompts settled from the session's own report tests
         run: python3 tests/test_reconcile.py -v
       - name: card extras tests
