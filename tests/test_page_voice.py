@@ -471,8 +471,22 @@ def main():
             reply = ("進度：測試全部通過。" * 40)[:420]
             n0 = pg.evaluate("() => window.__V.said.length")
             mic(pg, "msg").click()   # dictating in the composer when the reply lands
-            board("message", "reply", mid, "--from", "API", reply)
-            pg.wait_for_function("() => document.getElementById('talk-reply').textContent.startsWith('API')", timeout=10000)
+            rp = board("message", "reply", mid, "--from", "API", reply)
+            check("  the CLI stores the session's reply", rp.returncode == 0, (rp.returncode, rp.stdout, rp.stderr))
+            try:
+                pg.wait_for_function("() => document.getElementById('talk-reply').textContent.startsWith('API')", timeout=10000)
+            except Exception:
+                # what the page, the server and the disk hold when the reply never showed
+                rdir = os.path.join(home, "messages", mid, "replies")
+                print("  reply files:", sorted(os.listdir(rdir)) if os.path.isdir(rdir) else None)
+                # the page's own view first: the fetch below makes board-serve refresh its state
+                print("  page:", mid, pg.evaluate("""async (id) => { const shown = { talk: document.getElementById('talk-reply').textContent,
+                    st: document.getElementById('talk-st').textContent, banners: document.getElementById('banners').textContent,
+                    first: document.querySelector('#threads > li.thread').id };
+                  const st = await (await fetch('/api/state', { cache: 'no-store' })).json();
+                  return Object.assign(shown, { served: (st.replies || {})[id] || null, served_first: (st.messages || []).slice(0, 3).map((m) => [m.id, m.status]) }); }""", mid))
+                print("  page errors:", errors)
+                raise
             pg.wait_for_timeout(200)
             r = pg.evaluate("(n) => ({ said: window.__V.said.length - n, on: window.__V.active.on, pressed: document.querySelector('.vmic[data-vmic=\"msg\"]').getAttribute('aria-pressed') })", n0)
             check("a reply landing while a mic is open waits: shown, not read, the mic stays on", r == {"said": 0, "on": True, "pressed": "true"}, r)
