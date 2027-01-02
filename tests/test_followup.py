@@ -38,6 +38,8 @@ Never reads ~/.agent-switchboard or a real config.
 
   python3 tests/test_followup.py [-v]
 """
+import contextlib
+import io
 import json
 import os
 import threading
@@ -846,6 +848,26 @@ class Guards(unittest.TestCase):
             committee.act_guard = saved
         self.assertEqual((rows(x)[-1]["from"], rows(x)[-1].get("local_model")), ("DESK", True))
         self.assertEqual(row["id"], rows(x)[-1]["id"])
+
+    def test_words_after_an_option(self):
+        """The text (or the codes) after --from / --by parses on every argparse: Python 3.12 before
+        3.12.7 left it over as unrecognized (lib/messages.py _parse). Left-over flags still fail."""
+        op = (True, "operator", "BOARD")
+        mid = thread(status="relayed", reply=None)
+        rc, _seen, _refused = self.run_as(op, ["messages.py", "reply", mid, "--from", "API", "after --from"])
+        self.assertEqual((rc, rows(mid)[-1]["from"], rows(mid)[-1]["body"]), (0, "API", "after --from"))
+        rc, _seen, _refused = self.run_as(op, ["messages.py", "reply", mid, "before --from", "--from", "API"])
+        self.assertEqual((rc, rows(mid)[-1]["body"]), (0, "before --from"))
+        tri = thread(status="new", to="triage", relayed_to=[], reply=None)
+        rc, _seen, _refused = self.run_as(op, ["messages.py", "route", tri, "--by", "operator", "WEB", "API"])
+        self.assertEqual((rc, rec(tri)["routed_to"]), (0, ["WEB", "API"]))
+        n = len(rows(mid))
+        for argv in (["reply", mid, "--from", "API", "one", "two"], ["reply", mid, "--from", "API", "--bogus"],
+                     ["reply", mid, "--from", "API", "text", "--bogus"], ["followup", mid, "--by", "local", "-x"]):
+            with self.assertRaises(SystemExit) as cm, contextlib.redirect_stderr(io.StringIO()):
+                self.run_as(op, ["messages.py"] + argv)
+            self.assertEqual(cm.exception.code, 2, argv)
+        self.assertEqual(len(rows(mid)), n)
 
     def test_route_is_the_operators(self):
         tri = thread(status="new", to="triage", relayed_to=[], reply=None)
